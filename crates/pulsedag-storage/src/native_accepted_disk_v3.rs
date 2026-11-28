@@ -1188,7 +1188,8 @@ mod tests {
     #[ignore = "requires actual receiver export from the five-peer Noise CI test"]
     fn recovered_noise_linear_bodies_survive_disk_restart_and_replay() {
         use pulsedag_core::{
-            block_envelope_v3::BlockEnvelopeV3, monetary_v3::MonetaryCadenceSegment,
+            block_envelope_v3::BlockEnvelopeV3,
+            monetary_v3::MonetaryCadenceSegment,
             native_gd08_linear_monetary_trial_v3::{
                 inspect_dormant_native_linear_checkpoint_commitment,
                 inspect_dormant_native_linear_monetary_trial,
