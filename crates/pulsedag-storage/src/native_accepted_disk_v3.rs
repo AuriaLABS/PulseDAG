@@ -1189,7 +1189,10 @@ mod tests {
     fn recovered_noise_linear_bodies_survive_disk_restart_and_replay() {
         use pulsedag_core::{
             block_envelope_v3::BlockEnvelopeV3, monetary_v3::MonetaryCadenceSegment,
-            native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_monetary_trial,
+            native_gd08_linear_monetary_trial_v3::{
+                inspect_dormant_native_linear_checkpoint_commitment,
+                inspect_dormant_native_linear_monetary_trial,
+            },
         };
         use std::{collections::BTreeMap, io::Read};
 
@@ -1245,7 +1248,11 @@ mod tests {
                     report.spendable_atoms + report.pending_reward_atoms
                 );
                 trial_append_verified_linear(&db, &g, &parent, &prefix, &cadence).unwrap();
-                expected.push((parent.clone(), generation, report));
+                let commitment = inspect_dormant_native_linear_checkpoint_commitment(
+                    CHAIN, NS, &g, &parent, &prefix, &cadence,
+                )
+                .unwrap();
+                expected.push((parent.clone(), generation, report, commitment));
                 if generation == 16 {
                     drop(db);
                     let reader =
@@ -1253,6 +1260,27 @@ mod tests {
                     assert_eq!(reader.current_generation(), Ok(generation));
                     let row = reader.read_consistent_accepted(&parent).unwrap().unwrap();
                     assert_eq!(row.committed_state_root, prefix[&parent].header.state_root);
+                    let mut midpoint = BTreeMap::from([(g.clone(), genesis.clone())]);
+                    let mut cursor = parent.clone();
+                    for height in (1..=generation).rev() {
+                        let accepted = reader.read_consistent_accepted(&cursor).unwrap().unwrap();
+                        let envelope = accepted.frame.envelope();
+                        assert_eq!(accepted.committed_generation, height);
+                        assert_eq!(envelope.header.height, height);
+                        assert_eq!(envelope.header.parents.len(), 1);
+                        assert!(midpoint.insert(cursor.clone(), envelope.clone()).is_none());
+                        cursor = envelope.header.parents[0].clone();
+                    }
+                    assert_eq!(cursor, g);
+                    assert_eq!(midpoint.len(), 17);
+                    assert_eq!(
+                        inspect_dormant_native_linear_checkpoint_commitment(
+                            CHAIN, NS, &g, &parent, &midpoint, &cadence,
+                        )
+                        .unwrap(),
+                        expected.last().unwrap().3
+                    );
+                    assert_eq!(reader.current_generation(), Ok(generation));
                     drop(reader);
                     db = open_test_writer(&db_path);
                 }
@@ -1261,7 +1289,7 @@ mod tests {
         let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
         assert_eq!(reader.current_generation(), Ok(32));
         let mut restored = BTreeMap::from([(g.clone(), genesis)]);
-        for (hash, generation, original) in expected {
+        for (hash, generation, original, original_commitment) in expected {
             let row = reader.read_consistent_accepted(&hash).unwrap().unwrap();
             let journal = reader.independent_journal(&hash, 32).unwrap().unwrap();
             assert_eq!(row.committed_generation, generation);
@@ -1281,12 +1309,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!(report, original);
+            assert_eq!(
+                inspect_dormant_native_linear_checkpoint_commitment(
+                    CHAIN, NS, &g, &hash, &restored, &cadence,
+                )
+                .unwrap(),
+                original_commitment
+            );
             assert_eq!(row.committed_state_root, report.state_root);
             assert_eq!(journal.monetary_state_root, report.state_root);
             assert_eq!(row.committed_gd08_digest, report.order_digest);
             assert_eq!(journal.gd08_order_digest, report.order_digest);
         }
         assert_eq!(restored.len(), 33);
+        assert_eq!(reader.current_generation(), Ok(32));
         drop(reader);
         std::fs::remove_dir_all(db_path).unwrap();
     }
