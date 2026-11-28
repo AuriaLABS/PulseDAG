@@ -553,8 +553,9 @@ pub struct DormantNativeSiblingFeeTrialV3 {
 }
 
 /// Restricted experiment: all direct parents are siblings of the same linear
-/// prefix, each has at most one ordinary transfer, and the merge itself has
-/// none. Independently verify every parent before applying first-in-GD08-order
+/// prefix, each ordinary transfer spends only mature inputs from that prefix,
+/// and the merge itself has none. Independently verify every parent before
+/// applying first-in-GD08-order
 /// conflict selection. All siblings (including reds) participate in THIS
 /// trial; this is not an approved GD08 color, reward or finality policy.
 /// A losing transaction consumes no inputs and earns no fees. Never use this
@@ -584,7 +585,7 @@ pub fn inspect_dormant_native_sibling_fee_trial(
     let mut common_parent = None;
     for hash in &merge.header.parents {
         let sibling = &envelopes[hash];
-        if sibling.header.parents.len() != 1 || sibling.transactions.len() > 2 {
+        if sibling.header.parents.len() != 1 {
             return Err(invalid("unsupported sibling fee trial shape"));
         }
         let parent = &sibling.header.parents[0];
@@ -609,10 +610,23 @@ pub fn inspect_dormant_native_sibling_fee_trial(
         cadence,
     )?;
 
-    // Each sibling's only ordinary transfer has already been verified against
-    // the identical mature opening view of that common parent. No sibling
-    // output, new reward or end-of-score maturity can fund another transfer
-    // in this restricted experiment.
+    // Branch replay also permits same-block dependencies. This restricted
+    // merge experiment deliberately does not: check every input against the
+    // common opening view BEFORE mutating it, even for a later conflict loser.
+    // Neither sibling outputs nor new rewards can fund another transfer here.
+    for hash in verified.parent_reports.keys() {
+        for tx in envelopes[hash].transactions.iter().skip(1) {
+            if tx
+                .inputs
+                .iter()
+                .any(|input| !opening.state.utxos.contains_key(&input.previous_output))
+            {
+                return Err(invalid(
+                    "sibling transfer requires common mature opening input",
+                ));
+            }
+        }
+    }
     let mut accepted = Vec::new();
     let mut skipped = Vec::new();
     let mut consumed = BTreeSet::new();
@@ -623,8 +637,8 @@ pub fn inspect_dormant_native_sibling_fee_trial(
         if !verified.parent_reports.contains_key(hash) {
             continue;
         }
-        let mut fee = 0;
-        if let Some(tx) = envelopes[hash].transactions.get(1) {
+        let mut fee = 0_u64;
+        for tx in envelopes[hash].transactions.iter().skip(1) {
             if txids.contains(&tx.txid)
                 || tx
                     .inputs
@@ -643,9 +657,11 @@ pub fn inspect_dormant_native_sibling_fee_trial(
                 consumed.extend(tx.inputs.iter().map(|input| input.previous_output.clone()));
                 txids.insert(tx.txid.clone());
                 accepted.push((hash.clone(), tx.txid.clone()));
-                fee = tx.fee;
+                fee = fee
+                    .checked_add(tx.fee)
+                    .ok_or_else(|| invalid("sibling block fee overflow"))?;
                 total_fees = total_fees
-                    .checked_add(fee)
+                    .checked_add(tx.fee)
                     .ok_or_else(|| invalid("sibling trial fee overflow"))?;
             }
         }
@@ -1563,7 +1579,7 @@ mod tests {
         assert!(report.skipped.is_empty());
         assert_eq!(
             report.fees_by_block,
-            BTreeMap::from([(a.hash, 1), (b.hash, 3)])
+            BTreeMap::from([(a.hash.clone(), 1), (b.hash.clone(), 3)])
         );
         assert_eq!(report.total_fees, 4);
         assert_eq!(report.opening_spendable_atoms, r1.amount + r2.amount);
@@ -1579,6 +1595,49 @@ mod tests {
         assert_eq!(
             report.ordinary_only_state_root,
             expected.compute_state_root().unwrap()
+        );
+
+        // A second signed transfer appears in both branches. Both independent
+        // inputs must settle exactly once, even when one sibling contains two
+        // transfers and the duplicate is first in the other sibling.
+        let mut both = UtxoState::default();
+        insert_coin(&mut both, output(&a_tx)).unwrap();
+        insert_coin(&mut both, output(&b_tx)).unwrap();
+        insert_coin(&mut both, r3).unwrap();
+        let multi = mine(
+            &a.header.parents[0],
+            4,
+            &owner,
+            both.compute_state_root().unwrap(),
+            vec![a_tx.clone(), b_tx.clone()],
+        );
+        let multi_join = mine_with_parents(
+            vec![multi.hash.clone(), b.hash.clone()],
+            5,
+            &owner,
+            "ab".repeat(32),
+            vec![],
+        );
+        let mut multi_corpus = corpus;
+        multi_corpus.remove(&a.hash);
+        multi_corpus.remove(&join.hash);
+        multi_corpus.insert(multi.hash.clone(), multi);
+        multi_corpus.insert(multi_join.hash.clone(), multi_join.clone());
+        let multi_report = inspect_dormant_native_sibling_fee_trial(
+            CHAIN, NS, &g, &multi_join.hash, &multi_corpus, &CADENCE, 0,
+        )
+        .unwrap();
+        assert_eq!(multi_report.accepted.len(), 2);
+        assert_eq!(multi_report.skipped.len(), 1);
+        assert_eq!(multi_report.skipped[0].1, b_tx.txid);
+        assert_eq!(multi_report.total_fees, 4);
+        assert_eq!(
+            multi_report.fees_by_block.values().sum::<u64>(),
+            multi_report.total_fees
+        );
+        assert_eq!(
+            multi_report.ordinary_only_state_root,
+            report.ordinary_only_state_root
         );
     }
 
