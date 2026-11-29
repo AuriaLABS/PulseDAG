@@ -1355,8 +1355,7 @@ mod tests {
                 serde_json::to_vec(&headers[hash]).unwrap()
             );
             validate_dormant_native_v3_monetary_body_preflight(&block, CHAIN).unwrap();
-            apply_linear_trial_block(&mut resumed, CHAIN, &block, index as u64, &CADENCE)
-                .unwrap();
+            apply_linear_trial_block(&mut resumed, CHAIN, &block, index as u64, &CADENCE).unwrap();
         }
         assert!(bodies.is_empty());
         resumed.report.order_digest = order.digest;
