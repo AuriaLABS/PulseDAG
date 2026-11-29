@@ -143,6 +143,20 @@ jobs:
               total += count
               print(path, count)
           assert total == 7
+          # Preserve direct operating-system entropy. Adapt the rand_core
+          # interface, not the algorithm, key encoding or signing domain.
+          manifest = Path("crates/pulsedag-crypto/Cargo.toml")
+          old = manifest.read_text()
+          assert old.count('rand = "0.8"') == 1
+          manifest.write_text(old.replace('rand = "0.8"', 'rand = "=0.10.1"'))
+          source = Path("crates/pulsedag-crypto/src/lib.rs")
+          old = source.read_text()
+          assert old.count('SigningKey::generate(&mut rand::rngs::OsRng)') == 1
+          source.write_text(old.replace(
+              'SigningKey::generate(&mut rand::rngs::OsRng)',
+              'SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng))',
+          ))
+          print("pulsedag-crypto: OS entropy API adaptation")
           PY
           # Let Cargo resolve the first-party upgrade; never edit its lock manually.
           cargo metadata --format-version 1 > "$evidence/metadata.json"
@@ -172,6 +186,10 @@ jobs:
           cd -
           git diff --exit-code -- Cargo.lock Cargo.toml crates apps
           test "$status" -eq 0
+          cd "$scratch"
+          cargo test --locked -p pulsedag-crypto -p pulsedag-wallet \
+            > "$evidence/crypto-wallet-tests.log" 2>&1
+          cd -
           # This is never a security pass: Snow and other residual 4.x paths
           # require independent supported migration and strict raw audit.
       - name: Preserve migration evidence
