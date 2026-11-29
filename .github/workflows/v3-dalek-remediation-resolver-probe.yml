@@ -1,0 +1,98 @@
+name: v3 Dalek remediation resolver probe (NO-GO)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/v3-dalek-remediation-resolver-probe.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/**/Cargo.toml
+      - apps/**/Cargo.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install stable candidate toolchain
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Probe official registry and disposable resolver (not remediation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/dalek-resolver
+          git rev-parse HEAD > ci-evidence/dalek-resolver/source-sha.txt
+          sha256sum Cargo.lock > ci-evidence/dalek-resolver/original-lock-sha256.txt
+          python - <<'PY' > ci-evidence/dalek-resolver/parents.txt
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          for package in packages:
+              for dependency in package.get("dependencies", []):
+                  if dependency.split()[0] in {
+                      "curve25519-dalek", "ed25519-dalek", "x25519-dalek", "snow"
+                  }:
+                      print(package["name"], package["version"], "->", dependency)
+          PY
+          # Fetch official sparse-index metadata only. No guessed versions or checksums.
+          for spec in cu/rv/curve25519-dalek ed/25/ed25519-dalek x2/55/x25519-dalek sn/ow/snow; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+              "https://index.crates.io/$spec" \
+              -o "ci-evidence/dalek-resolver/${spec##*/}.jsonl"
+          done
+          python - <<'PY' | tee ci-evidence/dalek-resolver/patched-release.txt
+          import json
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(
+              "ci-evidence/dalek-resolver/curve25519-dalek.jsonl"
+          ).read_text().splitlines()]
+          patched = [r for r in rows if r["vers"] == "5.1.0" and not r["yanked"]]
+          if len(patched) != 1:
+              raise SystemExit("5.1.0 not confirmed as a non-yanked registry release")
+          print("registry-confirmed", patched[0]["vers"], patched[0]["cksum"])
+          PY
+          # Keep the real checkout and lock immutable. Resolve in a temporary
+          # checkout copy without repository metadata, secrets or write token.
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          set +e
+          (cd "$scratch" && cargo update -p curve25519-dalek@5.0.0 --precise 5.1.0) \
+            > ci-evidence/dalek-resolver/update.log 2>&1
+          status=$?
+          set -e
+          echo "$status" > ci-evidence/dalek-resolver/update-status.txt
+          cat ci-evidence/dalek-resolver/update.log
+          git diff --exit-code -- Cargo.lock
+          test "$status" -eq 0
+          cp "$scratch/Cargo.lock" ci-evidence/dalek-resolver/diagnostic-only.Cargo.lock
+          # Do not call this partial update a fix. Remaining vulnerable 4.x
+          # or other pre-5.1.0 versions must fail the diagnostic.
+          python - "$scratch/Cargo.lock" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path(sys.argv[1]).read_text())["package"]
+          versions = [p["version"] for p in packages if p["name"] == "curve25519-dalek"]
+          print("diagnostic-only versions:", versions)
+          if versions != ["5.1.0"]:
+              raise SystemExit("remaining versions or unreviewed resolver drift; #1577 remains open")
+          PY
+      - name: Preserve resolver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-resolver-${{ github.run_id }}
+          path: ci-evidence/dalek-resolver
+          if-no-files-found: error
+          retention-days: 14
