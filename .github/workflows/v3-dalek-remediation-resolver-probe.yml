@@ -180,3 +180,64 @@ jobs:
           path: ci-evidence/dalek-ed25519-migration
           if-no-files-found: error
           retention-days: 14
+
+  oracle-lock:
+    name: Regenerate isolated PoW reference lock and run pinned parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Regenerate reference lock in disposable copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/dalek-oracle-lock"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          cd "$scratch"
+          manifest=tools/pow-upstream-reference/Cargo.toml
+          lock=tools/pow-upstream-reference/Cargo.lock
+          cp "$lock" "$evidence/original.Cargo.lock"
+          cargo metadata --manifest-path "$manifest" --format-version 1 \
+            > "$evidence/metadata.json"
+          cp "$lock" "$evidence/generated.Cargo.lock"
+          sha256sum "$lock" > "$evidence/lock-sha256.txt"
+          python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path(
+              "tools/pow-upstream-reference/Cargo.lock"
+          ).read_text())["package"]
+          for name in ("kaspa-hashes", "kaspa-pow"):
+              matching = [p for p in packages if p["name"] == name]
+              assert len(matching) == 1
+              assert matching[0]["version"] == "2.0.1"
+              assert matching[0]["source"].startswith(
+                  "git+https://github.com/kaspanet/rusty-kaspa?rev="
+                  "cfafeb4c093fa37a303f1b9f19c58f986b870ce3#"
+              )
+          assert [p["version"] for p in packages if p["name"] == "ed25519-dalek"] == ["3.0.0"]
+          PY
+          cargo test --manifest-path "$manifest" --locked \
+            --test native_pow_backend_migration -- --nocapture \
+            2>&1 | tee "$evidence/parity.log"
+          cd -
+          git diff --exit-code -- Cargo.lock tools/pow-upstream-reference
+      - name: Preserve reference resolver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-oracle-lock-${{ github.run_id }}
+          path: ci-evidence/dalek-oracle-lock
+          if-no-files-found: error
+          retention-days: 14
