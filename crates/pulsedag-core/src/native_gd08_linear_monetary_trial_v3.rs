@@ -7,18 +7,29 @@
 //! The cadence/K inputs are trial inputs, not authorization or finality proof.
 //! No production caller, persistence writer, checkpoint or network activation.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io::Read,
+};
 
 use crate::{
     block_envelope_v3::{validate_dormant_native_v3_monetary_body_preflight, BlockEnvelopeV3},
     errors::PulseError,
     genesis_v3::verify_dormant_native_genesis_freeze_v3_ns,
+    header_v3::BlockHeaderV3,
     monetary_v3::{
         economic_maturity_reached, monetary_cadence_fingerprint_v3, subsidy_atoms_for_score,
         total_supply_atoms_for_score, MonetaryCadenceSegment,
     },
     native_gd08_order_kernel_v3::derive_dormant_native_gd08_order_from_ghostdag_trial,
     native_gd08_signed_utxo_trial_v3::verify_full_signed_spend,
+    native_v3_checkpoint_external_signature::{
+        NativeV3CheckpointSignedClaim, NativeV3ExternallyTrustedCheckpointPin,
+        NativeV3PreviousAuthenticatedPosition,
+    },
+    native_v3_checkpoint_snapshot_bytes_trial::{
+        read_dormant_verified_checkpoint_bytes, DormantVerifiedCheckpointBytes,
+    },
     reward_settlement_v3::{settlement_outpoint_v3, validate_reward_claim_transaction_v3},
     state::UtxoState,
     types::{BlockId, OutPoint, Utxo},
@@ -582,8 +593,9 @@ pub struct DormantNativeSiblingFeeTrialV3 {
 }
 
 /// Restricted experiment: all direct parents are siblings of the same linear
-/// prefix, each ordinary transfer spends only mature inputs from that prefix,
-/// and the merge itself has none. Independently verify every parent before
+/// prefix, each sibling transfer spends only mature inputs from that prefix.
+/// The merge may spend the resulting accepted ordinary UTXOs, before any
+/// new reward maturity. Independently verify every parent before
 /// applying first-in-GD08-order
 /// conflict selection. All siblings (including reds) participate in THIS
 /// trial; this is not an approved GD08 color, reward or finality policy.
@@ -657,9 +669,6 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         .map(|position| (&position.block_hash, position))
         .collect();
     let merge = &envelopes[candidate];
-    if merge.transactions.len() != 1 {
-        return Err(invalid("merge transfers outside sibling fee trial"));
-    }
     let mut common_parent = None;
     for hash in &merge.header.parents {
         let sibling = &envelopes[hash];
@@ -760,6 +769,35 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         }
         fees_by_block.insert(hash.clone(), fee);
     }
+
+    // Unlike a side-block conflict loser, a transfer included by the merge
+    // itself must be valid against the reconciled ordinary state. A spent,
+    // excluded, immature or duplicate input fails the entire trial. No new
+    // reward is materialized until after every merge transfer is verified.
+    let mut merge_fees = 0_u64;
+    for tx in merge.transactions.iter().skip(1) {
+        if !txids.insert(tx.txid.clone()) {
+            return Err(invalid("duplicate merge transfer"));
+        }
+        apply_verified_transfer(
+            &mut opening.state,
+            &mut opening.created,
+            tx,
+            chain_id,
+            merge.header.height,
+        )?;
+        accepted.push((candidate.clone(), tx.txid.clone()));
+        merge_fees = merge_fees
+            .checked_add(tx.fee)
+            .ok_or_else(|| invalid("merge block fee overflow"))?;
+    }
+    if merge.transactions.len() > 1 {
+        fees_by_block.insert(candidate.clone(), merge_fees);
+    }
+    total_fees = total_fees
+        .checked_add(merge_fees)
+        .ok_or_else(|| invalid("sibling and merge fee overflow"))?;
+
     let remaining_spendable_atoms = opening.state.utxos.values().try_fold(0_u64, |sum, coin| {
         sum.checked_add(coin.amount)
             .ok_or_else(|| invalid("ordinary trial balance overflow"))
@@ -787,7 +825,7 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         }
         previous_score = score;
         let accepted_fees_atoms = if hash == candidate {
-            0
+            merge_fees
         } else {
             *fees_by_block
                 .get(hash)
@@ -1078,6 +1116,65 @@ pub fn verify_dormant_native_sibling_merge_root_with_policy(
         return Err(invalid("sibling trial merge state root mismatch"));
     }
     Ok(report)
+}
+
+/// Verify the exact retained linear header prefix before reading snapshot
+/// bytes. The checkpoint and selected tip must coincide, and the entire
+/// prefix back to independently pinned genesis is required. This is a
+/// bounded dormant composition, not multiparent finality or restore authority.
+/// Header validation is bounded; signature and byte verification remain in
+/// the existing isolated reader, which verifies the signature before I/O.
+pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
+    claim: &NativeV3CheckpointSignedClaim,
+    pin: &NativeV3ExternallyTrustedCheckpointPin,
+    previous: Option<NativeV3PreviousAuthenticatedPosition>,
+    frozen_genesis_timestamp_ns: u64,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    snapshot: R,
+    max_bytes: u64,
+) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
+    if headers.is_empty() || headers.len() > MAX_TRIAL_BLOCKS {
+        return Err(invalid("invalid bounded retained header prefix length"));
+    }
+    if claim.checkpoint_hash != claim.selected_tip_hash {
+        return Err(invalid("linear checkpoint must equal selected tip"));
+    }
+    let genesis = hex::encode(pin.genesis_hash);
+    let tip = hex::encode(pin.checkpoint_hash);
+    let header = headers
+        .get(&tip)
+        .ok_or_else(|| invalid("missing retained checkpoint header"))?;
+    if header.height != claim.checkpoint_height || header.blue_score != claim.blue_score {
+        return Err(invalid(
+            "signed position differs from retained checkpoint header",
+        ));
+    }
+    let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+        &pin.chain_id,
+        frozen_genesis_timestamp_ns,
+        &genesis,
+        &tip,
+        headers,
+        0,
+    )?;
+    if order.ordered.len() != headers.len()
+        || order.ordered.first() != Some(&genesis)
+        || order.ordered.last() != Some(&tip)
+        || order.digest != hex::encode(pin.consensus_digest)
+    {
+        return Err(invalid("retained prefix differs from pinned linear order"));
+    }
+    for pair in order.ordered.windows(2) {
+        let child = headers
+            .get(&pair[1])
+            .ok_or_else(|| invalid("missing retained child header"))?;
+        if child.parents.as_slice() != &pair[..1] {
+            return Err(invalid("nonlinear retained checkpoint prefix"));
+        }
+    }
+    // Keep the verdict conservative: a bounded linear header trial is not
+    // approved full-DAG consensus or proof of snapshot monetary contents.
+    read_dormant_verified_checkpoint_bytes(claim, pin, previous, snapshot, max_bytes)
 }
 
 #[cfg(test)]
@@ -1417,9 +1514,7 @@ mod tests {
             dormant_native_v3_checkpoint_signature_preimage, NativeV3CheckpointSignedClaim,
             NativeV3ExternallyTrustedCheckpointPin,
         };
-        use crate::native_v3_checkpoint_snapshot_bytes_trial::{
-            read_dormant_verified_checkpoint_bytes, DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
-        };
+        use crate::native_v3_checkpoint_snapshot_bytes_trial::DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES;
         use sha2::{Digest, Sha256};
 
         // Fixed test signer, local full-replay reference pins. These pins
@@ -1481,14 +1576,40 @@ mod tests {
         assert_eq!(claim.checkpoint_height, headers[checkpoint].height);
         assert_eq!(claim.blue_score, headers[checkpoint].blue_score);
         let verify = |claim: &NativeV3CheckpointSignedClaim, bytes: &[u8]| {
-            read_dormant_verified_checkpoint_bytes(
+            read_dormant_verified_linear_checkpoint_prefix_bytes(
                 claim,
                 &pin,
                 None,
+                NS,
+                &prefix_headers,
                 std::io::Cursor::new(bytes),
                 DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
             )
         };
+        let mut wrong_position = claim.clone();
+        wrong_position.checkpoint_height += 1;
+        wrong_position.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&wrong_position).unwrap())
+            .to_bytes();
+        assert!(verify(&wrong_position, &snapshot).is_err());
+        let mut wrong_score = claim.clone();
+        wrong_score.blue_score += 1;
+        wrong_score.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&wrong_score).unwrap())
+            .to_bytes();
+        assert!(verify(&wrong_score, &snapshot).is_err());
+        let mut missing_headers = prefix_headers.clone();
+        missing_headers.remove(&order.ordered[1]);
+        assert!(read_dormant_verified_linear_checkpoint_prefix_bytes(
+            &claim,
+            &pin,
+            None,
+            NS,
+            &missing_headers,
+            std::io::Cursor::new(&snapshot),
+            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+        )
+        .is_err());
         let mut altered = snapshot.clone();
         altered.push(b' ');
         assert!(verify(&claim, &altered).is_err());
@@ -1806,7 +1927,13 @@ mod tests {
             vec![],
         );
         let r3 = reward(&b3, subsidy_atoms_for_score(3, &CADENCE).unwrap());
-        let a_tx = signed_spend(&key, &r1.outpoint, r1.amount);
+        let mut a_tx = signed_spend(&key, &r1.outpoint, r1.amount);
+        a_tx.outputs[0].address = owner.clone();
+        a_tx.inputs[0].signature = hex::encode(
+            key.sign(&signing_message_v2(&a_tx, CHAIN).unwrap())
+                .to_bytes(),
+        );
+        a_tx.txid = compute_txid_v2(&a_tx, CHAIN).unwrap();
         let mut b_tx = signed_spend(&key, &r2.outpoint, r2.amount);
         b_tx.fee = 3;
         b_tx.outputs[0].amount = r2.amount - 3;
@@ -1890,6 +2017,87 @@ mod tests {
             report.ordinary_only_state_root,
             expected.compute_state_root().unwrap()
         );
+
+        // The merge spends an accepted sibling output, before newly mature
+        // rewards become available. Independently build its expected state.
+        let a_output = output(&a_tx);
+        let merge_tx = signed_spend(&key, &a_output.outpoint, a_output.amount);
+        let mut merged_state = UtxoState::default();
+        insert_coin(&mut merged_state, output(&b_tx)).unwrap();
+        let mut merged_output = output(&merge_tx);
+        merged_output.height = 5;
+        insert_coin(&mut merged_state, merged_output).unwrap();
+        insert_coin(&mut merged_state, r3.clone()).unwrap();
+        for position in report.hypothetical_reward_positions.iter().take(2) {
+            insert_coin(
+                &mut merged_state,
+                reward(&corpus[&position.block_hash], position.claim_atoms),
+            )
+            .unwrap();
+        }
+        let paying_join = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            5,
+            &owner,
+            merged_state.compute_state_root().unwrap(),
+            vec![merge_tx.clone()],
+        );
+        let mut paying_corpus = corpus.clone();
+        paying_corpus.remove(&join.hash);
+        paying_corpus.insert(paying_join.hash.clone(), paying_join.clone());
+        let paid = verify_dormant_native_sibling_merge_root(
+            CHAIN,
+            NS,
+            &g,
+            &paying_join.hash,
+            &paying_corpus,
+            &CADENCE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(paid.accepted.len(), 3);
+        assert_eq!(
+            paid.accepted.last(),
+            Some(&(paying_join.hash.clone(), merge_tx.txid.clone()))
+        );
+        assert_eq!(paid.total_fees, 5);
+        assert_eq!(paid.fees_by_block[&paying_join.hash], 1);
+        assert_eq!(
+            paid.hypothetical_reward_positions
+                .last()
+                .unwrap()
+                .accepted_fees_atoms,
+            1
+        );
+        assert_eq!(
+            paid.hypothetical_post_maturity_spendable_atoms
+                + paid.hypothetical_post_maturity_pending_atoms,
+            paid.hypothetical_total_issued_atoms
+        );
+        // A replayed sibling spend or an immature common reward must not
+        // be silently skipped just because the candidate has valid PoW.
+        for bad_tx in [a_tx.clone(), signed_spend(&key, &r3.outpoint, r3.amount)] {
+            let bad_join = mine_with_parents(
+                vec![a.hash.clone(), b.hash.clone()],
+                5,
+                &owner,
+                paying_join.header.state_root.clone(),
+                vec![bad_tx],
+            );
+            let mut bad = corpus.clone();
+            bad.remove(&join.hash);
+            bad.insert(bad_join.hash.clone(), bad_join.clone());
+            assert!(inspect_dormant_native_sibling_fee_trial(
+                CHAIN,
+                NS,
+                &g,
+                &bad_join.hash,
+                &bad,
+                &CADENCE,
+                0,
+            )
+            .is_err());
+        }
 
         // A second signed transfer appears in both branches. Both independent
         // inputs must settle exactly once, even when one sibling contains two
