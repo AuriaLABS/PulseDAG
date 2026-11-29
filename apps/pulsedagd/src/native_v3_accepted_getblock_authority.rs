@@ -419,10 +419,9 @@ mod tests {
         let expected: Vec<BlockEnvelopeV3> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(expected.len(), 32);
         let genesis = dormant_native_genesis_envelope_v3_ns(DISK_CHAIN, NS).unwrap();
-        let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(
-            &db_path, DISK_CHAIN, NS, &genesis.hash,
-        )
-        .unwrap();
+        let reader =
+            NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, DISK_CHAIN, NS, &genesis.hash)
+                .unwrap();
         assert_eq!(reader.current_generation(), Ok(32));
         for (index, envelope) in expected.iter().enumerate() {
             let request = DirectGetBlockRequestV1 {
