@@ -1035,14 +1035,41 @@ pub fn verify_dormant_native_sibling_merge_root(
     cadence: &[MonetaryCadenceSegment],
     trial_k: usize,
 ) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
-    let report = inspect_dormant_native_sibling_fee_trial(
+    verify_dormant_native_sibling_merge_root_with_policy(
         chain_id,
         genesis_ns,
         trusted_genesis,
         candidate,
         envelopes,
         cadence,
-        trial_k,
+        DormantNativeEconomicSchedulePolicyV3 {
+            trial_k,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+        },
+    )
+}
+
+/// Bind the candidate header to the independently replayed root under an
+/// explicit dormant economic policy. A root from a different policy is not
+/// accepted unless the resulting state commitment is identical. This is
+/// restricted sibling evidence, not a production admission authority.
+pub fn verify_dormant_native_sibling_merge_root_with_policy(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
+    let report = inspect_dormant_native_sibling_fee_trial_with_policy(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
     )?;
     let merge = envelopes
         .get(candidate)
@@ -2275,6 +2302,70 @@ mod tests {
             bound.hypothetical_post_maturity_state_root,
             bound_join.header.state_root
         );
+        let blue_policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+        };
+        assert_ne!(
+            bound.hypothetical_post_maturity_state_root,
+            blue_expected.compute_state_root().unwrap()
+        );
+        assert!(verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &bound_join.hash,
+            &bound_corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .is_err());
+        let blue_join = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            4,
+            &owner,
+            blue_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let mut blue_corpus = corpus.clone();
+        blue_corpus.remove(&join.hash);
+        blue_corpus.insert(blue_join.hash.clone(), blue_join.clone());
+        let blue_bound = verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .unwrap();
+        assert_eq!(blue_bound.policy, blue_policy.ordinal_policy);
+        assert_eq!(
+            blue_bound.hypothetical_post_maturity_state_root,
+            blue_join.header.state_root
+        );
+        assert_eq!(blue_bound.accepted, blue_fees.accepted);
+        assert_eq!(blue_bound.excluded_by_policy, blue_fees.excluded_by_policy);
+        assert_eq!(blue_bound.total_fees, blue_fees.total_fees);
+        assert_eq!(
+            blue_bound.hypothetical_total_issued_atoms,
+            blue_fees.hypothetical_total_issued_atoms
+        );
+        assert!(verify_dormant_native_sibling_merge_root(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            0,
+        )
+        .is_err());
+        assert!(verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, blue_policy,
+        )
+        .is_err());
         assert_eq!(bound.accepted, fees.accepted);
         assert_eq!(bound.skipped, fees.skipped);
         assert_eq!(bound.total_fees, fees.total_fees);
