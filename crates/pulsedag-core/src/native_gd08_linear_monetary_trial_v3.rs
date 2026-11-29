@@ -7,18 +7,29 @@
 //! The cadence/K inputs are trial inputs, not authorization or finality proof.
 //! No production caller, persistence writer, checkpoint or network activation.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io::Read,
+};
 
 use crate::{
     block_envelope_v3::{validate_dormant_native_v3_monetary_body_preflight, BlockEnvelopeV3},
     errors::PulseError,
     genesis_v3::verify_dormant_native_genesis_freeze_v3_ns,
+    header_v3::BlockHeaderV3,
     monetary_v3::{
         economic_maturity_reached, monetary_cadence_fingerprint_v3, subsidy_atoms_for_score,
         total_supply_atoms_for_score, MonetaryCadenceSegment,
     },
     native_gd08_order_kernel_v3::derive_dormant_native_gd08_order_from_ghostdag_trial,
     native_gd08_signed_utxo_trial_v3::verify_full_signed_spend,
+    native_v3_checkpoint_external_signature::{
+        NativeV3CheckpointSignedClaim, NativeV3ExternallyTrustedCheckpointPin,
+        NativeV3PreviousAuthenticatedPosition,
+    },
+    native_v3_checkpoint_snapshot_bytes_trial::{
+        read_dormant_verified_checkpoint_bytes, DormantVerifiedCheckpointBytes,
+    },
     reward_settlement_v3::{settlement_outpoint_v3, validate_reward_claim_transaction_v3},
     state::UtxoState,
     types::{BlockId, OutPoint, Utxo},
@@ -1035,14 +1046,41 @@ pub fn verify_dormant_native_sibling_merge_root(
     cadence: &[MonetaryCadenceSegment],
     trial_k: usize,
 ) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
-    let report = inspect_dormant_native_sibling_fee_trial(
+    verify_dormant_native_sibling_merge_root_with_policy(
         chain_id,
         genesis_ns,
         trusted_genesis,
         candidate,
         envelopes,
         cadence,
-        trial_k,
+        DormantNativeEconomicSchedulePolicyV3 {
+            trial_k,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+        },
+    )
+}
+
+/// Bind the candidate header to the independently replayed root under an
+/// explicit dormant economic policy. A root from a different policy is not
+/// accepted unless the resulting state commitment is identical. This is
+/// restricted sibling evidence, not a production admission authority.
+pub fn verify_dormant_native_sibling_merge_root_with_policy(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
+    let report = inspect_dormant_native_sibling_fee_trial_with_policy(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
     )?;
     let merge = envelopes
         .get(candidate)
@@ -1052,6 +1090,66 @@ pub fn verify_dormant_native_sibling_merge_root(
     }
     Ok(report)
 }
+
+/// Verify the exact retained linear header prefix before reading snapshot
+/// bytes. The checkpoint and selected tip must coincide, and the entire
+/// prefix back to independently pinned genesis is required. This is a
+/// bounded dormant composition, not multiparent finality or restore authority.
+/// Header validation is bounded; signature and byte verification remain in
+/// the existing isolated reader, which verifies the signature before I/O.
+pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
+    claim: &NativeV3CheckpointSignedClaim,
+    pin: &NativeV3ExternallyTrustedCheckpointPin,
+    previous: Option<NativeV3PreviousAuthenticatedPosition>,
+    frozen_genesis_timestamp_ns: u64,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    snapshot: R,
+    max_bytes: u64,
+) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
+    if headers.is_empty() || headers.len() > MAX_TRIAL_BLOCKS {
+        return Err(invalid("invalid bounded retained header prefix length"));
+    }
+    if claim.checkpoint_hash != claim.selected_tip_hash {
+        return Err(invalid("linear checkpoint must equal selected tip"));
+    }
+    let genesis = hex::encode(pin.genesis_hash);
+    let tip = hex::encode(pin.checkpoint_hash);
+    let header = headers
+        .get(&tip)
+        .ok_or_else(|| invalid("missing retained checkpoint header"))?;
+    if header.height != claim.checkpoint_height || header.blue_score != claim.blue_score {
+        return Err(invalid(
+            "signed position differs from retained checkpoint header",
+        ));
+    }
+    let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+        &pin.chain_id,
+        frozen_genesis_timestamp_ns,
+        &genesis,
+        &tip,
+        headers,
+        0,
+    )?;
+    if order.ordered.len() != headers.len()
+        || order.ordered.first() != Some(&genesis)
+        || order.ordered.last() != Some(&tip)
+        || order.digest != hex::encode(pin.consensus_digest)
+    {
+        return Err(invalid("retained prefix differs from pinned linear order"));
+    }
+    for pair in order.ordered.windows(2) {
+        let child = headers
+            .get(&pair[1])
+            .ok_or_else(|| invalid("missing retained child header"))?;
+        if child.parents.as_slice() != &pair[..1] {
+            return Err(invalid("nonlinear retained checkpoint prefix"));
+        }
+    }
+    // Keep the verdict conservative: a bounded linear header trial is not
+    // approved full-DAG consensus or proof of snapshot monetary contents.
+    read_dormant_verified_checkpoint_bytes(claim, pin, previous, snapshot, max_bytes)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1390,10 +1488,7 @@ mod tests {
             dormant_native_v3_checkpoint_signature_preimage, NativeV3CheckpointSignedClaim,
             NativeV3ExternallyTrustedCheckpointPin,
         };
-        use crate::native_v3_checkpoint_snapshot_bytes_trial::{
-            read_dormant_verified_linear_checkpoint_prefix_bytes,
-            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
-        };
+        use crate::native_v3_checkpoint_snapshot_bytes_trial::DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES;
         use sha2::{Digest, Sha256};
 
         // Fixed test signer, local full-replay reference pins. These pins
@@ -2302,6 +2397,76 @@ mod tests {
             bound.hypothetical_post_maturity_state_root,
             bound_join.header.state_root
         );
+        let blue_policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+        };
+        assert_ne!(
+            bound.hypothetical_post_maturity_state_root,
+            blue_expected.compute_state_root().unwrap()
+        );
+        assert!(verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &bound_join.hash,
+            &bound_corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .is_err());
+        let blue_join = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            4,
+            &owner,
+            blue_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let mut blue_corpus = corpus.clone();
+        blue_corpus.remove(&join.hash);
+        blue_corpus.insert(blue_join.hash.clone(), blue_join.clone());
+        let blue_bound = verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .unwrap();
+        assert_eq!(blue_bound.policy, blue_policy.ordinal_policy);
+        assert_eq!(
+            blue_bound.hypothetical_post_maturity_state_root,
+            blue_join.header.state_root
+        );
+        assert_eq!(blue_bound.accepted, blue_fees.accepted);
+        assert_eq!(blue_bound.excluded_by_policy, blue_fees.excluded_by_policy);
+        assert_eq!(blue_bound.total_fees, blue_fees.total_fees);
+        assert_eq!(
+            blue_bound.hypothetical_total_issued_atoms,
+            blue_fees.hypothetical_total_issued_atoms
+        );
+        assert!(verify_dormant_native_sibling_merge_root(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            0,
+        )
+        .is_err());
+        assert!(verify_dormant_native_sibling_merge_root_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &join.hash,
+            &corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .is_err());
         assert_eq!(bound.accepted, fees.accepted);
         assert_eq!(bound.skipped, fees.skipped);
         assert_eq!(bound.total_fees, fees.total_fees);
