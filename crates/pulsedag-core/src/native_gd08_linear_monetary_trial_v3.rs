@@ -1624,7 +1624,13 @@ mod tests {
         multi_corpus.insert(multi.hash.clone(), multi);
         multi_corpus.insert(multi_join.hash.clone(), multi_join.clone());
         let multi_report = inspect_dormant_native_sibling_fee_trial(
-            CHAIN, NS, &g, &multi_join.hash, &multi_corpus, &CADENCE, 0,
+            CHAIN,
+            NS,
+            &g,
+            &multi_join.hash,
+            &multi_corpus,
+            &CADENCE,
+            0,
         )
         .unwrap();
         assert_eq!(multi_report.accepted.len(), 2);

@@ -894,7 +894,7 @@ pub async fn get_p2p_status<S: RpcStateLike>(
                     {
                         return None;
                     }
-                    evidence.observed_at_unix = received_at;
+                    evidence.received_at_unix = received_at;
                     Some(evidence)
                 })
                 .collect::<Vec<_>>();
