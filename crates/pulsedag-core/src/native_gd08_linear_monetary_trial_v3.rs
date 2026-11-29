@@ -554,9 +554,12 @@ pub struct DormantNativeSiblingRewardPositionV3 {
 /// Ordinary fee attribution and hypothetical economic-time reward projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DormantNativeSiblingFeeTrialV3 {
+    pub policy: DormantNativeEconomicOrdinalPolicyV3,
     pub order_digest: String,
     pub accepted: Vec<(BlockId, String)>,
     pub skipped: Vec<(BlockId, String)>,
+    /// Transactions excluded by the explicit color policy, not conflict losers.
+    pub excluded_by_policy: Vec<(BlockId, String)>,
     pub fees_by_block: BTreeMap<BlockId, u64>,
     pub total_fees: u64,
     pub opening_state_root: String,
@@ -564,9 +567,8 @@ pub struct DormantNativeSiblingFeeTrialV3 {
     pub opening_spendable_atoms: u64,
     pub remaining_spendable_atoms: u64,
     pub unchanged_pending_reward_atoms: u64,
-    /// Explicit trial in which every canonical position (including red blocks
-    /// and the merge candidate) receives the scheduled subsidy. No eligibility
-    /// policy, finality, reward spendability or merge root is authorized.
+    /// Hypothetical reward positions under the explicitly supplied trial.
+    /// No approved eligibility, finality, spendability or merge root.
     pub hypothetical_reward_positions: Vec<DormantNativeSiblingRewardPositionV3>,
     pub hypothetical_total_issued_atoms: u64,
     /// Includes prior pending amounts and all new claims, before any maturity.
@@ -596,6 +598,34 @@ pub fn inspect_dormant_native_sibling_fee_trial(
     cadence: &[MonetaryCadenceSegment],
     trial_k: usize,
 ) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
+    inspect_dormant_native_sibling_fee_trial_with_policy(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        DormantNativeEconomicSchedulePolicyV3 {
+            trial_k,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+        },
+    )
+}
+
+/// Compare the all-position experiment with a deliberately restricted
+/// selected-and-blue-only alternative: red blocks contribute neither
+/// economic time nor transactions, fees or settlement outpoints.
+/// All branches must still independently pass full linear replay.
+/// These alternatives are UNAPPROVED; neither implies live admission.
+pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
     let verified = inspect_dormant_native_merge_parent_linear_trials(
         chain_id,
         genesis_ns,
@@ -603,8 +633,29 @@ pub fn inspect_dormant_native_sibling_fee_trial(
         candidate,
         envelopes,
         cadence,
-        trial_k,
+        policy.trial_k,
     )?;
+    let headers = envelopes
+        .iter()
+        .map(|(hash, body)| (hash.clone(), body.header.clone()))
+        .collect();
+    let schedule = inspect_dormant_native_economic_schedule(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        &headers,
+        cadence,
+        policy,
+    )?;
+    if schedule.order_digest != verified.order_digest {
+        return Err(invalid("sibling schedule order mismatch"));
+    }
+    let positions: BTreeMap<_, _> = schedule
+        .positions
+        .iter()
+        .map(|position| (&position.block_hash, position))
+        .collect();
     let merge = &envelopes[candidate];
     if merge.transactions.len() != 1 {
         return Err(invalid("merge transfers outside sibling fee trial"));
@@ -656,12 +707,27 @@ pub fn inspect_dormant_native_sibling_fee_trial(
     }
     let mut accepted = Vec::new();
     let mut skipped = Vec::new();
+    let mut excluded_by_policy = Vec::new();
     let mut consumed = BTreeSet::new();
     let mut txids = BTreeSet::new();
     let mut fees_by_block = BTreeMap::new();
     let mut total_fees = 0_u64;
     for hash in &verified.ordered_blocks {
         if !verified.parent_reports.contains_key(hash) {
+            continue;
+        }
+        let position = positions
+            .get(hash)
+            .ok_or_else(|| invalid("missing sibling economic position"))?;
+        if position.economic_score.is_none() {
+            excluded_by_policy.extend(
+                envelopes[hash]
+                    .transactions
+                    .iter()
+                    .skip(1)
+                    .map(|tx| (hash.clone(), tx.txid.clone())),
+            );
+            fees_by_block.insert(hash.clone(), 0);
             continue;
         }
         let mut fee = 0_u64;
@@ -701,20 +767,21 @@ pub fn inspect_dormant_native_sibling_fee_trial(
     if remaining_spendable_atoms.checked_add(total_fees) != Some(opening.report.spendable_atoms) {
         return Err(invalid("ordinary trial spendable value plus fees mismatch"));
     }
-    // Plan hypothetical claims for all canonical positions beyond the common
-    // prefix. This is deliberately the same all-sibling experiment as the
-    // ordinary fee trial, not an approved blue/red economic policy.
-    let candidate_score = u64::try_from(verified.ordered_blocks.len() - 1)
-        .map_err(|_| invalid("candidate score overflow"))?;
+    // Derive claims only for eligible positions of the authenticated
+    // schedule. Excluded reds have no reward outpoint or economic time.
+    let candidate_score = schedule.final_economic_score;
     let mut hypothetical_reward_positions = Vec::new();
     let mut hypothetical_total_issued_atoms = opening.report.total_subsidy_atoms;
     let mut hypothetical_reward_reserve_before_maturity_atoms = opening.report.pending_reward_atoms;
     let mut previous_score = opening.report.monetary_score;
-    for (index, hash) in verified.ordered_blocks.iter().enumerate() {
+    for position in &schedule.positions {
+        let hash = &position.block_hash;
         if hash != candidate && !verified.parent_reports.contains_key(hash) {
             continue;
         }
-        let score = u64::try_from(index).map_err(|_| invalid("reward score overflow"))?;
+        let Some(score) = position.economic_score else {
+            continue;
+        };
         if previous_score.checked_add(1) != Some(score) {
             return Err(invalid("noncontiguous sibling reward plan"));
         }
@@ -731,8 +798,7 @@ pub fn inspect_dormant_native_sibling_fee_trial(
         if !opening.created.insert(outpoint.clone()) {
             return Err(invalid("repeated hypothetical reward outpoint"));
         }
-        let subsidy_atoms =
-            subsidy_atoms_for_score(score, cadence).map_err(|e| invalid(e.to_string()))?;
+        let subsidy_atoms = position.scheduled_subsidy_atoms;
         let claim_atoms = subsidy_atoms
             .checked_add(accepted_fees_atoms)
             .ok_or_else(|| invalid("hypothetical reward overflow"))?;
@@ -764,6 +830,7 @@ pub fn inspect_dormant_native_sibling_fee_trial(
     if previous_score != candidate_score
         || hypothetical_reward_positions.last().map(|p| &p.block_hash) != Some(candidate)
         || hypothetical_total_issued_atoms != scheduled
+        || scheduled != schedule.total_scheduled_subsidy_atoms
         || remaining_spendable_atoms.checked_add(hypothetical_reward_reserve_before_maturity_atoms)
             != Some(scheduled)
     {
@@ -815,9 +882,11 @@ pub fn inspect_dormant_native_sibling_fee_trial(
         return Err(invalid("hypothetical post-maturity supply mismatch"));
     }
     Ok(DormantNativeSiblingFeeTrialV3 {
+        policy: policy.ordinal_policy,
         order_digest: verified.order_digest,
         accepted,
         skipped,
+        excluded_by_policy,
         fees_by_block,
         total_fees,
         opening_state_root: opening.report.state_root,
@@ -1886,6 +1955,85 @@ mod tests {
         assert_eq!(excluded[0].scheduled_subsidy_atoms, 0);
         assert!(excluded[0].block_hash == a.hash || excluded[0].block_hash == b.hash);
         assert_eq!(blue.positions.last().unwrap().economic_score, Some(4));
+        let red_hash = &excluded[0].block_hash;
+        let eligible = if red_hash == &a.hash { &b } else { &a };
+        let blue_fees = inspect_dormant_native_sibling_fee_trial_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &join.hash,
+            &corpus,
+            &CADENCE,
+            DormantNativeEconomicSchedulePolicyV3 {
+                trial_k: 0,
+                ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+            },
+        )
+        .unwrap();
+        assert_eq!(blue_fees.order_digest, blue.order_digest);
+        assert_eq!(
+            blue_fees.accepted,
+            vec![(eligible.hash.clone(), eligible.transactions[1].txid.clone())]
+        );
+        assert!(blue_fees.skipped.is_empty());
+        assert_eq!(
+            blue_fees.excluded_by_policy,
+            vec![(
+                red_hash.clone(),
+                corpus[red_hash].transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(blue_fees.fees_by_block[red_hash], 0);
+        assert_eq!(blue_fees.total_fees, 1);
+        assert_eq!(blue_fees.hypothetical_reward_positions.len(), 2);
+        assert_eq!(
+            blue_fees.hypothetical_reward_positions[0].block_hash,
+            eligible.hash
+        );
+        assert_eq!(
+            blue_fees.hypothetical_total_issued_atoms,
+            blue.total_scheduled_subsidy_atoms
+        );
+        assert_eq!(
+            blue_fees.hypothetical_post_maturity_pending_atoms,
+            subsidy_atoms_for_score(4, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            blue_fees.hypothetical_post_maturity_spendable_atoms,
+            total_supply_atoms_for_score(3, &CADENCE).unwrap()
+        );
+        // The eligible sibling's branch root already includes the common
+        // pending reward; only its own reward plus fee matures at the join.
+        let mut blue_expected = UtxoState::default();
+        let accepted = &eligible.transactions[1];
+        insert_coin(
+            &mut blue_expected,
+            Utxo {
+                outpoint: OutPoint {
+                    txid: accepted.txid.clone(),
+                    index: 0,
+                },
+                address: accepted.outputs[0].address.clone(),
+                amount: accepted.outputs[0].amount,
+                coinbase: false,
+                height: 3,
+            },
+        )
+        .unwrap();
+        insert_coin(
+            &mut blue_expected,
+            reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        insert_coin(
+            &mut blue_expected,
+            reward(eligible, subsidy_atoms_for_score(3, &CADENCE).unwrap() + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            blue_fees.hypothetical_post_maturity_state_root,
+            blue_expected.compute_state_root().unwrap()
+        );
 
         let report = inspect_dormant_native_merge_parent_linear_trials(
             CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, 0,
