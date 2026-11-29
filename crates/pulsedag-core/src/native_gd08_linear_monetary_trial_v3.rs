@@ -593,8 +593,9 @@ pub struct DormantNativeSiblingFeeTrialV3 {
 }
 
 /// Restricted experiment: all direct parents are siblings of the same linear
-/// prefix, each sibling transfer spends only mature inputs from that prefix.
-/// The merge may spend the resulting accepted ordinary UTXOs, before any
+/// prefix, each sibling transfer spends mature prefix inputs or earlier
+/// ordinary outputs in its independently verified branch. The merge may
+/// spend the resulting accepted ordinary UTXOs, before any
 /// new reward maturity. Independently verify every parent before
 /// applying first-in-GD08-order
 /// conflict selection. All siblings (including reds) participate in THIS
@@ -697,27 +698,15 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         cadence,
     )?;
 
-    // Branch replay also permits same-block dependencies. This restricted
-    // merge experiment deliberately does not: check every input against the
-    // common opening view BEFORE mutating it, even for a later conflict loser.
-    // Neither sibling outputs nor new rewards can fund another transfer here.
-    for hash in verified.parent_reports.keys() {
-        for tx in envelopes[hash].transactions.iter().skip(1) {
-            if tx
-                .inputs
-                .iter()
-                .any(|input| !opening.state.utxos.contains_key(&input.previous_output))
-            {
-                return Err(invalid(
-                    "sibling transfer requires common mature opening input",
-                ));
-            }
-        }
-    }
+    // Full branch-local replay above has already checked every signature,
+    // input and committed parent root. Reconcile only in authenticated order:
+    // a missing input may be skipped solely when its accepted spend or its
+    // losing ancestor explains the absence. Any other absence fails closed.
     let mut accepted = Vec::new();
     let mut skipped = Vec::new();
     let mut excluded_by_policy = Vec::new();
     let mut consumed = BTreeSet::new();
+    let mut losing_txids = BTreeSet::new();
     let mut txids = BTreeSet::new();
     let mut fees_by_block = BTreeMap::new();
     let mut total_fees = 0_u64;
@@ -745,8 +734,13 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
                 || tx
                     .inputs
                     .iter()
-                    .any(|input| consumed.contains(&input.previous_output))
+                    .any(|input| {
+                        consumed.contains(&input.previous_output)
+                            || (!opening.state.utxos.contains_key(&input.previous_output)
+                                && losing_txids.contains(&input.previous_output.txid))
+                    })
             {
+                losing_txids.insert(tx.txid.clone());
                 skipped.push((hash.clone(), tx.txid.clone()));
             } else {
                 apply_verified_transfer(
@@ -2147,6 +2141,172 @@ mod tests {
             multi_report.ordinary_only_state_root,
             report.ordinary_only_state_root
         );
+    }
+
+    #[test]
+    fn sibling_local_dependency_conflicts_propagate_without_loser_fees() {
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let key = SigningKey::from_bytes(&[29u8; 32]);
+        let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
+        let mut prefix = UtxoState::default();
+        let b1 = mine(&g, 1, &owner, prefix.compute_state_root().unwrap(), vec![]);
+        let subsidy = subsidy_atoms_for_score(1, &CADENCE).unwrap();
+        let r1 = reward(&b1, subsidy);
+        insert_coin(&mut prefix, r1.clone()).unwrap();
+        let b2 = mine(
+            &b1.hash,
+            2,
+            &owner,
+            prefix.compute_state_root().unwrap(),
+            vec![],
+        );
+        let r2 = reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap());
+        let output = |tx: &Transaction| Utxo {
+            outpoint: OutPoint {
+                txid: tx.txid.clone(),
+                index: 0,
+            },
+            address: tx.outputs[0].address.clone(),
+            amount: tx.outputs[0].amount,
+            coinbase: false,
+            height: 3,
+        };
+        let owned_spend = |coin: &Utxo, nonce: u64| {
+            let mut tx = signed_spend(&key, &coin.outpoint, coin.amount);
+            tx.nonce = nonce;
+            tx.outputs[0].address = owner.clone();
+            tx.inputs[0].signature = hex::encode(
+                key.sign(&signing_message_v2(&tx, CHAIN).unwrap())
+                    .to_bytes(),
+            );
+            tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
+            tx
+        };
+        let branch = |nonce| {
+            let parent = owned_spend(&r1, nonce);
+            let child = owned_spend(&output(&parent), nonce + 1);
+            let mut state = UtxoState::default();
+            insert_coin(&mut state, output(&child)).unwrap();
+            insert_coin(&mut state, r2.clone()).unwrap();
+            mine(
+                &b2.hash,
+                3,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![parent, child],
+            )
+        };
+        let a = branch(100);
+        let b = branch(200);
+        let join = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            4,
+            &owner,
+            "ab".repeat(32),
+            vec![],
+        );
+        let corpus = BTreeMap::from([
+            (g.clone(), genesis),
+            (b1.hash.clone(), b1),
+            (b2.hash.clone(), b2),
+            (a.hash.clone(), a.clone()),
+            (b.hash.clone(), b.clone()),
+            (join.hash.clone(), join.clone()),
+        ]);
+        let parents = inspect_dormant_native_merge_parent_linear_trials(
+            CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, 0,
+        )
+        .unwrap();
+        let winner = parents
+            .ordered_blocks
+            .iter()
+            .find(|hash| parents.parent_reports.contains_key(*hash))
+            .unwrap();
+        let (winning, losing) = if winner == &a.hash { (&a, &b) } else { (&b, &a) };
+        let report = inspect_dormant_native_sibling_fee_trial(
+            CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, 0,
+        )
+        .unwrap();
+        assert_eq!(
+            report.accepted,
+            winning
+                .transactions
+                .iter()
+                .skip(1)
+                .map(|tx| (winning.hash.clone(), tx.txid.clone()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            report.skipped,
+            losing
+                .transactions
+                .iter()
+                .skip(1)
+                .map(|tx| (losing.hash.clone(), tx.txid.clone()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(report.total_fees, 2);
+        assert_eq!(report.fees_by_block[&winning.hash], 2);
+        assert_eq!(report.fees_by_block[&losing.hash], 0);
+        let mut expected = UtxoState::default();
+        insert_coin(&mut expected, output(&winning.transactions[2])).unwrap();
+        assert_eq!(
+            report.ordinary_only_state_root,
+            expected.compute_state_root().unwrap()
+        );
+        insert_coin(&mut expected, r2).unwrap();
+        insert_coin(
+            &mut expected,
+            reward(winning, subsidy_atoms_for_score(3, &CADENCE).unwrap() + 2),
+        )
+        .unwrap();
+        insert_coin(
+            &mut expected,
+            reward(losing, subsidy_atoms_for_score(4, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let bound = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            4,
+            &owner,
+            expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let mut bound_corpus = corpus.clone();
+        bound_corpus.remove(&join.hash);
+        bound_corpus.insert(bound.hash.clone(), bound.clone());
+        let verified = verify_dormant_native_sibling_merge_root(
+            CHAIN,
+            NS,
+            &g,
+            &bound.hash,
+            &bound_corpus,
+            &CADENCE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(verified.total_fees, 2);
+        assert_eq!(
+            verified.hypothetical_post_maturity_spendable_atoms
+                + verified.hypothetical_post_maturity_pending_atoms,
+            verified.hypothetical_total_issued_atoms
+        );
+        let bad_tx = owned_spend(&output(&losing.transactions[2]), 300);
+        let bad = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            4,
+            &owner,
+            bound.header.state_root,
+            vec![bad_tx],
+        );
+        let mut bad_corpus = corpus;
+        bad_corpus.remove(&join.hash);
+        bad_corpus.insert(bad.hash.clone(), bad.clone());
+        assert!(inspect_dormant_native_sibling_fee_trial(
+            CHAIN, NS, &g, &bad.hash, &bad_corpus, &CADENCE, 0,
+        )
+        .is_err());
     }
 
     #[test]
