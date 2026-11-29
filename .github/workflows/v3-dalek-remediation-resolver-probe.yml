@@ -68,7 +68,7 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           git archive HEAD | tar -x -C "$scratch"
           set +e
-          (cd "$scratch" && cargo update -p curve25519-dalek@5.0.0 --precise 5.1.0) \
+          (cd "$scratch" && cargo update -p curve25519-dalek@5.1.0 --precise 5.1.0) \
             > ci-evidence/dalek-resolver/update.log 2>&1
           status=$?
           set -e

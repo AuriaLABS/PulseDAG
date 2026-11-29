@@ -14,6 +14,15 @@ vulnerability audit. No exception or advisory ignore. The two prior
 informational warnings remain. See #1577 for exact evidence and remaining
 work.
 
+**Partial patch candidate (not security approval):** the official registry probe
+[job 141445135827](https://github.com/AuriaLABS/PulseDAG/actions/runs/46294451880/job/141445135827)
+confirmed non-yanked 5.1.0 and generated a lock with only the 5.0.0 branch
+upgraded. The exact generated Git blob is `d8f2bd102803e933788e6eb1a42ab7e25217ecb4`.
+The candidate adopts that byte-identical lock; 4.1.3 remains through first-party
+Ed25519 2.2 and Snow 0.10.0, so both the resolver probe and raw audit must
+continue to block until actual full remediation. No exceptions.
+
+
 At source `9b1e9c309319e2008f55cc3158e4b704b5191ea6`, the public Cargo.lock Git blob
 `08d549a9d64084945f25608ebadcd50647aca861` exactly matches the integrated
 #1553 baseline `4796b52b3b2cbc867cae5500198841dac474d8ea`. Its earlier
