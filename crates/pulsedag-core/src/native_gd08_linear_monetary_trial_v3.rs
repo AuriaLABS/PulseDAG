@@ -1385,8 +1385,95 @@ mod tests {
         let pinned_commitment =
             linear_checkpoint_commitment(CHAIN, NS, genesis, checkpoint, &opening);
         let snapshot = linear_checkpoint_fixture_bytes(&opening).unwrap();
+
+        use crate::native_v3_checkpoint_external_signature::{
+            dormant_native_v3_checkpoint_signature_preimage, NativeV3CheckpointSignedClaim,
+            NativeV3ExternallyTrustedCheckpointPin,
+        };
+        use crate::native_v3_checkpoint_snapshot_bytes_trial::{
+            read_dormant_verified_checkpoint_bytes, DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+        };
+        use sha2::{Digest, Sha256};
+
+        // Fixed test signer, local full-replay reference pins. These pins
+        // model an independently distributed checkpoint; there is no actual
+        // external trust distribution or production restore policy here.
+        let key = SigningKey::from_bytes(&[41; 32]);
+        let pin = NativeV3ExternallyTrustedCheckpointPin {
+            chain_id: CHAIN.into(),
+            genesis_hash: fixture_digest(genesis).unwrap(),
+            signer_public_key: key.verifying_key().to_bytes(),
+            checkpoint_hash: fixture_digest(checkpoint).unwrap(),
+            selected_tip_hash: fixture_digest(checkpoint).unwrap(),
+            snapshot_sha256: Sha256::digest(&snapshot).into(),
+            consensus_digest: fixture_digest(&pinned_report.order_digest).unwrap(),
+            monetary_digest: fixture_digest(&pinned_commitment).unwrap(),
+            minimum_height: 2,
+            minimum_blue_score: 2,
+            minimum_sequence: 1,
+        };
+        let mut claim = NativeV3CheckpointSignedClaim {
+            chain_id: CHAIN.into(),
+            genesis_hash: fixture_digest(genesis).unwrap(),
+            checkpoint_hash: fixture_digest(checkpoint).unwrap(),
+            selected_tip_hash: fixture_digest(checkpoint).unwrap(),
+            snapshot_sha256: Sha256::digest(&snapshot).into(),
+            consensus_digest: fixture_digest(&opening.report.order_digest).unwrap(),
+            monetary_digest: fixture_digest(&pinned_commitment).unwrap(),
+            checkpoint_height: headers[checkpoint].height,
+            blue_score: opening.report.monetary_score,
+            sequence: 1,
+            claimed_public_key: key.verifying_key().to_bytes(),
+            signature: [0; 64],
+        };
+        claim.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&claim).unwrap())
+            .to_bytes();
         drop(opening);
         drop(prefix);
+
+        // Verify the retained header prefix independently, without bodies.
+        let prefix_headers = order.ordered[..=2]
+            .iter()
+            .map(|hash| (hash.clone(), headers[hash].clone()))
+            .collect();
+        let prefix_order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            genesis,
+            checkpoint,
+            &prefix_headers,
+            0,
+        )
+        .unwrap();
+        assert_eq!(prefix_order.digest, pinned_report.order_digest);
+        assert_eq!(
+            claim.consensus_digest,
+            fixture_digest(&prefix_order.digest).unwrap()
+        );
+        assert_eq!(claim.checkpoint_height, headers[checkpoint].height);
+        assert_eq!(claim.blue_score, headers[checkpoint].blue_score);
+        let verify = |claim: &NativeV3CheckpointSignedClaim, bytes: &[u8]| {
+            read_dormant_verified_checkpoint_bytes(
+                claim,
+                &pin,
+                None,
+                std::io::Cursor::new(bytes),
+                DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+            )
+        };
+        let mut altered = snapshot.clone();
+        altered.push(b' ');
+        assert!(verify(&claim, &altered).is_err());
+        let mut wrong = claim.clone();
+        wrong.monetary_digest[0] ^= 1;
+        wrong.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&wrong).unwrap())
+            .to_bytes();
+        assert!(verify(&wrong, &snapshot).is_err());
+        let verified = verify(&claim, &snapshot).unwrap();
+        assert!(!verified.verdict().checkpoint_restore_authorized);
+        assert!(!verified.verdict().testnet_or_mainnet_launch_authorized);
 
         type Fixture = (
             String,
@@ -1396,7 +1483,7 @@ mod tests {
             VecDeque<(u64, Utxo)>,
         );
         let (domain, root, coins, created, pending): Fixture =
-            serde_json::from_slice(&snapshot).unwrap();
+            serde_json::from_slice(verified.bytes()).unwrap();
         assert_eq!(domain, "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v1");
         assert_eq!(root, pinned_report.state_root);
         let mut state = UtxoState::default();
