@@ -731,14 +731,11 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         let mut fee = 0_u64;
         for tx in envelopes[hash].transactions.iter().skip(1) {
             if txids.contains(&tx.txid)
-                || tx
-                    .inputs
-                    .iter()
-                    .any(|input| {
-                        consumed.contains(&input.previous_output)
-                            || (!opening.state.utxos.contains_key(&input.previous_output)
-                                && losing_txids.contains(&input.previous_output.txid))
-                    })
+                || tx.inputs.iter().any(|input| {
+                    consumed.contains(&input.previous_output)
+                        || (!opening.state.utxos.contains_key(&input.previous_output)
+                            && losing_txids.contains(&input.previous_output.txid))
+                })
             {
                 losing_txids.insert(tx.txid.clone());
                 skipped.push((hash.clone(), tx.txid.clone()));
@@ -2223,7 +2220,11 @@ mod tests {
             .iter()
             .find(|hash| parents.parent_reports.contains_key(*hash))
             .unwrap();
-        let (winning, losing) = if winner == &a.hash { (&a, &b) } else { (&b, &a) };
+        let (winning, losing) = if winner == &a.hash {
+            (&a, &b)
+        } else {
+            (&b, &a)
+        };
         let report = inspect_dormant_native_sibling_fee_trial(
             CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, 0,
         )
@@ -2304,7 +2305,13 @@ mod tests {
         bad_corpus.remove(&join.hash);
         bad_corpus.insert(bad.hash.clone(), bad.clone());
         assert!(inspect_dormant_native_sibling_fee_trial(
-            CHAIN, NS, &g, &bad.hash, &bad_corpus, &CADENCE, 0,
+            CHAIN,
+            NS,
+            &g,
+            &bad.hash,
+            &bad_corpus,
+            &CADENCE,
+            0,
         )
         .is_err());
     }
