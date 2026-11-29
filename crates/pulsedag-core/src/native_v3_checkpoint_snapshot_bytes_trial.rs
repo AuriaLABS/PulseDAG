@@ -4,11 +4,15 @@
 //! equivalence after pruning, provide atomic persistence or allow restoration.
 //! No network, daemon, P2P or miner callsites may depend on this trial.
 
-use std::io::Read;
+use std::{collections::BTreeMap, io::Read};
 
 use sha2::{Digest, Sha256};
 
-use crate::errors::PulseError;
+use crate::{
+    errors::PulseError, header_v3::BlockHeaderV3,
+    native_gd08_order_kernel_v3::derive_dormant_native_gd08_order_from_ghostdag_trial,
+    types::BlockId,
+};
 use crate::native_v3_checkpoint_external_signature::{
     verify_dormant_native_v3_checkpoint_signature, NativeV3CheckpointSignedClaim,
     NativeV3DormantSignatureVerdict, NativeV3ExternallyTrustedCheckpointPin,
@@ -68,7 +72,72 @@ pub fn read_dormant_verified_checkpoint_bytes<R: Read>(
     mut snapshot: R,
     max_bytes: u64,
 ) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
-    let mut verdict = verify_dormant_native_v3_checkpoint_signature(claim, pin, previous)?;
+    let verdict = verify_dormant_native_v3_checkpoint_signature(claim, pin, previous)?;
+    read_snapshot_after_signature(claim, verdict, &mut snapshot, max_bytes)
+}
+
+/// Verify the exact retained linear header prefix before reading snapshot
+/// bytes. The checkpoint and selected tip must coincide, and the entire
+/// prefix back to independently pinned genesis is required. This is a
+/// bounded dormant composition, not multiparent finality or restore authority.
+pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
+    claim: &NativeV3CheckpointSignedClaim,
+    pin: &NativeV3ExternallyTrustedCheckpointPin,
+    previous: Option<NativeV3PreviousAuthenticatedPosition>,
+    frozen_genesis_timestamp_ns: u64,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    mut snapshot: R,
+    max_bytes: u64,
+) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
+    let verdict = verify_dormant_native_v3_checkpoint_signature(claim, pin, previous)?;
+    if headers.is_empty() || headers.len() > 128 {
+        return Err(reject("invalid bounded retained header prefix length"));
+    }
+    if claim.checkpoint_hash != claim.selected_tip_hash {
+        return Err(reject("linear checkpoint must equal selected tip"));
+    }
+    let genesis = hex::encode(pin.genesis_hash);
+    let tip = hex::encode(pin.checkpoint_hash);
+    let header = headers
+        .get(&tip)
+        .ok_or_else(|| reject("missing retained checkpoint header"))?;
+    if header.height != claim.checkpoint_height || header.blue_score != claim.blue_score {
+        return Err(reject("signed position differs from retained checkpoint header"));
+    }
+    let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+        &pin.chain_id,
+        frozen_genesis_timestamp_ns,
+        &genesis,
+        &tip,
+        headers,
+        0,
+    )?;
+    if order.ordered.len() != headers.len()
+        || order.ordered.first() != Some(&genesis)
+        || order.ordered.last() != Some(&tip)
+        || order.digest != hex::encode(pin.consensus_digest)
+    {
+        return Err(reject("retained prefix differs from pinned linear order"));
+    }
+    for pair in order.ordered.windows(2) {
+        let child = headers
+            .get(&pair[1])
+            .ok_or_else(|| reject("missing retained child header"))?;
+        if child.parents.as_slice() != &pair[..1] {
+            return Err(reject("nonlinear retained checkpoint prefix"));
+        }
+    }
+    // Keep the verdict conservative: a bounded linear header trial is not
+    // approved full-DAG consensus or proof of snapshot monetary contents.
+    read_snapshot_after_signature(claim, verdict, &mut snapshot, max_bytes)
+}
+
+fn read_snapshot_after_signature<R: Read>(
+    claim: &NativeV3CheckpointSignedClaim,
+    mut verdict: NativeV3DormantSignatureVerdict,
+    mut snapshot: R,
+    max_bytes: u64,
+) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
     if max_bytes == 0 || max_bytes > DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES {
         return Err(reject("invalid bounded snapshot length limit"));
     }
