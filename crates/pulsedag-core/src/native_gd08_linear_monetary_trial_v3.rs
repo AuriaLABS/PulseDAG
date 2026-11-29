@@ -593,8 +593,9 @@ pub struct DormantNativeSiblingFeeTrialV3 {
 }
 
 /// Restricted experiment: all direct parents are siblings of the same linear
-/// prefix, each ordinary transfer spends only mature inputs from that prefix,
-/// and the merge itself has none. Independently verify every parent before
+/// prefix, each sibling transfer spends only mature inputs from that prefix.
+/// The merge may spend the resulting accepted ordinary UTXOs, before any
+/// new reward maturity. Independently verify every parent before
 /// applying first-in-GD08-order
 /// conflict selection. All siblings (including reds) participate in THIS
 /// trial; this is not an approved GD08 color, reward or finality policy.
@@ -668,9 +669,6 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         .map(|position| (&position.block_hash, position))
         .collect();
     let merge = &envelopes[candidate];
-    if merge.transactions.len() != 1 {
-        return Err(invalid("merge transfers outside sibling fee trial"));
-    }
     let mut common_parent = None;
     for hash in &merge.header.parents {
         let sibling = &envelopes[hash];
@@ -771,6 +769,35 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         }
         fees_by_block.insert(hash.clone(), fee);
     }
+
+    // Unlike a side-block conflict loser, a transfer included by the merge
+    // itself must be valid against the reconciled ordinary state. A spent,
+    // excluded, immature or duplicate input fails the entire trial. No new
+    // reward is materialized until after every merge transfer is verified.
+    let mut merge_fees = 0_u64;
+    for tx in merge.transactions.iter().skip(1) {
+        if !txids.insert(tx.txid.clone()) {
+            return Err(invalid("duplicate merge transfer"));
+        }
+        apply_verified_transfer(
+            &mut opening.state,
+            &mut opening.created,
+            tx,
+            chain_id,
+            merge.header.height,
+        )?;
+        accepted.push((candidate.clone(), tx.txid.clone()));
+        merge_fees = merge_fees
+            .checked_add(tx.fee)
+            .ok_or_else(|| invalid("merge block fee overflow"))?;
+    }
+    if merge.transactions.len() > 1 {
+        fees_by_block.insert(candidate.clone(), merge_fees);
+    }
+    total_fees = total_fees
+        .checked_add(merge_fees)
+        .ok_or_else(|| invalid("sibling and merge fee overflow"))?;
+
     let remaining_spendable_atoms = opening.state.utxos.values().try_fold(0_u64, |sum, coin| {
         sum.checked_add(coin.amount)
             .ok_or_else(|| invalid("ordinary trial balance overflow"))
@@ -798,7 +825,7 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         }
         previous_score = score;
         let accepted_fees_atoms = if hash == candidate {
-            0
+            merge_fees
         } else {
             *fees_by_block
                 .get(hash)
@@ -1900,7 +1927,13 @@ mod tests {
             vec![],
         );
         let r3 = reward(&b3, subsidy_atoms_for_score(3, &CADENCE).unwrap());
-        let a_tx = signed_spend(&key, &r1.outpoint, r1.amount);
+        let mut a_tx = signed_spend(&key, &r1.outpoint, r1.amount);
+        a_tx.outputs[0].address = owner.clone();
+        a_tx.inputs[0].signature = hex::encode(
+            key.sign(&signing_message_v2(&a_tx, CHAIN).unwrap())
+                .to_bytes(),
+        );
+        a_tx.txid = compute_txid_v2(&a_tx, CHAIN).unwrap();
         let mut b_tx = signed_spend(&key, &r2.outpoint, r2.amount);
         b_tx.fee = 3;
         b_tx.outputs[0].amount = r2.amount - 3;
@@ -1984,6 +2017,87 @@ mod tests {
             report.ordinary_only_state_root,
             expected.compute_state_root().unwrap()
         );
+
+        // The merge spends an accepted sibling output, before newly mature
+        // rewards become available. Independently build its expected state.
+        let a_output = output(&a_tx);
+        let merge_tx = signed_spend(&key, &a_output.outpoint, a_output.amount);
+        let mut merged_state = UtxoState::default();
+        insert_coin(&mut merged_state, output(&b_tx)).unwrap();
+        let mut merged_output = output(&merge_tx);
+        merged_output.height = 5;
+        insert_coin(&mut merged_state, merged_output).unwrap();
+        insert_coin(&mut merged_state, r3.clone()).unwrap();
+        for position in report.hypothetical_reward_positions.iter().take(2) {
+            insert_coin(
+                &mut merged_state,
+                reward(&corpus[&position.block_hash], position.claim_atoms),
+            )
+            .unwrap();
+        }
+        let paying_join = mine_with_parents(
+            vec![a.hash.clone(), b.hash.clone()],
+            5,
+            &owner,
+            merged_state.compute_state_root().unwrap(),
+            vec![merge_tx.clone()],
+        );
+        let mut paying_corpus = corpus.clone();
+        paying_corpus.remove(&join.hash);
+        paying_corpus.insert(paying_join.hash.clone(), paying_join.clone());
+        let paid = verify_dormant_native_sibling_merge_root(
+            CHAIN,
+            NS,
+            &g,
+            &paying_join.hash,
+            &paying_corpus,
+            &CADENCE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(paid.accepted.len(), 3);
+        assert_eq!(
+            paid.accepted.last(),
+            Some(&(paying_join.hash.clone(), merge_tx.txid.clone()))
+        );
+        assert_eq!(paid.total_fees, 5);
+        assert_eq!(paid.fees_by_block[&paying_join.hash], 1);
+        assert_eq!(
+            paid.hypothetical_reward_positions
+                .last()
+                .unwrap()
+                .accepted_fees_atoms,
+            1
+        );
+        assert_eq!(
+            paid.hypothetical_post_maturity_spendable_atoms
+                + paid.hypothetical_post_maturity_pending_atoms,
+            paid.hypothetical_total_issued_atoms
+        );
+        // A replayed sibling spend or an immature common reward must not
+        // be silently skipped just because the candidate has valid PoW.
+        for bad_tx in [a_tx.clone(), signed_spend(&key, &r3.outpoint, r3.amount)] {
+            let bad_join = mine_with_parents(
+                vec![a.hash.clone(), b.hash.clone()],
+                5,
+                &owner,
+                paying_join.header.state_root.clone(),
+                vec![bad_tx],
+            );
+            let mut bad = corpus.clone();
+            bad.remove(&join.hash);
+            bad.insert(bad_join.hash.clone(), bad_join.clone());
+            assert!(inspect_dormant_native_sibling_fee_trial(
+                CHAIN,
+                NS,
+                &g,
+                &bad_join.hash,
+                &bad,
+                &CADENCE,
+                0,
+            )
+            .is_err());
+        }
 
         // A second signed transfer appears in both branches. Both independent
         // inputs must settle exactly once, even when one sibling contains two
