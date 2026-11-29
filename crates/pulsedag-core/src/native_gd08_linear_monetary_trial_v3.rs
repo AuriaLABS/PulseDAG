@@ -2363,7 +2363,13 @@ mod tests {
         )
         .is_err());
         assert!(verify_dormant_native_sibling_merge_root_with_policy(
-            CHAIN, NS, &g, &join.hash, &corpus, &CADENCE, blue_policy,
+            CHAIN,
+            NS,
+            &g,
+            &join.hash,
+            &corpus,
+            &CADENCE,
+            blue_policy,
         )
         .is_err());
         assert_eq!(bound.accepted, fees.accepted);
