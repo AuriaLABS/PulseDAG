@@ -395,6 +395,104 @@ mod tests {
             store, CHAIN, NS, genesis, request, REQUESTER, RESPONDER,
         )
     }
+    // The storage test creates this database only after independent native
+    // monetary replay of the real Noise receiver export. This is still a
+    // test-only reader handoff, not a production writer or live RPC service.
+    #[test]
+    #[ignore = "requires verified Noise receiver RocksDB fixture from CI"]
+    fn recovered_noise_disk_serves_all_exact_accepted_envelopes() {
+        use std::io::Read;
+
+        const DISK_CHAIN: &str = "first-native-v3-readonly-journal-test";
+        const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
+        let db_path = std::env::var("PULSEDAG_TEST_ACCEPTED_DB_EXPORT")
+            .expect("verified accepted database fixture required");
+        let source = std::env::var_os("PULSEDAG_TEST_NOISE_RECOVERY_EXPORT")
+            .expect("Noise receiver export required");
+        let mut bytes = Vec::new();
+        std::fs::File::open(source)
+            .unwrap()
+            .take(MAX_EXPORT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert!(bytes.len() as u64 <= MAX_EXPORT_BYTES);
+        let expected: Vec<BlockEnvelopeV3> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(expected.len(), 32);
+        let genesis = dormant_native_genesis_envelope_v3_ns(DISK_CHAIN, NS).unwrap();
+        let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(
+            &db_path, DISK_CHAIN, NS, &genesis.hash,
+        )
+        .unwrap();
+        assert_eq!(reader.current_generation(), Ok(32));
+        for (index, envelope) in expected.iter().enumerate() {
+            let request = DirectGetBlockRequestV1 {
+                version: DIRECT_GETBLOCK_PROTOCOL_V1,
+                chain_id: DISK_CHAIN.into(),
+                request_id: format!("getblock:disk:{}:{}", envelope.hash, index + 1),
+                requesting_peer_id: REQUESTER.into(),
+                requested_peer_id: RESPONDER.into(),
+                block_hash: envelope.hash.clone(),
+            };
+            let reply = prepare_native_v3_accepted_getblock_wire(
+                &reader,
+                DISK_CHAIN,
+                NS,
+                &genesis.hash,
+                &request,
+                REQUESTER,
+                RESPONDER,
+            )
+            .unwrap();
+            let decoded = decode_native_v3_getblock_candidate_response(
+                &reply, &request, DISK_CHAIN, REQUESTER, RESPONDER,
+            )
+            .unwrap()
+            .block
+            .unwrap();
+            assert_eq!(
+                serde_json::to_vec(&decoded).unwrap(),
+                serde_json::to_vec(envelope).unwrap()
+            );
+            assert!(prepare_native_v3_accepted_getblock_wire(
+                &reader,
+                DISK_CHAIN,
+                NS,
+                &genesis.hash,
+                &request,
+                RESPONDER,
+                RESPONDER,
+            )
+            .is_err());
+        }
+        let absent = "f".repeat(64);
+        assert!(expected.iter().all(|envelope| envelope.hash != absent));
+        let missing = DirectGetBlockRequestV1 {
+            version: DIRECT_GETBLOCK_PROTOCOL_V1,
+            chain_id: DISK_CHAIN.into(),
+            request_id: format!("getblock:disk:{absent}:33"),
+            requesting_peer_id: REQUESTER.into(),
+            requested_peer_id: RESPONDER.into(),
+            block_hash: absent,
+        };
+        let reply = prepare_native_v3_accepted_getblock_wire(
+            &reader,
+            DISK_CHAIN,
+            NS,
+            &genesis.hash,
+            &missing,
+            REQUESTER,
+            RESPONDER,
+        )
+        .unwrap();
+        assert!(decode_native_v3_getblock_candidate_response(
+            &reply, &missing, DISK_CHAIN, REQUESTER, RESPONDER,
+        )
+        .unwrap()
+        .block
+        .is_none());
+        assert_eq!(reader.current_generation(), Ok(32));
+    }
+
     #[test]
     fn staged_pow_valid_candidate_cannot_be_served_without_independent_acceptance() {
         let (genesis, b, req, mut store) = fixture();
