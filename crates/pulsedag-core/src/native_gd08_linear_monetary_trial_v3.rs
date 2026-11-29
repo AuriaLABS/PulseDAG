@@ -196,108 +196,135 @@ fn replay_linear_state(
     if order.ordered.len() != envelopes.len() {
         return Err(invalid("unrelated or competing blocks in linear trial"));
     }
-    let mut state = UtxoState::default();
-    if state.compute_state_root()? != genesis.header.state_root {
+    let state = UtxoState::default();
+    let genesis_root = state.compute_state_root()?;
+    if genesis_root != genesis.header.state_root {
         return Err(invalid("genesis must have zero issuance"));
     }
-    let mut created = BTreeSet::new();
-    let mut pending: VecDeque<(u64, Utxo)> = VecDeque::new();
-    let mut mature_rewards = 0usize;
-    let mut applied_transfers = 0usize;
-    let mut issued = 0_u64;
+    let mut replay = LinearReplayState {
+        report: DormantNativeLinearMonetaryReportV3 {
+            order_digest: order.digest,
+            cadence_fingerprint,
+            state_root: genesis_root,
+            monetary_score: 0,
+            total_subsidy_atoms: 0,
+            pending_reward_atoms: 0,
+            spendable_atoms: 0,
+            mature_rewards: 0,
+            applied_transfers: 0,
+        },
+        state,
+        created: BTreeSet::new(),
+        pending: VecDeque::new(),
+    };
     for (index, hash) in order.ordered.iter().enumerate().skip(1) {
         let score = u64::try_from(index).map_err(|_| invalid("score overflow"))?;
         let block = &envelopes[hash];
         if block.header.parents.as_slice() != [order.ordered[index - 1].clone()] {
             return Err(invalid("nonlinear canonical prefix"));
         }
-        let claim = block
-            .transactions
-            .first()
-            .ok_or_else(|| invalid("missing reward claim"))?;
-        validate_reward_claim_transaction_v3(claim, chain_id)
-            .map_err(|e| invalid(e.to_string()))?;
-        let mut fees = 0_u64;
-        for tx in block.transactions.iter().skip(1) {
-            apply_verified_transfer(&mut state, &mut created, tx, chain_id, block.header.height)?;
-            fees = fees
-                .checked_add(tx.fee)
-                .ok_or_else(|| invalid("fee overflow"))?;
-            applied_transfers += 1;
-        }
-        let subsidy =
-            subsidy_atoms_for_score(score, cadence).map_err(|e| invalid(e.to_string()))?;
-        issued = issued
-            .checked_add(subsidy)
-            .ok_or_else(|| invalid("issuance overflow"))?;
-        let amount = subsidy
-            .checked_add(fees)
-            .ok_or_else(|| invalid("reward overflow"))?;
-        let outpoint = settlement_outpoint_v3(chain_id, hash, &claim.txid);
-        if !created.insert(outpoint.clone()) {
-            return Err(invalid("repeated reward outpoint"));
-        }
-        pending.push_back((
-            score,
-            Utxo {
-                outpoint,
-                address: claim.outputs[0].address.clone(),
-                amount,
-                coinbase: true,
-                height: block.header.height,
-            },
-        ));
-        while let Some((reward_score, _)) = pending.front() {
-            if !economic_maturity_reached(*reward_score, score, cadence)
-                .map_err(|e| invalid(e.to_string()))?
-            {
-                break;
-            }
-            let (_, coin) = pending.pop_front().expect("checked nonempty queue");
-            if coin.amount != 0 {
-                insert_coin(&mut state, coin)?;
-            }
-            mature_rewards += 1;
-        }
-        let spendable: u128 = state
-            .utxos
-            .values()
-            .map(|coin| u128::from(coin.amount))
-            .sum();
-        let reserved: u128 = pending
-            .iter()
-            .map(|(_, coin)| u128::from(coin.amount))
-            .sum();
-        let scheduled =
-            total_supply_atoms_for_score(score, cadence).map_err(|e| invalid(e.to_string()))?;
-        if issued != scheduled || spendable + reserved != u128::from(scheduled) {
-            return Err(invalid(
-                "issued supply differs from UTXO plus pending rewards",
-            ));
-        }
-        if state.compute_state_root()? != block.header.state_root {
-            return Err(invalid("native committed state root mismatch"));
-        }
+        apply_linear_trial_block(&mut replay, chain_id, block, score, cadence)?;
     }
-    let pending_reward_atoms = pending.iter().map(|(_, coin)| coin.amount).sum();
-    let spendable_atoms = state.utxos.values().map(|coin| coin.amount).sum();
-    let report = DormantNativeLinearMonetaryReportV3 {
-        order_digest: order.digest,
-        cadence_fingerprint,
-        state_root: state.compute_state_root()?,
-        monetary_score: (order.ordered.len() - 1) as u64,
-        total_subsidy_atoms: issued,
-        pending_reward_atoms,
-        spendable_atoms,
-        mature_rewards,
-        applied_transfers,
-    };
-    Ok(LinearReplayState {
-        report,
-        state,
-        created,
-        pending,
-    })
+    Ok(replay)
+}
+
+// Private monetary step for an already authenticated, contiguous linear
+// order. The caller must verify ancestry, PoW, body and cadence first.
+// Never use this as a standalone block admission API.
+fn apply_linear_trial_block(
+    replay: &mut LinearReplayState,
+    chain_id: &str,
+    block: &BlockEnvelopeV3,
+    score: u64,
+    cadence: &[MonetaryCadenceSegment],
+) -> Result<(), PulseError> {
+    if replay.report.monetary_score.checked_add(1) != Some(score) {
+        return Err(invalid("noncontiguous monetary score"));
+    }
+    let claim = block
+        .transactions
+        .first()
+        .ok_or_else(|| invalid("missing reward claim"))?;
+    validate_reward_claim_transaction_v3(claim, chain_id).map_err(|e| invalid(e.to_string()))?;
+    let mut fees = 0_u64;
+    for tx in block.transactions.iter().skip(1) {
+        apply_verified_transfer(
+            &mut replay.state,
+            &mut replay.created,
+            tx,
+            chain_id,
+            block.header.height,
+        )?;
+        fees = fees
+            .checked_add(tx.fee)
+            .ok_or_else(|| invalid("fee overflow"))?;
+        replay.report.applied_transfers += 1;
+    }
+    let subsidy = subsidy_atoms_for_score(score, cadence).map_err(|e| invalid(e.to_string()))?;
+    let issued = replay
+        .report
+        .total_subsidy_atoms
+        .checked_add(subsidy)
+        .ok_or_else(|| invalid("issuance overflow"))?;
+    let amount = subsidy
+        .checked_add(fees)
+        .ok_or_else(|| invalid("reward overflow"))?;
+    let outpoint = settlement_outpoint_v3(chain_id, &block.hash, &claim.txid);
+    if !replay.created.insert(outpoint.clone()) {
+        return Err(invalid("repeated reward outpoint"));
+    }
+    replay.pending.push_back((
+        score,
+        Utxo {
+            outpoint,
+            address: claim.outputs[0].address.clone(),
+            amount,
+            coinbase: true,
+            height: block.header.height,
+        },
+    ));
+    while let Some((reward_score, _)) = replay.pending.front() {
+        if !economic_maturity_reached(*reward_score, score, cadence)
+            .map_err(|e| invalid(e.to_string()))?
+        {
+            break;
+        }
+        let (_, coin) = replay.pending.pop_front().expect("checked nonempty queue");
+        if coin.amount != 0 {
+            insert_coin(&mut replay.state, coin)?;
+        }
+        replay.report.mature_rewards += 1;
+    }
+    let spendable: u128 = replay
+        .state
+        .utxos
+        .values()
+        .map(|coin| u128::from(coin.amount))
+        .sum();
+    let reserved: u128 = replay
+        .pending
+        .iter()
+        .map(|(_, coin)| u128::from(coin.amount))
+        .sum();
+    let scheduled =
+        total_supply_atoms_for_score(score, cadence).map_err(|e| invalid(e.to_string()))?;
+    if issued != scheduled || spendable + reserved != u128::from(scheduled) {
+        return Err(invalid(
+            "issued supply differs from UTXO plus pending rewards",
+        ));
+    }
+    let root = replay.state.compute_state_root()?;
+    if root != block.header.state_root {
+        return Err(invalid("native committed state root mismatch"));
+    }
+    replay.report.monetary_score = score;
+    replay.report.total_subsidy_atoms = issued;
+    replay.report.spendable_atoms =
+        u64::try_from(spendable).map_err(|_| invalid("spendable overflow"))?;
+    replay.report.pending_reward_atoms =
+        u64::try_from(reserved).map_err(|_| invalid("pending overflow"))?;
+    replay.report.state_root = root;
+    Ok(())
 }
 
 /// Offline commitment to the complete bounded replay state, not a snapshot
@@ -1325,6 +1352,89 @@ mod tests {
         .is_err());
     }
 
+    // Test-only body-pruned continuation. Retain the entire authenticated
+    // header chain; serialize the monetary checkpoint, discard its bodies,
+    // reconstruct the state using the separately pinned report/commitment,
+    // and apply only the two remaining signed/maturity transition blocks.
+    // This does NOT establish pruning finality or an external trust policy.
+    fn assert_linear_body_pruned_continuation(
+        genesis: &str,
+        tip: &BlockId,
+        corpus: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    ) {
+        let headers: BTreeMap<_, _> = corpus
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let full = replay_linear_state(CHAIN, NS, genesis, tip, corpus, &CADENCE).unwrap();
+        let expected = linear_checkpoint_commitment(CHAIN, NS, genesis, tip, &full);
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN, NS, genesis, tip, &headers, 0,
+        )
+        .unwrap();
+        assert_eq!(order.ordered.len(), 5);
+        let checkpoint = &order.ordered[2];
+        let mut bodies = corpus.clone();
+        let prefix = order.ordered[..=2]
+            .iter()
+            .map(|hash| (hash.clone(), bodies.remove(hash).unwrap()))
+            .collect();
+        let opening =
+            replay_linear_state(CHAIN, NS, genesis, checkpoint, &prefix, &CADENCE).unwrap();
+        let pinned_report = opening.report.clone();
+        let pinned_commitment =
+            linear_checkpoint_commitment(CHAIN, NS, genesis, checkpoint, &opening);
+        let snapshot = linear_checkpoint_fixture_bytes(&opening).unwrap();
+        drop(opening);
+        drop(prefix);
+
+        type Fixture = (
+            String,
+            String,
+            Vec<Utxo>,
+            BTreeSet<OutPoint>,
+            VecDeque<(u64, Utxo)>,
+        );
+        let (domain, root, coins, created, pending): Fixture =
+            serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(domain, "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v1");
+        assert_eq!(root, pinned_report.state_root);
+        let mut state = UtxoState::default();
+        for coin in coins {
+            insert_coin(&mut state, coin).unwrap();
+        }
+        assert_eq!(state.compute_state_root().unwrap(), root);
+        let mut resumed = LinearReplayState {
+            report: pinned_report,
+            state,
+            created,
+            pending,
+        };
+        assert_eq!(
+            linear_checkpoint_commitment(CHAIN, NS, genesis, checkpoint, &resumed),
+            pinned_commitment
+        );
+        assert_eq!(bodies.len(), 2);
+        for (index, hash) in order.ordered.iter().enumerate().skip(3) {
+            let block = bodies.remove(hash).unwrap();
+            assert_eq!(&block.hash, hash);
+            assert_eq!(block.header.parents, vec![order.ordered[index - 1].clone()]);
+            assert_eq!(
+                serde_json::to_vec(&block.header).unwrap(),
+                serde_json::to_vec(&headers[hash]).unwrap()
+            );
+            validate_dormant_native_v3_monetary_body_preflight(&block, CHAIN).unwrap();
+            apply_linear_trial_block(&mut resumed, CHAIN, &block, index as u64, &CADENCE).unwrap();
+        }
+        assert!(bodies.is_empty());
+        resumed.report.order_digest = order.digest;
+        assert_eq!(resumed.report, full.report);
+        assert_eq!(
+            linear_checkpoint_commitment(CHAIN, NS, genesis, tip, &resumed),
+            expected
+        );
+    }
+
     // Synthetic codec fixture only: independent Python hashlib/struct
     // preimage (851 bytes). This is not a valid chain or restored state.
     #[test]
@@ -1475,6 +1585,7 @@ mod tests {
         );
 
         assert_signed_linear_checkpoint_matches_history(&g, &b4.hash, &corpus);
+        assert_linear_body_pruned_continuation(&g, &b4.hash, &corpus);
 
         let committed = inspect_dormant_native_linear_checkpoint_commitment(
             CHAIN, NS, &g, &b4.hash, &corpus, &CADENCE,
@@ -1867,7 +1978,10 @@ mod tests {
         assert!(blue_fees.skipped.is_empty());
         assert_eq!(
             blue_fees.excluded_by_policy,
-            vec![(red_hash.clone(), corpus[red_hash].transactions[1].txid.clone())]
+            vec![(
+                red_hash.clone(),
+                corpus[red_hash].transactions[1].txid.clone()
+            )]
         );
         assert_eq!(blue_fees.fees_by_block[red_hash], 0);
         assert_eq!(blue_fees.total_fees, 1);
