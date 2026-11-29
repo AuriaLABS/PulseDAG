@@ -2,7 +2,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use pulsedag_core::{address_from_public_key, errors::PulseError, types::Address};
 
 pub fn generate_keypair() -> (String, String, Address) {
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key = SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let verifying_key = signing_key.verifying_key();
     let private_key = hex::encode(signing_key.to_bytes());
     let public_key = hex::encode(verifying_key.to_bytes());
