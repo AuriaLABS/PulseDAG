@@ -8,15 +8,15 @@ use std::{collections::BTreeMap, io::Read};
 
 use sha2::{Digest, Sha256};
 
-use crate::{
-    errors::PulseError, header_v3::BlockHeaderV3,
-    native_gd08_order_kernel_v3::derive_dormant_native_gd08_order_from_ghostdag_trial,
-    types::BlockId,
-};
 use crate::native_v3_checkpoint_external_signature::{
     verify_dormant_native_v3_checkpoint_signature, NativeV3CheckpointSignedClaim,
     NativeV3DormantSignatureVerdict, NativeV3ExternallyTrustedCheckpointPin,
     NativeV3PreviousAuthenticatedPosition,
+};
+use crate::{
+    errors::PulseError, header_v3::BlockHeaderV3,
+    native_gd08_order_kernel_v3::derive_dormant_native_gd08_order_from_ghostdag_trial,
+    types::BlockId,
 };
 
 /// Deliberately small cap: this is not a production checkpoint file loader.
@@ -102,7 +102,9 @@ pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
         .get(&tip)
         .ok_or_else(|| reject("missing retained checkpoint header"))?;
     if header.height != claim.checkpoint_height || header.blue_score != claim.blue_score {
-        return Err(reject("signed position differs from retained checkpoint header"));
+        return Err(reject(
+            "signed position differs from retained checkpoint header",
+        ));
     }
     let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
         &pin.chain_id,
