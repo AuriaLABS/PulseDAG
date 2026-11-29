@@ -1,3 +1,41 @@
+# Current first-network v3 dependency security — 2026-11-29 (NO-GO)
+
+**Current public-workspace development baseline; historical incident reports below
+are evidence, not active instructions or current dependency status.**
+
+At source `9b1e9c309319e2008f55cc3158e4b704b5191ea6`, the public Cargo.lock Git blob
+`08d549a9d64084945f25608ebadcd50647aca861` exactly matches the integrated
+#1553 baseline `4796b52b3b2cbc867cae5500198841dac474d8ea`. Its earlier
+exact-candidate [RustSec/reachability job 140994199637](https://github.com/AuriaLABS/PulseDAG/actions/runs/46149947569/job/140994199637)
+recorded **zero raw vulnerabilities, two unmaintained warnings, zero yanked**.
+This is evidence from that candidate and advisory database, not a fresh audit
+of this documentation commit or the eventual release.
+
+| Public lock / audit item | Verified current development state |
+| --- | --- |
+| Hickory and Quinn | `hickory-proto 0.26.3`, `quinn-proto 0.11.19`; patched optional QUIC stack compiler-unreachable in all four audited Linux roots |
+| TLS | `webpki-roots 1.0.10`, `rustls-webpki 0.103.16` |
+| Compression | `libz-sys 1.1.33`, `zstd-sys 2.1.2+zstd.1.5.7` |
+| Other replacements | `tokio 1.53.3`, `chacha20 0.10.2`, `url 2.5.9`, `form_urlencoded 1.2.3` |
+| Removed from public lock | `pin-utils`, `atty`, `async-executor`; historical isolated upstream reference is not a launch root |
+| Remaining raw warnings in cited audit | RUSTSEC-2024-0436 `paste 1.0.15`; RUSTSEC-2025-0141 `bincode 1.3.3` |
+
+The active dependency workflow requires zero raw vulnerabilities and zero yanked
+packages, exact reviewed informational inventory, and four-root compiler
+evidence. The persistent audit configuration is `ignore = []`. Do not use
+the historical Hickory/Quinn per-run ignore procedure below. Keep incident
+evidence intact.
+
+Remaining release gates: review/retire the two unmaintained dependencies,
+repeat the audit with current advisory DB and exact release artifacts including
+Windows/packaged feature reachability, and resolve the historical libz-sys
+build-environment exposure review if still outstanding. Track under #1047,
+#1380, #1298 and #781. No release security approval is implied.
+
+**Public testnet NO-GO; mainnet NO-GO; monetary mining OFF; contracts INACTIVE.**
+
+---
+
 # 2026-11-13 Quinn RustSec post-merge drift — PATCH CANDIDATE, NOT GO
 
 **New evidence supersedes all older Quinn lock-only advisory allowances below.**
