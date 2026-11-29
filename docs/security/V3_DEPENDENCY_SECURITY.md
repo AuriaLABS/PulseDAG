@@ -3,6 +3,17 @@
 **Current public-workspace development baseline; historical incident reports below
 are evidence, not active instructions or current dependency status.**
 
+**Fresh audit supersedes the earlier green result: BLOCKED (#1577).** The
+2026-11-29 [raw audit artifact](https://github.com/AuriaLABS/PulseDAG/actions/runs/46287566286/artifacts/15320838049)
+reports RUSTSEC-2026-0620 on both `curve25519-dalek 4.1.3` and `5.0.0`.
+The affected AVX-512 arithmetic backend is not proven selected in release
+builds, but both crate versions are compiled in launch roots: 4.1.3 in all
+four, 5.0.0 in P2P and daemon. RustSec lists >=5.1.0 as patched. Resolve
+supported parent upgrades and regenerate the lock before a new zero-raw-
+vulnerability audit. No exception or advisory ignore. The two prior
+informational warnings remain. See #1577 for exact evidence and remaining
+work.
+
 At source `9b1e9c309319e2008f55cc3158e4b704b5191ea6`, the public Cargo.lock Git blob
 `08d549a9d64084945f25608ebadcd50647aca861` exactly matches the integrated
 #1553 baseline `4796b52b3b2cbc867cae5500198841dac474d8ea`. Its earlier
