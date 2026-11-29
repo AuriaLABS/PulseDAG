@@ -1391,7 +1391,8 @@ mod tests {
             NativeV3ExternallyTrustedCheckpointPin,
         };
         use crate::native_v3_checkpoint_snapshot_bytes_trial::{
-            read_dormant_verified_checkpoint_bytes, DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+            read_dormant_verified_linear_checkpoint_prefix_bytes,
+            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
         };
         use sha2::{Digest, Sha256};
 
@@ -1454,14 +1455,40 @@ mod tests {
         assert_eq!(claim.checkpoint_height, headers[checkpoint].height);
         assert_eq!(claim.blue_score, headers[checkpoint].blue_score);
         let verify = |claim: &NativeV3CheckpointSignedClaim, bytes: &[u8]| {
-            read_dormant_verified_checkpoint_bytes(
+            read_dormant_verified_linear_checkpoint_prefix_bytes(
                 claim,
                 &pin,
                 None,
+                NS,
+                &prefix_headers,
                 std::io::Cursor::new(bytes),
                 DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
             )
         };
+        let mut wrong_position = claim.clone();
+        wrong_position.checkpoint_height += 1;
+        wrong_position.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&wrong_position).unwrap())
+            .to_bytes();
+        assert!(verify(&wrong_position, &snapshot).is_err());
+        let mut wrong_score = claim.clone();
+        wrong_score.blue_score += 1;
+        wrong_score.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&wrong_score).unwrap())
+            .to_bytes();
+        assert!(verify(&wrong_score, &snapshot).is_err());
+        let mut missing_headers = prefix_headers.clone();
+        missing_headers.remove(&order.ordered[1]);
+        assert!(read_dormant_verified_linear_checkpoint_prefix_bytes(
+            &claim,
+            &pin,
+            None,
+            NS,
+            &missing_headers,
+            std::io::Cursor::new(&snapshot),
+            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+        )
+        .is_err());
         let mut altered = snapshot.clone();
         altered.push(b' ');
         assert!(verify(&claim, &altered).is_err());
