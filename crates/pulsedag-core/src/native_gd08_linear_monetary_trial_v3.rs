@@ -1150,7 +1150,6 @@ pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
     read_dormant_verified_checkpoint_bytes(claim, pin, previous, snapshot, max_bytes)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
