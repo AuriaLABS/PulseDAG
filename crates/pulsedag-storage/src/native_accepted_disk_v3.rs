@@ -1218,7 +1218,14 @@ mod tests {
         let mut prefix = BTreeMap::from([(g.clone(), genesis.clone())]);
         let mut parent = g.clone();
         let mut expected = Vec::new();
-        let db_path = path();
+        // Optional CI-only handoff to the daemon reader test. Never reuse
+        // or delete an existing database supplied by the environment.
+        let exported_db = std::env::var_os("PULSEDAG_TEST_ACCEPTED_DB_EXPORT");
+        let db_path = exported_db
+            .as_ref()
+            .map(|value| value.to_str().expect("UTF-8 fixture path").to_owned())
+            .unwrap_or_else(path);
+        assert!(!std::path::Path::new(&db_path).exists());
         {
             let mut db = open_test_writer(&db_path);
             for (index, body) in received.into_iter().enumerate() {
@@ -1325,7 +1332,9 @@ mod tests {
         assert_eq!(restored.len(), 33);
         assert_eq!(reader.current_generation(), Ok(32));
         drop(reader);
-        std::fs::remove_dir_all(db_path).unwrap();
+        if exported_db.is_none() {
+            std::fs::remove_dir_all(db_path).unwrap();
+        }
     }
 
     #[test]
