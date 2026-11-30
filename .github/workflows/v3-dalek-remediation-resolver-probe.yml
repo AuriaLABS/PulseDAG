@@ -241,3 +241,96 @@ jobs:
           path: ci-evidence/dalek-oracle-lock
           if-no-files-found: error
           retention-days: 14
+
+  snow-parent:
+    name: Checksum-verified Snow parent migration (diagnostic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Test minimal parent dependency upgrade with official source
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/dalek-snow-parent"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          mkdir "$scratch/workspace" "$scratch/upstream"
+          git archive HEAD | tar -x -C "$scratch/workspace"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://static.crates.io/crates/snow/snow-0.10.0.crate \
+            -o "$evidence/snow-0.10.0.crate"
+          echo "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82  $evidence/snow-0.10.0.crate" | sha256sum -c -
+          tar -xzf "$evidence/snow-0.10.0.crate" -C "$scratch/upstream"
+          snow="$scratch/upstream/snow-0.10.0"
+          python - "$snow/Cargo.toml" "$evidence" <<'PY'
+          import difflib
+          import sys
+          import tomllib
+          from pathlib import Path
+          manifest = Path(sys.argv[1])
+          evidence = Path(sys.argv[2])
+          old = manifest.read_text()
+          data = tomllib.loads(old)
+          assert data["package"]["name"] == "snow"
+          assert data["package"]["version"] == "0.10.0"
+          dependency = data["dependencies"]["curve25519-dalek"]
+          assert dependency["version"] == "4.1.3"
+          assert dependency["optional"] is True
+          anchor = '[dependencies.curve25519-dalek]\nversion = "4.1.3"'
+          assert old.count(anchor) == 1
+          new = old.replace(anchor, '[dependencies.curve25519-dalek]\nversion = "=5.1.0"')
+          check = tomllib.loads(new)
+          data["dependencies"]["curve25519-dalek"]["version"] = "=5.1.0"
+          assert check == data
+          manifest.write_text(new)
+          (evidence / "snow-parent.patch").write_text("".join(difflib.unified_diff(
+              old.splitlines(keepends=True), new.splitlines(keepends=True),
+              fromfile="snow-0.10.0/Cargo.toml", tofile="snow-0.10.0/Cargo.toml",
+          )))
+          PY
+          cd "$scratch/workspace"
+          # Only a disposable parent patch, no fork/source override committed
+          # to the public workspace. Do not edit cryptographic implementations.
+          printf '\n[patch.crates-io]\nsnow = { path = "../upstream/snow-0.10.0" }\n' >> Cargo.toml
+          cargo metadata --format-version 1 > "$evidence/metadata.json"
+          cp Cargo.lock "$evidence/generated.Cargo.lock"
+          python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
+          snow = [p for p in packages if p["name"] == "snow"]
+          assert len(snow) == 1 and snow[0]["version"] == "0.10.0"
+          assert "source" not in snow[0]
+          PY
+          # Check both the optional pure-Rust resolver and ring-backed Noise.
+          cargo test --manifest-path "$snow/Cargo.toml" \
+            2>&1 | tee "$evidence/snow-default-tests.log"
+          cargo test --manifest-path "$snow/Cargo.toml" --no-default-features --features ring-resolver \
+            2>&1 | tee "$evidence/snow-ring-tests.log"
+          cargo test --locked -p pulsedag-p2p --test native_v3_getblock_noise_32_candidate_test_only -- --test-threads=1 \
+            2>&1 | tee "$evidence/native-noise-tests.log"
+          cargo check --locked -p pulsedagd -p pulsedag-miner -p pulsedag-wallet \
+            2>&1 | tee "$evidence/public-root-check.log"
+          cd -
+          git diff --exit-code -- Cargo.toml Cargo.lock crates apps
+          # Passing this diagnostic is not release approval. A reviewed
+          # reproducible parent source strategy and full raw audit are required.
+      - name: Preserve parent migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-snow-parent-${{ github.run_id }}
+          path: ci-evidence/dalek-snow-parent
+          if-no-files-found: error
+          retention-days: 14
