@@ -983,7 +983,13 @@ pub fn verify_dormant_native_two_sibling_merges(
     envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
     cadence: &[MonetaryCadenceSegment],
     trial_k: usize,
-) -> Result<(DormantNativeSiblingFeeTrialV3, DormantNativeSiblingFeeTrialV3), PulseError> {
+) -> Result<
+    (
+        DormantNativeSiblingFeeTrialV3,
+        DormantNativeSiblingFeeTrialV3,
+    ),
+    PulseError,
+> {
     if envelopes.len() > MAX_TRIAL_BLOCKS || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS {
         return Err(invalid("nested sibling trial budget exceeded"));
     }
@@ -2673,11 +2679,7 @@ mod tests {
             .iter()
             .find(|hash| *hash == &c.hash || *hash == &d.hash)
             .unwrap();
-        let (second_winner, second_loser) = if first == &c.hash {
-            (&c, &d)
-        } else {
-            (&d, &c)
-        };
+        let (second_winner, second_loser) = if first == &c.hash { (&c, &d) } else { (&d, &c) };
         let mut second_expected = second_opening;
         insert_coin(
             &mut second_expected,
@@ -2694,10 +2696,7 @@ mod tests {
         .unwrap();
         insert_coin(
             &mut second_expected,
-            reward(
-                second_loser,
-                subsidy_atoms_for_score(7, &CADENCE).unwrap(),
-            ),
+            reward(second_loser, subsidy_atoms_for_score(7, &CADENCE).unwrap()),
         )
         .unwrap();
         let second_bound = mine_with_parents(
