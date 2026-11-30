@@ -23,7 +23,7 @@ from pathlib import Path
 
 
 HELPER_DIRECT_PACKAGES = {
-    "ed25519-dalek": "2.2.0",
+    "ed25519-dalek": "3.0.0",
     "hex": "0.4.3",
     "serde_json": "1.0.149",
 }
@@ -477,7 +477,7 @@ publish = false
 
 [dependencies]
 pulsedag-core = {{ path = "{core.as_posix()}" }}
-ed25519-dalek = "=2.2.0"
+ed25519-dalek = "=3.0.0"
 hex = "=0.4.3"
 serde_json = "=1.0.149"
 wasm-bindgen = "={wasm_bindgen_version}"
