@@ -144,6 +144,7 @@ pub fn inspect_dormant_native_linear_monetary_trial(
     .report)
 }
 
+#[derive(Clone)]
 struct LinearReplayState {
     report: DormantNativeLinearMonetaryReportV3,
     state: UtxoState,
@@ -639,6 +640,27 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
     cadence: &[MonetaryCadenceSegment],
     policy: DormantNativeEconomicSchedulePolicyV3,
 ) -> Result<DormantNativeSiblingFeeTrialV3, PulseError> {
+    replay_dormant_sibling_fee_trial(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
+    )
+    .map(|(report, _)| report)
+}
+
+fn replay_dormant_sibling_fee_trial(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+) -> Result<(DormantNativeSiblingFeeTrialV3, LinearReplayState), PulseError> {
     let verified = inspect_dormant_native_merge_parent_linear_trials(
         chain_id,
         genesis_ns,
@@ -664,11 +686,6 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
     if schedule.order_digest != verified.order_digest {
         return Err(invalid("sibling schedule order mismatch"));
     }
-    let positions: BTreeMap<_, _> = schedule
-        .positions
-        .iter()
-        .map(|position| (&position.block_hash, position))
-        .collect();
     let merge = &envelopes[candidate];
     let mut common_parent = None;
     for hash in &merge.header.parents {
@@ -689,7 +706,7 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         .filter(|(hash, _)| *hash != candidate && !verified.parent_reports.contains_key(*hash))
         .map(|(hash, body)| (hash.clone(), body.clone()))
         .collect();
-    let mut opening = replay_linear_state(
+    let opening = replay_linear_state(
         chain_id,
         genesis_ns,
         trusted_genesis,
@@ -697,7 +714,20 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         &prefix,
         cadence,
     )?;
+    reconcile_verified_siblings(chain_id, candidate, envelopes, cadence, &schedule, opening)
+}
 
+// Private transition shared only by the bounded trials. Callers must
+// independently authenticate every parent root and the exact schedule first.
+fn reconcile_verified_siblings(
+    chain_id: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    schedule: &DormantNativeEconomicScheduleV3,
+    mut opening: LinearReplayState,
+) -> Result<(DormantNativeSiblingFeeTrialV3, LinearReplayState), PulseError> {
+    let merge = &envelopes[candidate];
     // Full branch-local replay above has already checked every signature,
     // input and committed parent root. Reconcile only in authenticated order:
     // a missing input may be skipped solely when its accepted spend or its
@@ -710,13 +740,11 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
     let mut txids = BTreeSet::new();
     let mut fees_by_block = BTreeMap::new();
     let mut total_fees = 0_u64;
-    for hash in &verified.ordered_blocks {
-        if !verified.parent_reports.contains_key(hash) {
+    for position in &schedule.positions {
+        let hash = &position.block_hash;
+        if !merge.header.parents.contains(hash) {
             continue;
         }
-        let position = positions
-            .get(hash)
-            .ok_or_else(|| invalid("missing sibling economic position"))?;
         if position.economic_score.is_none() {
             excluded_by_policy.extend(
                 envelopes[hash]
@@ -805,7 +833,7 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
     let mut previous_score = opening.report.monetary_score;
     for position in &schedule.positions {
         let hash = &position.block_hash;
-        if hash != candidate && !verified.parent_reports.contains_key(hash) {
+        if hash != candidate && !merge.header.parents.contains(hash) {
             continue;
         }
         let Some(score) = position.economic_score else {
@@ -910,9 +938,9 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
     {
         return Err(invalid("hypothetical post-maturity supply mismatch"));
     }
-    Ok(DormantNativeSiblingFeeTrialV3 {
-        policy: policy.ordinal_policy,
-        order_digest: verified.order_digest,
+    let report = DormantNativeSiblingFeeTrialV3 {
+        policy: schedule.policy,
+        order_digest: schedule.order_digest.clone(),
         accepted,
         skipped,
         excluded_by_policy,
@@ -930,7 +958,145 @@ pub fn inspect_dormant_native_sibling_fee_trial_with_policy(
         hypothetical_post_maturity_spendable_atoms,
         hypothetical_post_maturity_pending_atoms,
         hypothetical_newly_matured_rewards,
-    })
+    };
+    opening.report.order_digest = report.order_digest.clone();
+    opening.report.state_root = report.hypothetical_post_maturity_state_root.clone();
+    opening.report.monetary_score = candidate_score;
+    opening.report.total_subsidy_atoms = scheduled;
+    opening.report.spendable_atoms = report.hypothetical_post_maturity_spendable_atoms;
+    opening.report.pending_reward_atoms = report.hypothetical_post_maturity_pending_atoms;
+    opening.report.mature_rewards += report.hypothetical_newly_matured_rewards;
+    opening.report.applied_transfers += report.accepted.len();
+    Ok((report, opening))
+}
+
+/// Strictly bounded two consecutive sibling merges under the unapproved
+/// all-position policy. The second merge's two direct parents must be
+/// immediate children of the first verified merge. Arbitrary nested DAGs,
+/// interleaving branches and production monetary admission remain unsupported.
+/// Both merge roots and every parent root must independently match.
+pub fn verify_dormant_native_two_sibling_merges(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    trial_k: usize,
+) -> Result<(DormantNativeSiblingFeeTrialV3, DormantNativeSiblingFeeTrialV3), PulseError> {
+    if envelopes.len() > MAX_TRIAL_BLOCKS || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS {
+        return Err(invalid("nested sibling trial budget exceeded"));
+    }
+    let merge = envelopes
+        .get(candidate)
+        .ok_or_else(|| invalid("missing second merge"))?;
+    if merge.header.parents.len() != 2 {
+        return Err(invalid("second merge must have exactly two siblings"));
+    }
+    let mut common = None;
+    for hash in &merge.header.parents {
+        let parent = envelopes
+            .get(hash)
+            .ok_or_else(|| invalid("missing second merge parent"))?;
+        if parent.header.parents.len() != 1 {
+            return Err(invalid("unsupported second sibling ancestry"));
+        }
+        let ancestor = &parent.header.parents[0];
+        if common.is_some_and(|previous| previous != ancestor) {
+            return Err(invalid("second siblings must share the first merge"));
+        }
+        common = Some(ancestor);
+    }
+    let first = common.ok_or_else(|| invalid("missing first merge"))?;
+    if envelopes.get(first).map(|b| b.header.parents.len()) != Some(2) {
+        return Err(invalid("first merge must have exactly two siblings"));
+    }
+    let mut items = 0usize;
+    let mut headers = BTreeMap::new();
+    for (hash, envelope) in envelopes {
+        if hash != &envelope.hash {
+            return Err(invalid("incorrect nested envelope map key"));
+        }
+        validate_dormant_native_v3_monetary_body_preflight(envelope, chain_id)?;
+        for tx in envelope.transactions.iter().skip(1) {
+            items = items
+                .checked_add(1)
+                .and_then(|n| n.checked_add(tx.inputs.len()))
+                .and_then(|n| n.checked_add(tx.outputs.len()))
+                .ok_or_else(|| invalid("nested transaction budget overflow"))?;
+            if items > MAX_TRIAL_ORDINARY_ITEMS {
+                return Err(invalid("nested transaction budget exceeded"));
+            }
+        }
+        headers.insert(hash.clone(), envelope.header.clone());
+    }
+    let policy = DormantNativeEconomicSchedulePolicyV3 {
+        trial_k,
+        ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+    };
+    let schedule = inspect_dormant_native_economic_schedule(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        &headers,
+        cadence,
+        policy,
+    )?;
+    let prefix: BTreeMap<_, _> = envelopes
+        .iter()
+        .filter(|(hash, _)| *hash != candidate && !merge.header.parents.contains(hash))
+        .map(|(hash, body)| (hash.clone(), body.clone()))
+        .collect();
+    let (first_report, opening) = replay_dormant_sibling_fee_trial(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        first,
+        &prefix,
+        cadence,
+        policy,
+    )?;
+    if opening.report.state_root != envelopes[first].header.state_root {
+        return Err(invalid("first merge state root mismatch"));
+    }
+    let prefix_headers = prefix
+        .iter()
+        .map(|(hash, body)| (hash.clone(), body.header.clone()))
+        .collect();
+    let first_schedule = inspect_dormant_native_economic_schedule(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        first,
+        &prefix_headers,
+        cadence,
+        policy,
+    )?;
+    if schedule.positions.get(..prefix.len()) != Some(first_schedule.positions.as_slice())
+        || schedule.positions.last().map(|p| &p.block_hash) != Some(candidate)
+        || schedule.positions.len() != prefix.len() + 3
+    {
+        return Err(invalid("nested merge changes verified prefix order"));
+    }
+    // A branch-local parent may mature rewards using its own next economic
+    // position. Reconcile only the ordinary spends against the shared opening
+    // state, and materialize canonical maturity after the second merge.
+    for hash in &merge.header.parents {
+        let mut branch = opening.clone();
+        let next = branch
+            .report
+            .monetary_score
+            .checked_add(1)
+            .ok_or_else(|| invalid("nested branch score overflow"))?;
+        apply_linear_trial_block(&mut branch, chain_id, &envelopes[hash], next, cadence)?;
+    }
+    let (second_report, _) =
+        reconcile_verified_siblings(chain_id, candidate, envelopes, cadence, &schedule, opening)?;
+    if second_report.hypothetical_post_maturity_state_root != merge.header.state_root {
+        return Err(invalid("second merge state root mismatch"));
+    }
+    Ok((first_report, second_report))
 }
 
 /// Explicit, unapproved alternatives for the mapping from authenticated DAG
