@@ -2611,6 +2611,188 @@ mod tests {
                 + verified.hypothetical_post_maturity_pending_atoms,
             verified.hypothetical_total_issued_atoms
         );
+        // Independently construct a second diamond that spends the first
+        // merge's winning ordinary output. Both branches are valid alone.
+        let prior_output = output(&winning.transactions[2]);
+        let second_output = |tx: &Transaction| {
+            let mut coin = output(tx);
+            coin.height = 5;
+            coin
+        };
+        let mut second_opening = UtxoState::default();
+        for coin in expected.utxos.values() {
+            if coin.outpoint != prior_output.outpoint {
+                insert_coin(&mut second_opening, coin.clone()).unwrap();
+            }
+        }
+        insert_coin(
+            &mut second_opening,
+            reward(&bound, subsidy_atoms_for_score(5, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let second_branch = |nonce| {
+            let tx = owned_spend(&prior_output, nonce);
+            let mut state = second_opening.clone();
+            insert_coin(&mut state, second_output(&tx)).unwrap();
+            mine(
+                &bound.hash,
+                5,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![tx],
+            )
+        };
+        let c = second_branch(400);
+        let d = second_branch(500);
+        let provisional = mine_with_parents(
+            vec![c.hash.clone(), d.hash.clone()],
+            6,
+            &owner,
+            "cd".repeat(32),
+            vec![],
+        );
+        let mut nested = bound_corpus.clone();
+        for block in [&c, &d, &provisional] {
+            nested.insert(block.hash.clone(), block.clone());
+        }
+        let headers = nested
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            &g,
+            &provisional.hash,
+            &headers,
+            0,
+        )
+        .unwrap();
+        let first = order
+            .ordered
+            .iter()
+            .find(|hash| *hash == &c.hash || *hash == &d.hash)
+            .unwrap();
+        let (second_winner, second_loser) = if first == &c.hash {
+            (&c, &d)
+        } else {
+            (&d, &c)
+        };
+        let mut second_expected = second_opening;
+        insert_coin(
+            &mut second_expected,
+            second_output(&second_winner.transactions[1]),
+        )
+        .unwrap();
+        insert_coin(
+            &mut second_expected,
+            reward(
+                second_winner,
+                subsidy_atoms_for_score(6, &CADENCE).unwrap() + 1,
+            ),
+        )
+        .unwrap();
+        insert_coin(
+            &mut second_expected,
+            reward(
+                second_loser,
+                subsidy_atoms_for_score(7, &CADENCE).unwrap(),
+            ),
+        )
+        .unwrap();
+        let second_bound = mine_with_parents(
+            vec![c.hash.clone(), d.hash.clone()],
+            6,
+            &owner,
+            second_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let error = verify_dormant_native_two_sibling_merges(
+            CHAIN,
+            NS,
+            &g,
+            &provisional.hash,
+            &nested,
+            &CADENCE,
+            0,
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("second merge state root mismatch"));
+        nested.remove(&provisional.hash);
+        nested.insert(second_bound.hash.clone(), second_bound.clone());
+        let (first_report, second_report) = verify_dormant_native_two_sibling_merges(
+            CHAIN,
+            NS,
+            &g,
+            &second_bound.hash,
+            &nested,
+            &CADENCE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(first_report, verified);
+        assert_eq!(
+            second_report.accepted,
+            vec![(
+                second_winner.hash.clone(),
+                second_winner.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(
+            second_report.skipped,
+            vec![(
+                second_loser.hash.clone(),
+                second_loser.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(second_report.total_fees, 1);
+        assert_eq!(second_report.fees_by_block[&second_loser.hash], 0);
+        assert_eq!(
+            second_report.hypothetical_post_maturity_state_root,
+            second_expected.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            second_report.hypothetical_total_issued_atoms,
+            total_supply_atoms_for_score(8, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            second_report.hypothetical_post_maturity_spendable_atoms
+                + second_report.hypothetical_post_maturity_pending_atoms,
+            second_report.hypothetical_total_issued_atoms
+        );
+        // A genuine PoW-valid second parent with a false root cannot be
+        // rescued by a plausible final merge commitment.
+        let wrong_parent = mine(
+            &bound.hash,
+            5,
+            &owner,
+            "ef".repeat(32),
+            c.transactions[1..].to_vec(),
+        );
+        let wrong_merge = mine_with_parents(
+            vec![wrong_parent.hash.clone(), d.hash.clone()],
+            6,
+            &owner,
+            second_bound.header.state_root,
+            vec![],
+        );
+        nested.remove(&c.hash);
+        nested.remove(&second_bound.hash);
+        nested.insert(wrong_parent.hash.clone(), wrong_parent);
+        nested.insert(wrong_merge.hash.clone(), wrong_merge.clone());
+        assert!(verify_dormant_native_two_sibling_merges(
+            CHAIN,
+            NS,
+            &g,
+            &wrong_merge.hash,
+            &nested,
+            &CADENCE,
+            0,
+        )
+        .is_err());
+
         let bad_tx = owned_spend(&output(&losing.transactions[2]), 300);
         let bad = mine_with_parents(
             vec![a.hash.clone(), b.hash.clone()],
