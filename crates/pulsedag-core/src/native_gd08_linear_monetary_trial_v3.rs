@@ -1317,8 +1317,9 @@ mod tests {
         let mut coins = replay.state.utxos.values().collect::<Vec<_>>();
         coins.sort_unstable_by(|a, b| a.outpoint.cmp(&b.outpoint));
         serde_json::to_vec(&(
-            "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v1",
+            "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v2",
             &replay.report.state_root,
+            replay.report.applied_transfers,
             coins,
             &replay.created,
             &replay.pending,
@@ -1472,6 +1473,107 @@ mod tests {
     // reconstruct the state using the separately pinned report/commitment,
     // and apply only the two remaining signed/maturity transition blocks.
     // This does NOT establish pruning finality or an external trust policy.
+    // A test-only snapshot decoder. Rebuild the report without the
+    // historical body replay or a caller-supplied copy of its report.
+    fn reconstruct_checkpoint_fixture(
+        verified: &DormantVerifiedCheckpointBytes,
+        order_digest: String,
+        header: &BlockHeaderV3,
+        pin: &NativeV3ExternallyTrustedCheckpointPin,
+    ) -> Result<LinearReplayState, PulseError> {
+        type Fixture = (
+            String,
+            String,
+            usize,
+            Vec<Utxo>,
+            BTreeSet<OutPoint>,
+            VecDeque<(u64, Utxo)>,
+        );
+        let (domain, root, applied_transfers, coins, created, pending): Fixture =
+            serde_json::from_slice(verified.bytes()).map_err(|e| invalid(e.to_string()))?;
+        let score = header.blue_score;
+        if domain != "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v2"
+            || root != header.state_root
+            || order_digest != hex::encode(pin.consensus_digest)
+            || score != header.height
+            || score >= MAX_TRIAL_BLOCKS as u64
+            || applied_transfers > MAX_TRIAL_ORDINARY_ITEMS
+            || created.len() > MAX_TRIAL_ORDINARY_ITEMS + MAX_TRIAL_BLOCKS
+        {
+            return Err(invalid("invalid reconstructed checkpoint metadata"));
+        }
+        let mut state = UtxoState::default();
+        for coin in coins {
+            if !created.contains(&coin.outpoint) || coin.height > score {
+                return Err(invalid("invalid reconstructed checkpoint coin history"));
+            }
+            insert_coin(&mut state, coin)?;
+        }
+        if state.compute_state_root()? != root {
+            return Err(invalid("reconstructed checkpoint state root mismatch"));
+        }
+        let mut pending_outpoints = BTreeSet::new();
+        let mut expected_pending_scores = Vec::new();
+        for reward_score in 1..=score {
+            if !economic_maturity_reached(reward_score, score, &CADENCE)
+                .map_err(|e| invalid(e.to_string()))?
+            {
+                expected_pending_scores.push(reward_score);
+            }
+        }
+        if pending.iter().map(|(s, _)| *s).collect::<Vec<_>>() != expected_pending_scores {
+            return Err(invalid("reconstructed checkpoint maturity schedule mismatch"));
+        }
+        for (reward_score, coin) in &pending {
+            if !coin.coinbase
+                || coin.height != *reward_score
+                || !created.contains(&coin.outpoint)
+                || state.utxos.contains_key(&coin.outpoint)
+                || !pending_outpoints.insert(coin.outpoint.clone())
+            {
+                return Err(invalid("invalid reconstructed pending reward history"));
+            }
+        }
+        let spendable: u128 = state.utxos.values().map(|c| u128::from(c.amount)).sum();
+        let reserved: u128 = pending.iter().map(|(_, c)| u128::from(c.amount)).sum();
+        let scheduled =
+            total_supply_atoms_for_score(score, &CADENCE).map_err(|e| invalid(e.to_string()))?;
+        if spendable + reserved != u128::from(scheduled) {
+            return Err(invalid("reconstructed checkpoint supply mismatch"));
+        }
+        let replay = LinearReplayState {
+            report: DormantNativeLinearMonetaryReportV3 {
+                order_digest,
+                cadence_fingerprint: monetary_cadence_fingerprint_v3(&CADENCE)
+                    .map_err(|e| invalid(e.to_string()))?,
+                state_root: root,
+                monetary_score: score,
+                total_subsidy_atoms: scheduled,
+                spendable_atoms: u64::try_from(spendable).map_err(|_| invalid("spendable overflow"))?,
+                pending_reward_atoms: u64::try_from(reserved)
+                    .map_err(|_| invalid("pending overflow"))?,
+                mature_rewards: score as usize - pending.len(),
+                applied_transfers,
+            },
+            state,
+            created,
+            pending,
+        };
+        let commitment = linear_checkpoint_commitment(
+            &pin.chain_id,
+            NS,
+            &hex::encode(pin.genesis_hash),
+            &hex::encode(pin.checkpoint_hash),
+            &replay,
+        );
+        if commitment != hex::encode(pin.monetary_digest)
+            || linear_checkpoint_fixture_bytes(&replay)? != verified.bytes()
+        {
+            return Err(invalid("reconstructed checkpoint commitment mismatch"));
+        }
+        Ok(replay)
+    }
+
     fn assert_linear_body_pruned_continuation(
         genesis: &str,
         tip: &BlockId,
@@ -1614,32 +1716,43 @@ mod tests {
         assert!(!verified.verdict().checkpoint_restore_authorized);
         assert!(!verified.verdict().testnet_or_mainnet_launch_authorized);
 
-        type Fixture = (
-            String,
-            String,
-            Vec<Utxo>,
-            BTreeSet<OutPoint>,
-            VecDeque<(u64, Utxo)>,
-        );
-        let (domain, root, coins, created, pending): Fixture =
-            serde_json::from_slice(verified.bytes()).unwrap();
-        assert_eq!(domain, "PulseDAG:UNAPPROVED:linear-checkpoint-fixture:v1");
-        assert_eq!(root, pinned_report.state_root);
-        let mut state = UtxoState::default();
-        for coin in coins {
-            insert_coin(&mut state, coin).unwrap();
-        }
-        assert_eq!(state.compute_state_root().unwrap(), root);
-        let mut resumed = LinearReplayState {
-            report: pinned_report,
-            state,
-            created,
-            pending,
-        };
-        assert_eq!(
-            linear_checkpoint_commitment(CHAIN, NS, genesis, checkpoint, &resumed),
-            pinned_commitment
-        );
+        let mut resumed = reconstruct_checkpoint_fixture(
+            &verified,
+            prefix_order.digest,
+            &headers[checkpoint],
+            &pin,
+        )
+        .unwrap();
+        assert_eq!(resumed.report, pinned_report);
+        // Independently signed but false monetary metadata must fail even
+        // when the new snapshot hash and signature match the supplied pin.
+        let mut false_snapshot: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        false_snapshot[2] = serde_json::json!(resumed.report.applied_transfers + 1);
+        let false_bytes = serde_json::to_vec(&false_snapshot).unwrap();
+        let mut false_pin = pin.clone();
+        false_pin.snapshot_sha256 = Sha256::digest(&false_bytes).into();
+        let mut false_claim = claim.clone();
+        false_claim.snapshot_sha256 = false_pin.snapshot_sha256;
+        false_claim.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&false_claim).unwrap())
+            .to_bytes();
+        let false_verified = read_dormant_verified_linear_checkpoint_prefix_bytes(
+            &false_claim,
+            &false_pin,
+            None,
+            NS,
+            &prefix_headers,
+            std::io::Cursor::new(&false_bytes),
+            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+        )
+        .unwrap();
+        assert!(reconstruct_checkpoint_fixture(
+            &false_verified,
+            resumed.report.order_digest.clone(),
+            &headers[checkpoint],
+            &false_pin,
+        )
+        .is_err());
         assert_eq!(bodies.len(), 2);
         for (index, hash) in order.ordered.iter().enumerate().skip(3) {
             let block = bodies.remove(hash).unwrap();
