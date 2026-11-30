@@ -421,3 +421,7 @@ This security candidate replaces only the locked `libz-sys` version/checksum and
 ### First-party Ed25519 migration candidate — 2026-11-29
 
 Disposable migration job 141468417644 ([run](https://github.com/AuriaLABS/PulseDAG/actions/runs/46301887273)) passed all-target checks of six crates and Crypto/Wallet tests. The candidate applies the exact seven manifest declarations, system-entropy API adaptation and Cargo-generated lock from artifact 15326920921 (Git blob `e27ef2422b378a9f38d4c28db348d66001a4a6b3`). Snow still retains 4.1.3 in the lock. Empty current feature tree for that package is not a raw audit pass or proof for all targets. No advisory waiver; #1577 remains blocking.
+
+### Snow parent remediation candidate — 2026-11-30
+
+The checksum-verified Snow 0.10.0 disposable parent migration passed upstream default/Ring resolver tests, four native Noise tests and launch-root compilation (job 141664785992, artifact 15351718389). The candidate now uses library-only source in `vendor/snow`, byte-identical runtime implementation and retained licenses, a minimal Dalek =5.1.0 dependency pin, and the exact generated root lock `dfc6def9ee7420f299f3a9bf912aed888fcfd89d`. Full source equivalence, registry-identity audit, raw workspace audit and candidate CI are mandatory. See `vendor/snow/PULSEDAG-PROVENANCE.md`. No security waiver or launch approval.

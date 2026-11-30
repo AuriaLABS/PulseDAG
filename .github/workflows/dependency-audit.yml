@@ -7,6 +7,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - vendor/snow/**
       - apps/**/Cargo.toml
       - crates/**/Cargo.toml
       - .cargo/audit.toml
@@ -23,6 +24,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - vendor/snow/**
       - apps/**/Cargo.toml
       - crates/**/Cargo.toml
       - .cargo/audit.toml
@@ -256,6 +258,43 @@ jobs:
               for package in sorted(reviewed_optional_quic):
                   print('unreachable', root, package)
               print('unreachable', root, 'quinn-stack')
+          PY
+
+      - name: Audit the vendored Snow registry identity independently
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A path package can be treated differently from a registry package
+          # by advisory tools. Audit the original registry identity as well.
+          # This projection covers Snow itself, NOT its dependencies; the full
+          # unchanged raw workspace audit above covers the resolved graph.
+          cat > ci-evidence/dependency-audit/snow-registry-identity.lock <<'EOF'
+          version = 4
+
+          [[package]]
+          name = "snow"
+          version = "0.10.0"
+          source = "registry+https://github.com/rust-lang/crates.io-index"
+          checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
+          EOF
+          cargo audit --no-fetch --json --file ci-evidence/dependency-audit/snow-registry-identity.lock \
+            > ci-evidence/dependency-audit/snow-registry-audit.json
+          python - <<'PY'
+          import json
+          import tomllib
+          from pathlib import Path
+          from scripts.validate_v3_dependency_security import require_complete_zero_vulnerability_audit
+          directory = Path("ci-evidence/dependency-audit")
+          report = json.loads((directory / "snow-registry-audit.json").read_text())
+          raw = json.loads((directory / "cargo-audit-raw.json").read_text())
+          assert report["database"]["last-commit"] == raw["database"]["last-commit"]
+          require_complete_zero_vulnerability_audit(report)
+          assert not any(report.get("warnings", {}).values())
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
+          snow = [p for p in packages if p["name"] == "snow"]
+          assert len(snow) == 1 and snow[0]["version"] == "0.10.0" and "source" not in snow[0]
+          print("Snow registry identity audited separately; full workspace raw audit remains mandatory")
           PY
 
       - name: Enforce configured audit policy
