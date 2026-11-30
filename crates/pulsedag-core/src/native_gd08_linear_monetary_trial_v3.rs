@@ -1522,7 +1522,9 @@ mod tests {
             }
         }
         if pending.iter().map(|(s, _)| *s).collect::<Vec<_>>() != expected_pending_scores {
-            return Err(invalid("reconstructed checkpoint maturity schedule mismatch"));
+            return Err(invalid(
+                "reconstructed checkpoint maturity schedule mismatch",
+            ));
         }
         for (reward_score, coin) in &pending {
             if !coin.coinbase
@@ -1549,7 +1551,8 @@ mod tests {
                 state_root: root,
                 monetary_score: score,
                 total_subsidy_atoms: scheduled,
-                spendable_atoms: u64::try_from(spendable).map_err(|_| invalid("spendable overflow"))?,
+                spendable_atoms: u64::try_from(spendable)
+                    .map_err(|_| invalid("spendable overflow"))?,
                 pending_reward_atoms: u64::try_from(reserved)
                     .map_err(|_| invalid("pending overflow"))?,
                 mature_rewards: score as usize - pending.len(),
@@ -1726,9 +1729,12 @@ mod tests {
         assert_eq!(resumed.report, pinned_report);
         // Independently signed but false monetary metadata must fail even
         // when the new snapshot hash and signature match the supplied pin.
-        let mut false_snapshot: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
-        false_snapshot[2] = serde_json::json!(resumed.report.applied_transfers + 1);
-        let false_bytes = serde_json::to_vec(&false_snapshot).unwrap();
+        resumed.report.applied_transfers += 1;
+        let false_bytes = linear_checkpoint_fixture_bytes(&resumed).unwrap();
+        let false_commitment =
+            linear_checkpoint_commitment(CHAIN, NS, genesis, checkpoint, &resumed);
+        assert_ne!(false_commitment, pinned_commitment);
+        resumed.report.applied_transfers -= 1;
         let mut false_pin = pin.clone();
         false_pin.snapshot_sha256 = Sha256::digest(&false_bytes).into();
         let mut false_claim = claim.clone();
@@ -1746,13 +1752,46 @@ mod tests {
             DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
         )
         .unwrap();
-        assert!(reconstruct_checkpoint_fixture(
+        let error = reconstruct_checkpoint_fixture(
             &false_verified,
             resumed.report.order_digest.clone(),
             &headers[checkpoint],
             &false_pin,
         )
-        .is_err());
+        .err()
+        .expect("false transfer count must fail");
+        assert!(error
+            .to_string()
+            .contains("reconstructed checkpoint commitment mismatch"));
+        // The same canonical bytes must decode when the independent pin
+        // intentionally agrees with the false transfer count. This isolates
+        // the commitment check rather than a serialization failure.
+        false_pin.monetary_digest = fixture_digest(&false_commitment).unwrap();
+        false_claim.monetary_digest = false_pin.monetary_digest;
+        false_claim.signature = key
+            .sign(&dormant_native_v3_checkpoint_signature_preimage(&false_claim).unwrap())
+            .to_bytes();
+        let consistently_pinned = read_dormant_verified_linear_checkpoint_prefix_bytes(
+            &false_claim,
+            &false_pin,
+            None,
+            NS,
+            &prefix_headers,
+            std::io::Cursor::new(&false_bytes),
+            DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES,
+        )
+        .unwrap();
+        let false_replay = reconstruct_checkpoint_fixture(
+            &consistently_pinned,
+            resumed.report.order_digest.clone(),
+            &headers[checkpoint],
+            &false_pin,
+        )
+        .unwrap();
+        assert_eq!(
+            false_replay.report.applied_transfers,
+            resumed.report.applied_transfers + 1
+        );
         assert_eq!(bodies.len(), 2);
         for (index, hash) in order.ordered.iter().enumerate().skip(3) {
             let block = bodies.remove(hash).unwrap();
