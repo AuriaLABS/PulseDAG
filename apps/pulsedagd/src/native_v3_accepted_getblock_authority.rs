@@ -470,8 +470,8 @@ mod tests {
                 requested_peer_id: RESPONDER.into(),
                 block_hash: envelope.hash.clone(),
             };
-            let raw = encode_direct_getblock_request(&request, DISK_CHAIN, REQUESTER, RESPONDER)
-                .unwrap();
+            let raw =
+                encode_direct_getblock_request(&request, DISK_CHAIN, REQUESTER, RESPONDER).unwrap();
             let reply = prepare_native_v3_accepted_getblock_from_raw(
                 &reader,
                 DISK_CHAIN,
@@ -567,9 +567,10 @@ mod tests {
             assert_eq!(store.generation_reads.get(), 0);
         }
         let response = ingress(&raw, REQUESTER, RESPONDER).unwrap();
-        let decoded =
-            decode_native_v3_getblock_candidate_response(&response, &req, CHAIN, REQUESTER, RESPONDER)
-                .unwrap();
+        let decoded = decode_native_v3_getblock_candidate_response(
+            &response, &req, CHAIN, REQUESTER, RESPONDER,
+        )
+        .unwrap();
         assert_eq!(decoded.block.unwrap().hash, b.hash);
         assert_eq!(store.generation_reads.get(), 2);
     }

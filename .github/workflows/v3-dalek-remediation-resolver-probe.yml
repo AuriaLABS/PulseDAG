@@ -1,0 +1,373 @@
+name: v3 Dalek remediation resolver probe (NO-GO)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/v3-dalek-remediation-resolver-probe.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/**/Cargo.toml
+      - apps/**/Cargo.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install stable candidate toolchain
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Probe official registry and disposable resolver (not remediation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/dalek-resolver
+          git rev-parse HEAD > ci-evidence/dalek-resolver/source-sha.txt
+          sha256sum Cargo.lock > ci-evidence/dalek-resolver/original-lock-sha256.txt
+          python - <<'PY' > ci-evidence/dalek-resolver/parents.txt
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          for package in packages:
+              for dependency in package.get("dependencies", []):
+                  if dependency.split()[0] in {
+                      "curve25519-dalek", "ed25519-dalek", "x25519-dalek", "snow"
+                  }:
+                      print(package["name"], package["version"], "->", dependency)
+          PY
+          # Fetch official sparse-index metadata only. No guessed versions or checksums.
+          for spec in cu/rv/curve25519-dalek ed/25/ed25519-dalek x2/55/x25519-dalek sn/ow/snow; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+              "https://index.crates.io/$spec" \
+              -o "ci-evidence/dalek-resolver/${spec##*/}.jsonl"
+          done
+          python - <<'PY' | tee ci-evidence/dalek-resolver/patched-release.txt
+          import json
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(
+              "ci-evidence/dalek-resolver/curve25519-dalek.jsonl"
+          ).read_text().splitlines()]
+          patched = [r for r in rows if r["vers"] == "5.1.0" and not r["yanked"]]
+          if len(patched) != 1:
+              raise SystemExit("5.1.0 not confirmed as a non-yanked registry release")
+          print("registry-confirmed", patched[0]["vers"], patched[0]["cksum"])
+          PY
+          # Keep the real checkout and lock immutable. Resolve in a temporary
+          # checkout copy without repository metadata, secrets or write token.
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          set +e
+          (cd "$scratch" && cargo update -p curve25519-dalek@5.1.0 --precise 5.1.0) \
+            > ci-evidence/dalek-resolver/update.log 2>&1
+          status=$?
+          set -e
+          echo "$status" > ci-evidence/dalek-resolver/update-status.txt
+          cat ci-evidence/dalek-resolver/update.log
+          git diff --exit-code -- Cargo.lock
+          test "$status" -eq 0
+          cp "$scratch/Cargo.lock" ci-evidence/dalek-resolver/diagnostic-only.Cargo.lock
+          # Do not call this partial update a fix. Remaining vulnerable 4.x
+          # or other pre-5.1.0 versions must fail the diagnostic.
+          python - "$scratch/Cargo.lock" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path(sys.argv[1]).read_text())["package"]
+          versions = [p["version"] for p in packages if p["name"] == "curve25519-dalek"]
+          print("diagnostic-only versions:", versions)
+          if versions != ["5.1.0"]:
+              raise SystemExit("remaining versions or unreviewed resolver drift; #1577 remains open")
+          PY
+      - name: Preserve resolver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-resolver-${{ github.run_id }}
+          path: ci-evidence/dalek-resolver
+          if-no-files-found: error
+          retention-days: 14
+
+  first-party-ed25519:
+    name: Disposable first-party Ed25519 3 migration and Snow feature inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Resolve direct signature migration in a disposable source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/dalek-ed25519-migration"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum Cargo.lock > "$evidence/original-lock-sha256.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          cd "$scratch"
+          # The previously successful disposable migration is now the candidate.
+          # Validate exact source and lock without mutating either.
+          python - <<'PY' > "$evidence/manifest-changes.txt"
+          from pathlib import Path
+          paths = [Path("crates") / crate / "Cargo.toml" for crate in (
+              "pulsedag-core", "pulsedag-crypto", "pulsedag-p2p",
+              "pulsedag-rpc", "pulsedag-storage", "pulsedag-wallet",
+          )]
+          for path in paths:
+              text = path.read_text()
+              count = text.count('ed25519-dalek = "=3.0.0"') + text.count(
+                  'ed25519-dalek = { version = "=3.0.0",'
+              )
+              assert count == (2 if path.parent.name == "pulsedag-rpc" else 1)
+              print(path, count)
+          PY
+          # Let Cargo resolve the first-party upgrade; never edit its lock manually.
+          cargo metadata --locked --format-version 1 > "$evidence/metadata.json"
+          python - <<'PY' > "$evidence/remaining-dalek4-features.txt"
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          versions = [p["version"] for p in packages if p["name"] == "curve25519-dalek"]
+          print("locked Dalek versions:", versions)
+          assert versions == ["5.1.0"]
+          PY
+          cargo tree --locked -i snow@0.10.0 -e features \
+            > "$evidence/snow-features.txt"
+          cp Cargo.lock "$evidence/diagnostic-only.Cargo.lock"
+          python - <<'PY' > "$evidence/dalek-parents.txt"
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          for p in packages:
+              for d in p.get("dependencies", []):
+                  if d.split()[0] in ("curve25519-dalek", "ed25519-dalek", "snow"):
+                      print(p["name"], p["version"], "->", d)
+          PY
+          # Compile the API migration without pretending it is compatible.
+          set +e
+          cargo check --locked -p pulsedag-core -p pulsedag-crypto \
+            -p pulsedag-p2p -p pulsedag-rpc -p pulsedag-storage \
+            -p pulsedag-wallet --all-targets > "$evidence/check.log" 2>&1
+          status=$?
+          set -e
+          echo "$status" > "$evidence/check-status.txt"
+          tail -n 100 "$evidence/check.log"
+          cd -
+          git diff --exit-code -- Cargo.lock Cargo.toml crates apps
+          test "$status" -eq 0
+          cd "$scratch"
+          cargo test --locked -p pulsedag-crypto -p pulsedag-wallet \
+            > "$evidence/crypto-wallet-tests.log" 2>&1
+          cd -
+          # This is never a security pass: Snow and other residual 4.x paths
+          # require independent supported migration and strict raw audit.
+      - name: Preserve migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-ed25519-migration-${{ github.run_id }}
+          path: ci-evidence/dalek-ed25519-migration
+          if-no-files-found: error
+          retention-days: 14
+
+  oracle-lock:
+    name: Regenerate isolated PoW reference lock and run pinned parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Regenerate reference lock in disposable copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/dalek-oracle-lock"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          cd "$scratch"
+          manifest=tools/pow-upstream-reference/Cargo.toml
+          lock=tools/pow-upstream-reference/Cargo.lock
+          cp "$lock" "$evidence/original.Cargo.lock"
+          cargo metadata --manifest-path "$manifest" --format-version 1 \
+            > "$evidence/metadata.json"
+          cp "$lock" "$evidence/generated.Cargo.lock"
+          sha256sum "$lock" > "$evidence/lock-sha256.txt"
+          python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path(
+              "tools/pow-upstream-reference/Cargo.lock"
+          ).read_text())["package"]
+          for name in ("kaspa-hashes", "kaspa-pow"):
+              matching = [p for p in packages if p["name"] == name]
+              assert len(matching) == 1
+              assert matching[0]["version"] == "2.0.1"
+              assert matching[0]["source"].startswith(
+                  "git+https://github.com/kaspanet/rusty-kaspa?rev="
+                  "cfafeb4c093fa37a303f1b9f19c58f986b870ce3#"
+              )
+          assert [p["version"] for p in packages if p["name"] == "ed25519-dalek"] == ["3.0.0"]
+          PY
+          cargo test --manifest-path "$manifest" --locked \
+            --test native_pow_backend_migration -- --nocapture \
+            2>&1 | tee "$evidence/parity.log"
+          cd -
+          git diff --exit-code -- Cargo.lock tools/pow-upstream-reference
+      - name: Preserve reference resolver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-oracle-lock-${{ github.run_id }}
+          path: ci-evidence/dalek-oracle-lock
+          if-no-files-found: error
+          retention-days: 14
+
+  snow-parent:
+    name: Checksum-verified Snow parent migration (diagnostic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+      - name: Test minimal parent dependency upgrade with official source
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/dalek-snow-parent"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          mkdir "$scratch/workspace" "$scratch/upstream"
+          git archive HEAD | tar -x -C "$scratch/workspace"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://static.crates.io/crates/snow/snow-0.10.0.crate \
+            -o "$evidence/snow-0.10.0.crate"
+          echo "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82  $evidence/snow-0.10.0.crate" | sha256sum -c -
+          tar -xzf "$evidence/snow-0.10.0.crate" -C "$scratch/upstream"
+          snow="$scratch/upstream/snow-0.10.0"
+          python - "$snow/Cargo.toml" "$evidence" <<'PY'
+          import difflib
+          import sys
+          import tomllib
+          from pathlib import Path
+          manifest = Path(sys.argv[1])
+          evidence = Path(sys.argv[2])
+          old = manifest.read_text()
+          data = tomllib.loads(old)
+          assert data["package"]["name"] == "snow"
+          assert data["package"]["version"] == "0.10.0"
+          dependency = data["dependencies"]["curve25519-dalek"]
+          assert dependency["version"] == "4.1.3"
+          assert dependency["optional"] is True
+          anchor = '[dependencies.curve25519-dalek]\nversion = "4.1.3"'
+          assert old.count(anchor) == 1
+          new = old.replace(anchor, '[dependencies.curve25519-dalek]\nversion = "=5.1.0"')
+          check = tomllib.loads(new)
+          data["dependencies"]["curve25519-dalek"]["version"] = "=5.1.0"
+          assert check == data
+          manifest.write_text(new)
+          (evidence / "snow-parent.patch").write_text("".join(difflib.unified_diff(
+              old.splitlines(keepends=True), new.splitlines(keepends=True),
+              fromfile="snow-0.10.0/Cargo.toml", tofile="snow-0.10.0/Cargo.toml",
+          )))
+          PY
+          cd "$scratch/workspace"
+          # Compare the committed library-only vendor to the checksum-verified
+          # full release, including every runtime source and both licenses.
+          python - "$snow" <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+          upstream = Path(sys.argv[1])
+          vendor = Path("vendor/snow")
+          expected = {p.relative_to(upstream) for p in (upstream / "src").rglob("*")
+                      if p.is_file()}
+          expected.update(map(Path, ("build.rs", "README.md", "SECURITY.md",
+                                    "LICENSE-APACHE", "LICENSE-MIT")))
+          actual = {p.relative_to(vendor) for p in vendor.rglob("*") if p.is_file()}
+          assert actual == expected | {Path("Cargo.toml"), Path("PULSEDAG-PROVENANCE.md")}
+          for path in expected:
+              assert (vendor / path).read_bytes() == (upstream / path).read_bytes(), path
+          original = tomllib.loads((upstream / "Cargo.toml").read_text())
+          current = tomllib.loads((vendor / "Cargo.toml").read_text())
+          def normalized_dependencies(dependencies):
+              return {name: {"version": value} if isinstance(value, str) else value
+                      for name, value in dependencies.items()}
+          for key in ("dependencies", "build-dependencies"):
+              assert normalized_dependencies(original[key]) == normalized_dependencies(current[key]), key
+          for key in ("features", "lints"):
+              assert original[key] == current[key], key
+          for key in ("name", "version", "edition", "rust-version", "license"):
+              assert original["package"][key] == current["package"][key], key
+          assert current["package"]["publish"] is False
+          assert "dev-dependencies" not in current
+          root = tomllib.loads(Path("Cargo.toml").read_text())
+          assert root["patch"]["crates-io"]["snow"] == {"path": "vendor/snow"}
+          assert "vendor/snow" in root["workspace"]["exclude"]
+          print("vendor source, runtime manifest and root patch match reviewed release")
+          PY
+          cargo metadata --locked --format-version 1 > "$evidence/metadata.json"
+          cp Cargo.lock "$evidence/generated.Cargo.lock"
+          python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
+          snow = [p for p in packages if p["name"] == "snow"]
+          assert len(snow) == 1 and snow[0]["version"] == "0.10.0"
+          assert "source" not in snow[0]
+          PY
+          # Check both the optional pure-Rust resolver and ring-backed Noise.
+          cargo test --manifest-path "$snow/Cargo.toml" \
+            2>&1 | tee "$evidence/snow-default-tests.log"
+          cargo test --manifest-path "$snow/Cargo.toml" --no-default-features --features ring-resolver \
+            2>&1 | tee "$evidence/snow-ring-tests.log"
+          cargo test --locked -p pulsedag-p2p --test native_v3_getblock_noise_32_candidate_test_only -- --test-threads=1 \
+            2>&1 | tee "$evidence/native-noise-tests.log"
+          cargo check --locked -p pulsedagd -p pulsedag-miner -p pulsedag-wallet \
+            2>&1 | tee "$evidence/public-root-check.log"
+          cd -
+          git diff --exit-code -- Cargo.toml Cargo.lock crates apps
+          # Passing source equivalence and upstream tests is not release approval.
+          # Full raw audit and exact candidate CI remain mandatory.
+      - name: Preserve parent migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dalek-snow-parent-${{ github.run_id }}
+          path: ci-evidence/dalek-snow-parent
+          if-no-files-found: error
+          retention-days: 14

@@ -1,3 +1,61 @@
+# Current first-network v3 dependency security — 2026-11-29 (NO-GO)
+
+**Current public-workspace development baseline; historical incident reports below
+are evidence, not active instructions or current dependency status.**
+
+**Fresh audit supersedes the earlier green result: BLOCKED (#1577).** The
+2026-11-29 [raw audit artifact](https://github.com/AuriaLABS/PulseDAG/actions/runs/46287566286/artifacts/15320838049)
+reports RUSTSEC-2026-0620 on both `curve25519-dalek 4.1.3` and `5.0.0`.
+The affected AVX-512 arithmetic backend is not proven selected in release
+builds, but both crate versions are compiled in launch roots: 4.1.3 in all
+four, 5.0.0 in P2P and daemon. RustSec lists >=5.1.0 as patched. Resolve
+supported parent upgrades and regenerate the lock before a new zero-raw-
+vulnerability audit. No exception or advisory ignore. The two prior
+informational warnings remain. See #1577 for exact evidence and remaining
+work.
+
+**Partial patch candidate (not security approval):** the official registry probe
+[job 141445135827](https://github.com/AuriaLABS/PulseDAG/actions/runs/46294451880/job/141445135827)
+confirmed non-yanked 5.1.0 and generated a lock with only the 5.0.0 branch
+upgraded. The exact generated Git blob is `d8f2bd102803e933788e6eb1a42ab7e25217ecb4`.
+The candidate adopts that byte-identical lock; 4.1.3 remains through first-party
+Ed25519 2.2 and Snow 0.10.0, so both the resolver probe and raw audit must
+continue to block until actual full remediation. No exceptions.
+
+
+At source `9b1e9c309319e2008f55cc3158e4b704b5191ea6`, the public Cargo.lock Git blob
+`08d549a9d64084945f25608ebadcd50647aca861` exactly matches the integrated
+#1553 baseline `4796b52b3b2cbc867cae5500198841dac474d8ea`. Its earlier
+exact-candidate [RustSec/reachability job 140994199637](https://github.com/AuriaLABS/PulseDAG/actions/runs/46149947569/job/140994199637)
+recorded **zero raw vulnerabilities, two unmaintained warnings, zero yanked**.
+This is evidence from that candidate and advisory database, not a fresh audit
+of this documentation commit or the eventual release.
+
+| Public lock / audit item | Verified current development state |
+| --- | --- |
+| Hickory and Quinn | `hickory-proto 0.26.3`, `quinn-proto 0.11.19`; patched optional QUIC stack compiler-unreachable in all four audited Linux roots |
+| TLS | `webpki-roots 1.0.10`, `rustls-webpki 0.103.16` |
+| Compression | `libz-sys 1.1.33`, `zstd-sys 2.1.2+zstd.1.5.7` |
+| Other replacements | `tokio 1.53.3`, `chacha20 0.10.2`, `url 2.5.9`, `form_urlencoded 1.2.3` |
+| Removed from public lock | `pin-utils`, `atty`, `async-executor`; historical isolated upstream reference is not a launch root |
+| Remaining raw warnings in cited audit | RUSTSEC-2024-0436 `paste 1.0.15`; RUSTSEC-2025-0141 `bincode 1.3.3` |
+
+The active dependency workflow requires zero raw vulnerabilities and zero yanked
+packages, exact reviewed informational inventory, and four-root compiler
+evidence. The persistent audit configuration is `ignore = []`. Do not use
+the historical Hickory/Quinn per-run ignore procedure below. Keep incident
+evidence intact.
+
+Remaining release gates: review/retire the two unmaintained dependencies,
+repeat the audit with current advisory DB and exact release artifacts including
+Windows/packaged feature reachability, and resolve the historical libz-sys
+build-environment exposure review if still outstanding. Track under #1047,
+#1380, #1298 and #781. No release security approval is implied.
+
+**Public testnet NO-GO; mainnet NO-GO; monetary mining OFF; contracts INACTIVE.**
+
+---
+
 # 2026-11-13 Quinn RustSec post-merge drift — PATCH CANDIDATE, NOT GO
 
 **New evidence supersedes all older Quinn lock-only advisory allowances below.**
@@ -359,3 +417,11 @@ The 2026-11-18 raw advisory database update exposed **RUSTSEC-2026-0544 / CVE-20
 Source evidence: [RustSec RUSTSEC-2026-0544](https://rustsec.org/advisories/RUSTSEC-2026-0544.html); the immutable failed scheduled [RustSec/reachability job on main@019de275](https://github.com/AuriaLABS/PulseDAG/actions/runs/44298356958/job/134781200031) and [raw audit artifact](https://github.com/AuriaLABS/PulseDAG/actions/runs/44298356958/artifacts/14425078783). That raw report contains exactly **one** newly listed vulnerability `libz-sys@1.1.31`, besides the earlier `bincode` and `paste` informational unmaintained warnings. It is not an authorization to suppress the raw audit or relabel vulnerable code as unreachable.
 
 This security candidate replaces only the locked `libz-sys` version/checksum and three existing exact-version workflow assertions, preserving the rest of the dependency graph and `.cargo/audit.toml` (`ignore=[]`). **Before merge:** require exact-head RustSec raw zero-vulnerability report, `cargo check --locked` against the active node/P2P/miner/wallet roots, Linux/Windows and existing security gates, plus clean Codex review. The change does not activate native-v3 monetary mining, testnet/mainnet, direct GetBlock, or smart contracts. Public Testnet NO-GO, Mainnet NO-GO; monetary mining OFF; contracts INACTIVE.
+
+### First-party Ed25519 migration candidate — 2026-11-29
+
+Disposable migration job 141468417644 ([run](https://github.com/AuriaLABS/PulseDAG/actions/runs/46301887273)) passed all-target checks of six crates and Crypto/Wallet tests. The candidate applies the exact seven manifest declarations, system-entropy API adaptation and Cargo-generated lock from artifact 15326920921 (Git blob `e27ef2422b378a9f38d4c28db348d66001a4a6b3`). Snow still retains 4.1.3 in the lock. Empty current feature tree for that package is not a raw audit pass or proof for all targets. No advisory waiver; #1577 remains blocking.
+
+### Snow parent remediation candidate — 2026-11-30
+
+The checksum-verified Snow 0.10.0 disposable parent migration passed upstream default/Ring resolver tests, four native Noise tests and launch-root compilation (job 141664785992, artifact 15351718389). The candidate now uses library-only source in `vendor/snow`, byte-identical runtime implementation and retained licenses, a minimal Dalek =5.1.0 dependency pin, and the exact generated root lock `dfc6def9ee7420f299f3a9bf912aed888fcfd89d`. Full source equivalence, registry-identity audit, raw workspace audit and candidate CI are mandatory. See `vendor/snow/PULSEDAG-PROVENANCE.md`. No security waiver or launch approval.

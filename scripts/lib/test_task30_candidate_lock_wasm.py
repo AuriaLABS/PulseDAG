@@ -30,6 +30,8 @@ class Task30CandidateLockTests(unittest.TestCase):
             emit_relay_helper(ROOT, target)
             manifest = (target / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn(f'wasm-bindgen = "={wasm}"', manifest)
+            self.assertIn('ed25519-dalek = "=3.0.0"', manifest)
+            self.assertNotIn('ed25519-dalek = "=2.2.0"', manifest)
             self.assertNotIn('wasm-bindgen = "=0.2.100"', manifest)
             # A root-local package only; no dependency may escape the
             # verified exact-Cargo.lock package/checksum graph.

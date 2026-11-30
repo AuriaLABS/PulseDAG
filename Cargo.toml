@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/snow"]
 members = [
   "crates/pulsedag-core",
   "crates/pulsedag-crypto",
@@ -15,3 +16,8 @@ members = [
 [workspace.package]
 version = "3.0.0"
 license = "ISC"
+
+# Temporary, source-verified security remediation for RUSTSEC-2026-0620.
+# Remove once a reviewed registry Snow release uses patched Dalek.
+[patch.crates-io]
+snow = { path = "vendor/snow" }
