@@ -9,7 +9,8 @@ use pulsedag_core::{
 };
 use pulsedag_p2p::messages::{
     direct_getblock_v1::{
-        validate_direct_getblock_request, DirectGetBlockRequestV1, DirectGetBlockWireError,
+        decode_direct_getblock_request, validate_direct_getblock_request, DirectGetBlockRequestV1,
+        DirectGetBlockWireError,
     },
     native_v3_getblock_candidate_v1::{
         encode_native_v3_getblock_candidate_response, NativeV3GetBlockCandidateResponse,
@@ -263,6 +264,38 @@ pub(super) fn prepare_native_v3_accepted_getblock_wire<R: NativeV3AcceptedReadOn
     .map_err(NativeV3AcceptedReadErrorV1::Wire)
 }
 
+/// Dormant inbound wire boundary for a future authenticated Noise event.
+/// The caller must supply peer identities from the transport, never from
+/// the frame. Reject malformed or unbound bytes before touching the store.
+/// This does not register a protocol, own a response channel, authorize
+/// production storage, or enable any live request or reply path.
+pub(super) fn prepare_native_v3_accepted_getblock_from_raw<R: NativeV3AcceptedReadOnlyV1>(
+    reader: &R,
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis_hash: &str,
+    raw_request: &[u8],
+    authenticated_remote_requester: &str,
+    authenticated_local_responder: &str,
+) -> Result<Vec<u8>, NativeV3AcceptedReadErrorV1> {
+    let request = decode_direct_getblock_request(
+        raw_request,
+        chain_id,
+        authenticated_remote_requester,
+        authenticated_local_responder,
+    )
+    .map_err(NativeV3AcceptedReadErrorV1::Wire)?;
+    prepare_native_v3_accepted_getblock_wire(
+        reader,
+        chain_id,
+        genesis_ns,
+        trusted_genesis_hash,
+        &request,
+        authenticated_remote_requester,
+        authenticated_local_responder,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,7 +305,10 @@ mod tests {
         reward_settlement_v3::build_reward_claim_transaction_v3, types::compute_merkle_root,
     };
     use pulsedag_p2p::messages::{
-        direct_getblock_v1::DIRECT_GETBLOCK_PROTOCOL_V1,
+        direct_getblock_v1::{
+            encode_direct_getblock_request, DIRECT_GETBLOCK_PROTOCOL_V1,
+            DIRECT_GETBLOCK_REQUEST_MAX_BYTES,
+        },
         native_v3_getblock_candidate_v1::decode_native_v3_getblock_candidate_response,
     };
     use std::cell::Cell;
@@ -286,6 +322,7 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         generation: Cell<u64>,
+        generation_reads: Cell<usize>,
         membership_generation_override: Cell<u64>,
         mutate_on_read: bool,
         accepted: BTreeSet<String>,
@@ -294,6 +331,7 @@ mod tests {
     }
     impl NativeV3AcceptedReadOnlyV1 for FakeStore {
         fn current_generation(&self) -> Result<u64, String> {
+            self.generation_reads.set(self.generation_reads.get() + 1);
             Ok(self.generation.get())
         }
         fn read_native_accepted(
@@ -432,12 +470,14 @@ mod tests {
                 requested_peer_id: RESPONDER.into(),
                 block_hash: envelope.hash.clone(),
             };
-            let reply = prepare_native_v3_accepted_getblock_wire(
+            let raw =
+                encode_direct_getblock_request(&request, DISK_CHAIN, REQUESTER, RESPONDER).unwrap();
+            let reply = prepare_native_v3_accepted_getblock_from_raw(
                 &reader,
                 DISK_CHAIN,
                 NS,
                 &genesis.hash,
-                &request,
+                &raw,
                 REQUESTER,
                 RESPONDER,
             )
@@ -452,12 +492,12 @@ mod tests {
                 serde_json::to_vec(&decoded).unwrap(),
                 serde_json::to_vec(envelope).unwrap()
             );
-            assert!(prepare_native_v3_accepted_getblock_wire(
+            assert!(prepare_native_v3_accepted_getblock_from_raw(
                 &reader,
                 DISK_CHAIN,
                 NS,
                 &genesis.hash,
-                &request,
+                &raw,
                 RESPONDER,
                 RESPONDER,
             )
@@ -473,12 +513,14 @@ mod tests {
             requested_peer_id: RESPONDER.into(),
             block_hash: absent,
         };
-        let reply = prepare_native_v3_accepted_getblock_wire(
+        let raw =
+            encode_direct_getblock_request(&missing, DISK_CHAIN, REQUESTER, RESPONDER).unwrap();
+        let reply = prepare_native_v3_accepted_getblock_from_raw(
             &reader,
             DISK_CHAIN,
             NS,
             &genesis.hash,
-            &missing,
+            &raw,
             REQUESTER,
             RESPONDER,
         )
@@ -490,6 +532,47 @@ mod tests {
         .block
         .is_none());
         assert_eq!(reader.current_generation(), Ok(32));
+    }
+
+    #[test]
+    fn raw_ingress_rejects_unbound_requests_before_store_access() {
+        let (genesis, b, req, mut store) = fixture();
+        store.accepted.insert(b.hash.clone());
+        let raw = encode_direct_getblock_request(&req, CHAIN, REQUESTER, RESPONDER).unwrap();
+        let ingress = |bytes: &[u8], remote: &str, local: &str| {
+            prepare_native_v3_accepted_getblock_from_raw(
+                &store, CHAIN, NS, &genesis, bytes, remote, local,
+            )
+        };
+        let mut foreign = req.clone();
+        foreign.chain_id = "foreign-chain".into();
+        let foreign = serde_json::to_vec(&foreign).unwrap();
+        let mut wrong_hash = req.clone();
+        wrong_hash.block_hash = "INVALID".into();
+        let wrong_hash = serde_json::to_vec(&wrong_hash).unwrap();
+        let oversized = vec![b' '; DIRECT_GETBLOCK_REQUEST_MAX_BYTES + 1];
+        for (bytes, remote, local) in [
+            (&[][..], REQUESTER, RESPONDER),
+            (&b"{"[..], REQUESTER, RESPONDER),
+            (oversized.as_slice(), REQUESTER, RESPONDER),
+            (foreign.as_slice(), REQUESTER, RESPONDER),
+            (wrong_hash.as_slice(), REQUESTER, RESPONDER),
+            (raw.as_slice(), "forgedRemotePeer", RESPONDER),
+            (raw.as_slice(), REQUESTER, "forgedLocalPeer"),
+        ] {
+            assert!(matches!(
+                ingress(bytes, remote, local),
+                Err(NativeV3AcceptedReadErrorV1::Wire(_))
+            ));
+            assert_eq!(store.generation_reads.get(), 0);
+        }
+        let response = ingress(&raw, REQUESTER, RESPONDER).unwrap();
+        let decoded = decode_native_v3_getblock_candidate_response(
+            &response, &req, CHAIN, REQUESTER, RESPONDER,
+        )
+        .unwrap();
+        assert_eq!(decoded.block.unwrap().hash, b.hash);
+        assert_eq!(store.generation_reads.get(), 2);
     }
 
     #[test]
