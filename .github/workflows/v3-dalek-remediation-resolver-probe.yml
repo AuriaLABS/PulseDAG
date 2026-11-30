@@ -323,7 +323,12 @@ jobs:
               assert (vendor / path).read_bytes() == (upstream / path).read_bytes(), path
           original = tomllib.loads((upstream / "Cargo.toml").read_text())
           current = tomllib.loads((vendor / "Cargo.toml").read_text())
-          for key in ("features", "dependencies", "build-dependencies", "lints"):
+          def normalized_dependencies(dependencies):
+              return {name: {"version": value} if isinstance(value, str) else value
+                      for name, value in dependencies.items()}
+          for key in ("dependencies", "build-dependencies"):
+              assert normalized_dependencies(original[key]) == normalized_dependencies(current[key]), key
+          for key in ("features", "lints"):
               assert original[key] == current[key], key
           for key in ("name", "version", "edition", "rust-version", "license"):
               assert original["package"][key] == current["package"][key], key

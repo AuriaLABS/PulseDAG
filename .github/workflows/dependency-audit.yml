@@ -277,7 +277,15 @@ jobs:
           source = "registry+https://github.com/rust-lang/crates.io-index"
           checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
           EOF
-          cargo audit --no-fetch --json --file ci-evidence/dependency-audit/snow-registry-identity.lock \
+          # Populate the index for the original registry package (not used by
+          # the path dependency), and verify its exact non-yanked identity.
+          cargo info snow@0.10.0
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            https://index.crates.io/sn/ow/snow \
+            -o ci-evidence/dependency-audit/snow-registry-index.jsonl
+          # A normal fetch supplies advisory DB provenance. If the DB advances
+          # between the two audits, fail closed rather than equate snapshots.
+          cargo audit --json --file ci-evidence/dependency-audit/snow-registry-identity.lock \
             > ci-evidence/dependency-audit/snow-registry-audit.json
           python - <<'PY'
           import json
@@ -287,7 +295,16 @@ jobs:
           directory = Path("ci-evidence/dependency-audit")
           report = json.loads((directory / "snow-registry-audit.json").read_text())
           raw = json.loads((directory / "cargo-audit-raw.json").read_text())
-          assert report["database"]["last-commit"] == raw["database"]["last-commit"]
+          import re
+          commit = report["database"]["last-commit"]
+          assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)
+          assert commit == raw["database"]["last-commit"]
+          assert report["database"]["last-updated"] == raw["database"]["last-updated"]
+          registry = [json.loads(line) for line in
+                      (directory / "snow-registry-index.jsonl").read_text().splitlines()]
+          snow_release = [r for r in registry if r["vers"] == "0.10.0"]
+          assert len(snow_release) == 1 and snow_release[0]["yanked"] is False
+          assert snow_release[0]["cksum"] == "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
           require_complete_zero_vulnerability_audit(report)
           assert not any(report.get("warnings", {}).values())
           packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
