@@ -3574,7 +3574,11 @@ mod tests {
             .find(|p| p.economic_score == Some(5))
             .unwrap();
         assert!(selected.block_hash == c.hash || selected.block_hash == d.hash);
-        let (eligible, excluded) = if selected.block_hash == c.hash { (&c, &d) } else { (&d, &c) };
+        let (eligible, excluded) = if selected.block_hash == c.hash {
+            (&c, &d)
+        } else {
+            (&d, &c)
+        };
         let mut next_expected = mature_opening;
         insert_coin(&mut next_expected, next_output(&eligible.transactions[1])).unwrap();
         insert_coin(

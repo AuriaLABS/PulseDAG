@@ -305,18 +305,56 @@ mod tests {
     use rocksdb::{ColumnFamilyDescriptor, WriteBatch, WriteOptions};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    // Keep the diagnostic entirely out of the compiled production reader.
+    // Keep monetary replay and pin verification inside the offline unit-test boundary.
     impl NativeV3AcceptedRocksDbReadOnlyV1 {
-        /// Reconstruct and audit a bounded, complete linear accepted history from
-        /// disk, not a caller-supplied corpus. The caller must independently pin
-        /// the expected tip and trial cadence. This is read-only evidence, not
-        /// approval of a pruned checkpoint or a production monetary policy.
+        /// Dormant read-only full-history audit. The caller must independently
+        /// authenticate the expected monetary digest, frozen domain, tip and
+        /// cadence; stored rows cannot supply the trusted digest. This function
+        /// does not grant production acceptance, restore or GetBlock authority.
+        fn audit_dormant_pinned_linear_tip(
+            &self,
+            expected_tip: &str,
+            cadence: &[pulsedag_core::monetary_v3::MonetaryCadenceSegment],
+            expected_monetary_digest: &str,
+        ) -> Result<
+            pulsedag_core::native_gd08_linear_monetary_trial_v3::DormantNativeLinearMonetaryReportV3,
+            String,
+        >{
+            if !canonical_hash(expected_monetary_digest) {
+                return Err("invalid independently pinned monetary digest".into());
+            }
+            let (report, digest) = self.replay_dormant_linear_disk_tip(expected_tip, cadence)?;
+            if digest != expected_monetary_digest {
+                return Err("native disk replay differs from pinned monetary digest".into());
+            }
+            Ok(report)
+        }
+
         fn audit_dormant_linear_tip(
             &self,
             expected_tip: &str,
             cadence: &[pulsedag_core::monetary_v3::MonetaryCadenceSegment],
         ) -> Result<
             pulsedag_core::native_gd08_linear_monetary_trial_v3::DormantNativeLinearMonetaryReportV3,
+            String,
+        >{
+            self.replay_dormant_linear_disk_tip(expected_tip, cadence)
+                .map(|(report, _)| report)
+        }
+
+        /// Reconstruct and audit a bounded, complete linear accepted history from
+        /// disk, not a caller-supplied corpus. The caller must independently pin
+        /// the expected tip and trial cadence. This is read-only evidence, not
+        /// approval of a pruned checkpoint or a production monetary policy.
+        fn replay_dormant_linear_disk_tip(
+            &self,
+            expected_tip: &str,
+            cadence: &[pulsedag_core::monetary_v3::MonetaryCadenceSegment],
+        ) -> Result<
+            (
+                pulsedag_core::native_gd08_linear_monetary_trial_v3::DormantNativeLinearMonetaryReportV3,
+                String,
+            ),
             String,
         >{
             use pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_monetary_trial;
@@ -376,7 +414,21 @@ mod tests {
             if self.current_generation()? != generation {
                 return Err("native accepted generation changed during audit".into());
             }
-            last_report.ok_or_else(|| "empty native accepted audit history".to_string())
+            let report =
+                last_report.ok_or_else(|| "empty native accepted audit history".to_string())?;
+            let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+                &self.chain_id,
+                self.genesis_timestamp_ns,
+                &self.frozen_genesis_hash,
+                &expected_tip.to_owned(),
+                &corpus,
+                cadence,
+            )
+            .map_err(|e| e.to_string())?;
+            if self.current_generation()? != generation {
+                return Err("native accepted generation changed during commitment audit".into());
+            }
+            Ok((report, commitment))
         }
     }
 
@@ -1100,6 +1152,23 @@ mod tests {
         let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
         assert_eq!(reader.current_generation(), Ok(block_count));
         let (tip, _, final_report) = expected.last().unwrap();
+        let pinned = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+            CHAIN, NS, &g, tip, &corpus, &cadence,
+        )
+        .unwrap();
+        assert_eq!(
+            &reader
+                .audit_dormant_pinned_linear_tip(tip, &cadence, &pinned)
+                .unwrap(),
+            final_report
+        );
+        assert_ne!(pinned, "f".repeat(64));
+        assert!(reader
+            .audit_dormant_pinned_linear_tip(tip, &cadence, &"f".repeat(64))
+            .is_err());
+        assert!(reader
+            .audit_dormant_pinned_linear_tip(tip, &cadence, "INVALID")
+            .is_err());
         assert_eq!(
             &reader.audit_dormant_linear_tip(tip, &cadence).unwrap(),
             final_report
@@ -1175,6 +1244,9 @@ mod tests {
             .is_some());
         assert!(reader
             .audit_dormant_linear_tip(&tip.hash, &cadence)
+            .is_err());
+        assert!(reader
+            .audit_dormant_pinned_linear_tip(&tip.hash, &cadence, &pinned)
             .is_err());
         assert_eq!(reader.current_generation(), Ok(block_count));
         drop(reader);
