@@ -970,7 +970,7 @@ fn reconcile_verified_siblings(
     Ok((report, opening))
 }
 
-/// Compatibility wrapper for the two-stage dormant experiment.
+/// Convenience wrapper for the two-stage dormant experiment.
 pub fn verify_dormant_native_two_sibling_merges(
     chain_id: &str,
     genesis_ns: u64,
@@ -2818,6 +2818,170 @@ mod tests {
                 + second_report.hypothetical_post_maturity_pending_atoms,
             second_report.hypothetical_total_issued_atoms
         );
+        // A third diamond spends the second winner, using independently
+        // constructed roots and the prior merge's newly matured reward.
+        let prior = second_output(&second_winner.transactions[1]);
+        let mut third_opening = UtxoState::default();
+        for coin in second_expected.utxos.values() {
+            if coin.outpoint != prior.outpoint {
+                insert_coin(&mut third_opening, coin.clone()).unwrap();
+            }
+        }
+        insert_coin(
+            &mut third_opening,
+            reward(&second_bound, subsidy_atoms_for_score(8, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let third_output = |tx: &Transaction| {
+            let mut coin = output(tx);
+            coin.height = 7;
+            coin
+        };
+        let third_branch = |nonce| {
+            let tx = owned_spend(&prior, nonce);
+            let mut state = third_opening.clone();
+            insert_coin(&mut state, third_output(&tx)).unwrap();
+            mine(
+                &second_bound.hash,
+                7,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![tx],
+            )
+        };
+        let e = third_branch(600);
+        let f = third_branch(700);
+        let provisional_third = mine_with_parents(
+            vec![e.hash.clone(), f.hash.clone()],
+            8,
+            &owner,
+            "12".repeat(32),
+            vec![],
+        );
+        let mut triple = nested.clone();
+        for block in [&e, &f, &provisional_third] {
+            triple.insert(block.hash.clone(), block.clone());
+        }
+        let headers = triple
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            &g,
+            &provisional_third.hash,
+            &headers,
+            0,
+        )
+        .unwrap();
+        let third_first = order
+            .ordered
+            .iter()
+            .find(|hash| *hash == &e.hash || *hash == &f.hash)
+            .unwrap();
+        let (third_winner, third_loser) = if third_first == &e.hash {
+            (&e, &f)
+        } else {
+            (&f, &e)
+        };
+        let mut third_expected = third_opening;
+        insert_coin(
+            &mut third_expected,
+            third_output(&third_winner.transactions[1]),
+        )
+        .unwrap();
+        insert_coin(
+            &mut third_expected,
+            reward(
+                third_winner,
+                subsidy_atoms_for_score(9, &CADENCE).unwrap() + 1,
+            ),
+        )
+        .unwrap();
+        insert_coin(
+            &mut third_expected,
+            reward(third_loser, subsidy_atoms_for_score(10, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let third_bound = mine_with_parents(
+            vec![e.hash.clone(), f.hash.clone()],
+            8,
+            &owner,
+            third_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let err = verify_dormant_native_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &provisional_third.hash,
+            &triple,
+            &CADENCE,
+            0,
+            3,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("later merge state root mismatch"));
+        triple.remove(&provisional_third.hash);
+        triple.insert(third_bound.hash.clone(), third_bound.clone());
+        let stages = verify_dormant_native_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &third_bound.hash,
+            &triple,
+            &CADENCE,
+            0,
+            3,
+        )
+        .unwrap();
+        assert_eq!(stages.len(), 3);
+        assert_eq!(stages[0], first_report);
+        assert_eq!(stages[1], second_report);
+        assert_eq!(
+            stages[2].accepted,
+            vec![(
+                third_winner.hash.clone(),
+                third_winner.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(
+            stages[2].skipped,
+            vec![(
+                third_loser.hash.clone(),
+                third_loser.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(stages[2].total_fees, 1);
+        assert_eq!(stages[2].fees_by_block[&third_loser.hash], 0);
+        assert_eq!(
+            stages[2].hypothetical_post_maturity_state_root,
+            third_expected.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            stages[2].hypothetical_total_issued_atoms,
+            total_supply_atoms_for_score(11, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            stages[2].hypothetical_post_maturity_spendable_atoms
+                + stages[2].hypothetical_post_maturity_pending_atoms,
+            stages[2].hypothetical_total_issued_atoms
+        );
+        for count in [0, 1, 2, 4, MAX_DORMANT_SIBLING_MERGE_STAGES + 1] {
+            assert!(verify_dormant_native_sibling_merge_sequence(
+                CHAIN,
+                NS,
+                &g,
+                &third_bound.hash,
+                &triple,
+                &CADENCE,
+                0,
+                count,
+            )
+            .is_err());
+        }
+
         // A genuine PoW-valid second parent with a false root cannot be
         // rescued by a plausible final merge commitment.
         let wrong_parent = mine(
