@@ -319,7 +319,7 @@ mod tests {
         ) -> Result<
             pulsedag_core::native_gd08_linear_monetary_trial_v3::DormantNativeLinearMonetaryReportV3,
             String,
-        > {
+        >{
             if !canonical_hash(expected_monetary_digest) {
                 return Err("invalid independently pinned monetary digest".into());
             }
@@ -337,7 +337,7 @@ mod tests {
         ) -> Result<
             pulsedag_core::native_gd08_linear_monetary_trial_v3::DormantNativeLinearMonetaryReportV3,
             String,
-        > {
+        >{
             self.replay_dormant_linear_disk_tip(expected_tip, cadence)
                 .map(|(report, _)| report)
         }
