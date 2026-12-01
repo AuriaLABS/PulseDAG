@@ -1024,6 +1024,37 @@ pub fn verify_dormant_native_sibling_merge_sequence(
     trial_k: usize,
     stages: usize,
 ) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
+    verify_dormant_native_sibling_merge_sequence_with_policy(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        DormantNativeEconomicSchedulePolicyV3 {
+            trial_k,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+        },
+        stages,
+    )
+}
+
+/// Compare the two explicitly unapproved economic policies across consecutive
+/// diamonds. Each stage must preserve the authenticated prefix schedule,
+/// independently validate both branch roots, and bind its own merge root.
+/// Red positions excluded by policy contribute no fees, subsidy or maturity.
+/// This is a bounded diagnostic, never production monetary authority.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    stages: usize,
+) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
     if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
         || envelopes.len() > MAX_TRIAL_BLOCKS
         || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
@@ -1047,10 +1078,6 @@ pub fn verify_dormant_native_sibling_merge_sequence(
             }
         }
     }
-    let policy = DormantNativeEconomicSchedulePolicyV3 {
-        trial_k,
-        ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
-    };
     // Peel the exact three blocks in each later diamond. Removing owned map
     // entries also rejects a repeated block/cycle before replay.
     let mut prefix = envelopes.clone();
@@ -3467,6 +3494,160 @@ mod tests {
             blue_policy,
         )
         .is_err());
+        // Continue the selected/blue-only history through another genuine
+        // diamond. Both branches spend the same previously matured reward.
+        // Build every expected state independently of the replay helpers.
+        let common_reward = reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap());
+        let make_spend = |nonce| {
+            let mut tx = signed_spend(&key, &common_reward.outpoint, common_reward.amount);
+            tx.nonce = nonce;
+            tx.inputs[0].signature = hex::encode(
+                key.sign(&signing_message_v2(&tx, CHAIN).unwrap())
+                    .to_bytes(),
+            );
+            tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
+            tx
+        };
+        let mut mature_opening = UtxoState::default();
+        for coin in blue_expected.utxos.values() {
+            if coin.outpoint != common_reward.outpoint {
+                insert_coin(&mut mature_opening, coin.clone()).unwrap();
+            }
+        }
+        insert_coin(
+            &mut mature_opening,
+            reward(&blue_join, subsidy_atoms_for_score(4, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let next_output = |tx: &Transaction| Utxo {
+            outpoint: OutPoint {
+                txid: tx.txid.clone(),
+                index: 0,
+            },
+            address: tx.outputs[0].address.clone(),
+            amount: tx.outputs[0].amount,
+            coinbase: false,
+            height: 5,
+        };
+        let next_branch = |nonce| {
+            let tx = make_spend(nonce);
+            let mut state = mature_opening.clone();
+            insert_coin(&mut state, next_output(&tx)).unwrap();
+            mine(
+                &blue_join.hash,
+                5,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![tx],
+            )
+        };
+        let c = next_branch(1001);
+        let d = next_branch(1002);
+        let provisional = mine_with_parents(
+            vec![c.hash.clone(), d.hash.clone()],
+            6,
+            &owner,
+            "ed".repeat(32),
+            vec![],
+        );
+        let mut second_corpus = blue_corpus.clone();
+        for block in [&c, &d, &provisional] {
+            second_corpus.insert(block.hash.clone(), block.clone());
+        }
+        let headers = second_corpus
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let second_schedule = inspect_dormant_native_economic_schedule(
+            CHAIN,
+            NS,
+            &g,
+            &provisional.hash,
+            &headers,
+            &CADENCE,
+            blue_policy,
+        )
+        .unwrap();
+        let selected = second_schedule
+            .positions
+            .iter()
+            .find(|p| p.economic_score == Some(5))
+            .unwrap();
+        assert!(selected.block_hash == c.hash || selected.block_hash == d.hash);
+        let (eligible, excluded) = if selected.block_hash == c.hash {
+            (&c, &d)
+        } else {
+            (&d, &c)
+        };
+        let mut next_expected = mature_opening;
+        insert_coin(&mut next_expected, next_output(&eligible.transactions[1])).unwrap();
+        insert_coin(
+            &mut next_expected,
+            reward(eligible, subsidy_atoms_for_score(5, &CADENCE).unwrap() + 1),
+        )
+        .unwrap();
+        let next_join = mine_with_parents(
+            vec![c.hash.clone(), d.hash.clone()],
+            6,
+            &owner,
+            next_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        second_corpus.remove(&provisional.hash);
+        second_corpus.insert(next_join.hash.clone(), next_join.clone());
+        let reports = verify_dormant_native_sibling_merge_sequence_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &next_join.hash,
+            &second_corpus,
+            &CADENCE,
+            blue_policy,
+            2,
+        )
+        .unwrap();
+        assert_eq!(reports[0], blue_bound);
+        assert_eq!(reports[1].total_fees, 1);
+        assert_eq!(
+            reports[1].accepted,
+            vec![(eligible.hash.clone(), eligible.transactions[1].txid.clone())]
+        );
+        assert_eq!(
+            reports[1].excluded_by_policy,
+            vec![(excluded.hash.clone(), excluded.transactions[1].txid.clone())]
+        );
+        assert!(reports[1].skipped.is_empty());
+        assert_eq!(reports[1].fees_by_block[&excluded.hash], 0);
+        assert_eq!(reports[1].hypothetical_reward_positions.len(), 2);
+        assert_eq!(
+            reports[1].hypothetical_post_maturity_state_root,
+            next_expected.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            reports[1].hypothetical_total_issued_atoms,
+            total_supply_atoms_for_score(6, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            reports[1].hypothetical_post_maturity_pending_atoms,
+            subsidy_atoms_for_score(6, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            reports[1].hypothetical_post_maturity_spendable_atoms
+                + reports[1].hypothetical_post_maturity_pending_atoms,
+            reports[1].hypothetical_total_issued_atoms
+        );
+        assert!(verify_dormant_native_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &next_join.hash,
+            &second_corpus,
+            &CADENCE,
+            0,
+            2,
+        )
+        .is_err());
+
         assert_eq!(bound.accepted, fees.accepted);
         assert_eq!(bound.skipped, fees.skipped);
         assert_eq!(bound.total_fees, fees.total_fees);
