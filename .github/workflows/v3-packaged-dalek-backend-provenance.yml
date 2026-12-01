@@ -1,0 +1,171 @@
+name: v3 packaged Dalek backend provenance (NO GO)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/v3-packaged-dalek-backend-provenance.yml'
+      - '.github/workflows/release-binaries.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'vendor/snow/**'
+      - 'crates/**'
+      - 'apps/**'
+      - 'scripts/release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packaged-backend:
+    name: Exact candidate packaged backend / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EXPECTED_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pin stable Rust and record compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          mkdir -p ci-evidence/packaged-backend
+          rustc -vV > ci-evidence/packaged-backend/rustc.txt
+          cargo -V > ci-evidence/packaged-backend/cargo.txt
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+          evidence = Path("ci-evidence/packaged-backend")
+          rust = (evidence / "rustc.txt").read_text()
+          assert "release: 1.91.0" in rust.splitlines()
+          assert f'host: {os.environ["EXPECTED_TARGET"]}' in rust.splitlines()
+          for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER",
+                       "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP"):
+              assert not os.environ.get(name), name
+          lock = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          assert [p["version"] for p in lock if p["name"] == "curve25519-dalek"] == ["5.1.0"]
+          PY
+          cargo metadata --locked --format-version 1 > ci-evidence/packaged-backend/metadata.json
+      - name: Build and verify each clean release root separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=ci-evidence/packaged-backend
+          for bin in pulsedagd pulsedag-miner; do
+            target_dir="target/packaged-backend-proof/$bin"
+            test ! -e "$target_dir"
+            features=()
+            package_features=()
+            if [ "$bin" = pulsedag-miner ]; then
+              features+=(--features gpu,cuda)
+              package_features+=(--build-feature gpu --build-feature cuda)
+            fi
+            cargo build --locked --release -vv -p "$bin" --bin "$bin" \
+              --target-dir "$target_dir" "${features[@]}" \
+              2>&1 | tee "$evidence/$bin-build.log"
+            python - "$bin" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+          bin_name = sys.argv[1]
+          root = Path("ci-evidence/packaged-backend")
+          log = (root / f"{bin_name}-build.log").read_text(encoding="utf-8", errors="replace")
+          commands = [line for line in log.splitlines()
+                      if "Running" in line and re.search(r"--crate-name\s+curve25519_dalek\s", line)]
+          assert commands, f"missing actual Dalek compiler invocation: {bin_name}"
+          for command in commands:
+              assert re.search(r"curve25519-dalek-5\.1\.0[\\/]", command), command
+              # Defense in depth: not a claim that patched runtime SIMD dispatch
+              # can never occur.
+              assert not re.search(r"target-cpu(?:=|\s+)native\b", command), command
+              assert not re.search(r"target-feature[^\s]*\+avx512", command, re.I), command
+              assert not re.search(r"curve25519_dalek_backend[=\\\"']+avx512", command, re.I), command
+          (root / f"{bin_name}-dalek-rustc.txt").write_text("\n".join(commands) + "\n")
+          PY
+            binary="$target_dir/release/$bin"
+            if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+            test -f "$binary"
+            mkdir -p "$evidence/$bin-package"
+            python scripts/release/package_release_artifacts.py \
+              --binary "$binary" --output-dir "$evidence/$bin-package" \
+              --tag v3.0.0-candidate-no-go --bin-name "$bin" \
+              --repository "$GITHUB_REPOSITORY" --commit "$CANDIDATE_SHA" \
+              --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              "${package_features[@]}"
+            python scripts/release/verify_release_artifacts.py \
+              --artifacts-dir "$evidence/$bin-package" \
+              --expected-tag v3.0.0-candidate-no-go --expect-binaries "$bin" \
+              --expect-targets "$EXPECTED_TARGET" --smoke --smoke-timeout-secs 10
+            python - "$binary" "$bin" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+          binary, name = Path(sys.argv[1]), sys.argv[2]
+          evidence = Path("ci-evidence/packaged-backend")
+          folder = evidence / f"{name}-package"
+          manifest_files = list(folder.glob("*.json"))
+          assert len(manifest_files) == 1
+          manifest = json.loads(manifest_files[0].read_text())
+          assert manifest["provenance"]["commit"] == os.environ["CANDIDATE_SHA"]
+          assert manifest["target"] == os.environ["EXPECTED_TARGET"]
+          assert manifest["build_features"] == (["cuda", "gpu"] if name == "pulsedag-miner" else [])
+          archive = folder / manifest["archive"]
+          digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          if archive.suffix == ".zip":
+              with zipfile.ZipFile(archive) as handle:
+                  members = [p for p in handle.namelist() if Path(p).name == binary.name]
+                  assert len(members) == 1
+                  archived = handle.read(members[0])
+          else:
+              with tarfile.open(archive, "r:gz") as handle:
+                  members = [m for m in handle.getmembers() if m.isfile()
+                             and Path(m.name).name == binary.name]
+                  assert len(members) == 1
+                  stream = handle.extractfile(members[0])
+                  assert stream is not None
+                  archived = stream.read()
+          assert hashlib.sha256(archived).hexdigest() == digest
+          (evidence / f"{name}-binary-sha256.txt").write_text(digest + "\n")
+          print(name, "packaged bytes match built binary", digest)
+          PY
+          done
+          git diff --exit-code -- Cargo.lock Cargo.toml vendor/snow
+          echo "$CANDIDATE_SHA" > "$evidence/source-sha.txt"
+          sha256sum Cargo.lock > "$evidence/cargo-lock-sha256.txt"
+          # No tags, publication, service startup or production GO.
+      - name: Preserve exact candidate compiler and package evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-dalek-backend-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            ci-evidence/packaged-backend/*.txt
+            ci-evidence/packaged-backend/*.json
+            ci-evidence/packaged-backend/*-package/*.json
+            ci-evidence/packaged-backend/*-package/*.sha256
+          if-no-files-found: error
+          retention-days: 30
