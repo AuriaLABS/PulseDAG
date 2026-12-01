@@ -94,32 +94,36 @@ jobs:
                       if "Running" in line and re.search(r"--crate-name\s+curve25519_dalek\s", line)]
           assert commands, f"missing actual Dalek compiler invocation: {bin_name}"
           def forbidden_codegen(command):
-              # Cargo displays both Unix and Windows quoted invocations.
-              # Normalize only known rustc codegen option aliases and strip
-              # display quotes; do not normalize the separate cfg identifier.
               normalized = command.replace("target_cpu", "target-cpu")
               normalized = normalized.replace("target_feature", "target-feature")
               normalized = normalized.replace(r'\"', '"').replace('"', '').replace("'", "")
+              # Rust accepts -Coption=value, -C option=value and
+              # --codegen=option=value. Preserve the option boundary.
+              normalized = re.sub(r"(?<!\S)-C(?=target-(?:cpu|feature)\s*=)", "-C ", normalized)
               return (
                   re.search(r"\btarget-cpu\s*=\s*native\b", normalized, re.I)
                   or re.search(r"\btarget-feature\s*=\s*[^\s]*\+avx512", normalized, re.I)
                   or re.search(r"\bcurve25519_dalek_backend\s*=\s*avx512\b", normalized, re.I)
               )
-          # Exercise equivalent accepted rustc spellings, combined feature
-          # lists and Cargo's quoted Windows/Unix rendering before real logs.
           for bad in (
               "-C target-cpu=native",
               "-Ctarget_cpu=native",
+              "-Ctarget-cpu=native",
               '--codegen "target_cpu=native"',
+              "--codegen=target_cpu=native",
               "-C target-feature=+avx512f",
               "-C target_feature=+avx512f",
               "-Ctarget_feature=+sse2,+avx512ifma,+avx512vl",
+              "-Ctarget-feature=+avx512f",
+              "--codegen=target_feature=+avx512f",
               r'--codegen \"target_feature=+avx512f\"',
               r'--cfg curve25519_dalek_backend=\"avx512\"',
           ):
               assert forbidden_codegen(bad), bad
           for good in (
               "-C target_cpu=x86-64",
+              "-Ctarget_cpu=x86-64",
+              "--codegen=target_feature=-avx512f,+sse2",
               "-C target_feature=-avx512f,+sse2",
               '--check-cfg cfg(curve25519_dalek_backend, values("avx512"))',
               '--cfg curve25519_dalek_backend="simd"',
