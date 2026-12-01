@@ -93,13 +93,43 @@ jobs:
           commands = [line for line in log.splitlines()
                       if "Running" in line and re.search(r"--crate-name\s+curve25519_dalek\s", line)]
           assert commands, f"missing actual Dalek compiler invocation: {bin_name}"
+          def forbidden_codegen(command):
+              # Cargo displays both Unix and Windows quoted invocations.
+              # Normalize only known rustc codegen option aliases and strip
+              # display quotes; do not normalize the separate cfg identifier.
+              normalized = command.replace("target_cpu", "target-cpu")
+              normalized = normalized.replace("target_feature", "target-feature")
+              normalized = normalized.replace(r'\"', '"').replace('"', '').replace("'", "")
+              return (
+                  re.search(r"\btarget-cpu\s*=\s*native\b", normalized, re.I)
+                  or re.search(r"\btarget-feature\s*=\s*[^\s]*\+avx512", normalized, re.I)
+                  or re.search(r"\bcurve25519_dalek_backend\s*=\s*avx512\b", normalized, re.I)
+              )
+          # Exercise equivalent accepted rustc spellings, combined feature
+          # lists and Cargo's quoted Windows/Unix rendering before real logs.
+          for bad in (
+              "-C target-cpu=native",
+              "-Ctarget_cpu=native",
+              '--codegen "target_cpu=native"',
+              "-C target-feature=+avx512f",
+              "-C target_feature=+avx512f",
+              "-Ctarget_feature=+sse2,+avx512ifma,+avx512vl",
+              r'--codegen \"target_feature=+avx512f\"',
+              r'--cfg curve25519_dalek_backend=\"avx512\"',
+          ):
+              assert forbidden_codegen(bad), bad
+          for good in (
+              "-C target_cpu=x86-64",
+              "-C target_feature=-avx512f,+sse2",
+              '--check-cfg cfg(curve25519_dalek_backend, values("avx512"))',
+              '--cfg curve25519_dalek_backend="simd"',
+          ):
+              assert not forbidden_codegen(good), good
           for command in commands:
               assert re.search(r"curve25519-dalek-5\.1\.0[\\/]", command), command
               # Defense in depth: not a claim that patched runtime SIMD dispatch
               # can never occur.
-              assert not re.search(r"target-cpu(?:=|\s+)native\b", command), command
-              assert not re.search(r"target-feature[^\s]*\+avx512", command, re.I), command
-              assert not re.search(r"curve25519_dalek_backend[=\\\"']+avx512", command, re.I), command
+              assert not forbidden_codegen(command), command
           (root / f"{bin_name}-dalek-rustc.txt").write_text("\n".join(commands) + "\n")
           PY
             binary="$target_dir/release/$bin"

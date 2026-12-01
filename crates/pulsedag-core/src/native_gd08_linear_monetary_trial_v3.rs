@@ -970,11 +970,7 @@ fn reconcile_verified_siblings(
     Ok((report, opening))
 }
 
-/// Strictly bounded two consecutive sibling merges under the unapproved
-/// all-position policy. The second merge's two direct parents must be
-/// immediate children of the first verified merge. Arbitrary nested DAGs,
-/// interleaving branches and production monetary admission remain unsupported.
-/// Both merge roots and every parent root must independently match.
+/// Convenience wrapper for the two-stage dormant experiment.
 pub fn verify_dormant_native_two_sibling_merges(
     chain_id: &str,
     genesis_ns: u64,
@@ -990,35 +986,51 @@ pub fn verify_dormant_native_two_sibling_merges(
     ),
     PulseError,
 > {
-    if envelopes.len() > MAX_TRIAL_BLOCKS || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS {
+    let reports = verify_dormant_native_sibling_merge_sequence(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        trial_k,
+        2,
+    )?;
+    let [first, second]: [DormantNativeSiblingFeeTrialV3; 2] = reports
+        .try_into()
+        .map_err(|_| invalid("incorrect two-stage report count"))?;
+    Ok((first, second))
+}
+
+/// Maximum number of consecutive sibling diamonds in this offline trial.
+/// The existing independent block and transaction budgets also apply.
+pub const MAX_DORMANT_SIBLING_MERGE_STAGES: usize = 8;
+
+/// Replay exactly the requested number of consecutive two-parent sibling
+/// diamonds under the UNAPPROVED all-position policy. The first diamond
+/// follows a linear prefix; each subsequent pair directly descends from the
+/// preceding merge. Validate every branch-local root and every merge root,
+/// preserving the pending rewards and created-outpoint history. A changed
+/// canonical prefix, intervening chain segment, unrelated block or arbitrary
+/// nested DAG fails closed. No production monetary or finality authority.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_dormant_native_sibling_merge_sequence(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    trial_k: usize,
+    stages: usize,
+) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
+    if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
+        || envelopes.len() > MAX_TRIAL_BLOCKS
+        || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
+    {
         return Err(invalid("nested sibling trial budget exceeded"));
     }
-    let merge = envelopes
-        .get(candidate)
-        .ok_or_else(|| invalid("missing second merge"))?;
-    if merge.header.parents.len() != 2 {
-        return Err(invalid("second merge must have exactly two siblings"));
-    }
-    let mut common = None;
-    for hash in &merge.header.parents {
-        let parent = envelopes
-            .get(hash)
-            .ok_or_else(|| invalid("missing second merge parent"))?;
-        if parent.header.parents.len() != 1 {
-            return Err(invalid("unsupported second sibling ancestry"));
-        }
-        let ancestor = &parent.header.parents[0];
-        if common.is_some_and(|previous| previous != ancestor) {
-            return Err(invalid("second siblings must share the first merge"));
-        }
-        common = Some(ancestor);
-    }
-    let first = common.ok_or_else(|| invalid("missing first merge"))?;
-    if envelopes.get(first).map(|b| b.header.parents.len()) != Some(2) {
-        return Err(invalid("first merge must have exactly two siblings"));
-    }
     let mut items = 0usize;
-    let mut headers = BTreeMap::new();
     for (hash, envelope) in envelopes {
         if hash != &envelope.hash {
             return Err(invalid("incorrect nested envelope map key"));
@@ -1034,75 +1046,120 @@ pub fn verify_dormant_native_two_sibling_merges(
                 return Err(invalid("nested transaction budget exceeded"));
             }
         }
-        headers.insert(hash.clone(), envelope.header.clone());
     }
     let policy = DormantNativeEconomicSchedulePolicyV3 {
         trial_k,
         ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
     };
-    let schedule = inspect_dormant_native_economic_schedule(
+    // Peel the exact three blocks in each later diamond. Removing owned map
+    // entries also rejects a repeated block/cycle before replay.
+    let mut prefix = envelopes.clone();
+    let mut first = candidate.clone();
+    let mut later = Vec::with_capacity(stages - 1);
+    for _ in 1..stages {
+        let merge = prefix
+            .remove(&first)
+            .ok_or_else(|| invalid("missing nested merge"))?;
+        if merge.header.parents.len() != 2 {
+            return Err(invalid("nested merge must have exactly two siblings"));
+        }
+        let mut siblings = Vec::with_capacity(2);
+        for hash in &merge.header.parents {
+            let sibling = prefix
+                .remove(hash)
+                .ok_or_else(|| invalid("missing nested merge parent"))?;
+            if sibling.header.parents.len() != 1 {
+                return Err(invalid("unsupported nested sibling ancestry"));
+            }
+            siblings.push(sibling);
+        }
+        if siblings[0].header.parents != siblings[1].header.parents {
+            return Err(invalid("nested siblings must share the preceding merge"));
+        }
+        first = siblings[0].header.parents[0].clone();
+        later.push((merge, siblings));
+    }
+    if prefix.get(&first).map(|b| b.header.parents.len()) != Some(2) {
+        return Err(invalid("first merge must have exactly two siblings"));
+    }
+    let (first_report, mut opening) = replay_dormant_sibling_fee_trial(
         chain_id,
         genesis_ns,
         trusted_genesis,
-        candidate,
-        &headers,
-        cadence,
-        policy,
-    )?;
-    let prefix: BTreeMap<_, _> = envelopes
-        .iter()
-        .filter(|(hash, _)| *hash != candidate && !merge.header.parents.contains(hash))
-        .map(|(hash, body)| (hash.clone(), body.clone()))
-        .collect();
-    let (first_report, opening) = replay_dormant_sibling_fee_trial(
-        chain_id,
-        genesis_ns,
-        trusted_genesis,
-        first,
+        &first,
         &prefix,
         cadence,
         policy,
     )?;
-    if opening.report.state_root != envelopes[first].header.state_root {
+    if opening.report.state_root != prefix[&first].header.state_root {
         return Err(invalid("first merge state root mismatch"));
     }
-    let prefix_headers = prefix
+    let headers = prefix
         .iter()
         .map(|(hash, body)| (hash.clone(), body.header.clone()))
         .collect();
-    let first_schedule = inspect_dormant_native_economic_schedule(
+    let mut previous_schedule = inspect_dormant_native_economic_schedule(
         chain_id,
         genesis_ns,
         trusted_genesis,
-        first,
-        &prefix_headers,
+        &first,
+        &headers,
         cadence,
         policy,
     )?;
-    if schedule.positions.get(..prefix.len()) != Some(first_schedule.positions.as_slice())
-        || schedule.positions.last().map(|p| &p.block_hash) != Some(candidate)
-        || schedule.positions.len() != prefix.len() + 3
-    {
-        return Err(invalid("nested merge changes verified prefix order"));
+    let mut reports = vec![first_report];
+    for (merge, siblings) in later.into_iter().rev() {
+        let previous_len = prefix.len();
+        for sibling in siblings {
+            let mut branch = opening.clone();
+            let next = branch
+                .report
+                .monetary_score
+                .checked_add(1)
+                .ok_or_else(|| invalid("nested branch score overflow"))?;
+            apply_linear_trial_block(&mut branch, chain_id, &sibling, next, cadence)?;
+            if prefix.insert(sibling.hash.clone(), sibling).is_some() {
+                return Err(invalid("repeated nested sibling"));
+            }
+        }
+        let hash = merge.hash.clone();
+        let committed_root = merge.header.state_root.clone();
+        if prefix.insert(hash.clone(), merge).is_some() {
+            return Err(invalid("repeated nested merge"));
+        }
+        let headers = prefix
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let schedule = inspect_dormant_native_economic_schedule(
+            chain_id,
+            genesis_ns,
+            trusted_genesis,
+            &hash,
+            &headers,
+            cadence,
+            policy,
+        )?;
+        if schedule.positions.get(..previous_len) != Some(previous_schedule.positions.as_slice())
+            || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
+            || schedule.positions.len() != previous_len + 3
+        {
+            return Err(invalid("nested merge changes verified prefix order"));
+        }
+        let (report, state) =
+            reconcile_verified_siblings(chain_id, &hash, &prefix, cadence, &schedule, opening)?;
+        if report.hypothetical_post_maturity_state_root != committed_root {
+            return Err(invalid(if reports.len() == 1 {
+                "second merge state root mismatch"
+            } else {
+                "later merge state root mismatch"
+            }));
+        }
+        reports.push(report);
+        opening = state;
+        previous_schedule = schedule;
     }
-    // A branch-local parent may mature rewards using its own next economic
-    // position. Reconcile only the ordinary spends against the shared opening
-    // state, and materialize canonical maturity after the second merge.
-    for hash in &merge.header.parents {
-        let mut branch = opening.clone();
-        let next = branch
-            .report
-            .monetary_score
-            .checked_add(1)
-            .ok_or_else(|| invalid("nested branch score overflow"))?;
-        apply_linear_trial_block(&mut branch, chain_id, &envelopes[hash], next, cadence)?;
-    }
-    let (second_report, _) =
-        reconcile_verified_siblings(chain_id, candidate, envelopes, cadence, &schedule, opening)?;
-    if second_report.hypothetical_post_maturity_state_root != merge.header.state_root {
-        return Err(invalid("second merge state root mismatch"));
-    }
-    Ok((first_report, second_report))
+    Ok(reports)
 }
 
 /// Explicit, unapproved alternatives for the mapping from authenticated DAG
@@ -2761,6 +2818,170 @@ mod tests {
                 + second_report.hypothetical_post_maturity_pending_atoms,
             second_report.hypothetical_total_issued_atoms
         );
+        // A third diamond spends the second winner, using independently
+        // constructed roots and the prior merge's newly matured reward.
+        let prior = second_output(&second_winner.transactions[1]);
+        let mut third_opening = UtxoState::default();
+        for coin in second_expected.utxos.values() {
+            if coin.outpoint != prior.outpoint {
+                insert_coin(&mut third_opening, coin.clone()).unwrap();
+            }
+        }
+        insert_coin(
+            &mut third_opening,
+            reward(&second_bound, subsidy_atoms_for_score(8, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let third_output = |tx: &Transaction| {
+            let mut coin = output(tx);
+            coin.height = 7;
+            coin
+        };
+        let third_branch = |nonce| {
+            let tx = owned_spend(&prior, nonce);
+            let mut state = third_opening.clone();
+            insert_coin(&mut state, third_output(&tx)).unwrap();
+            mine(
+                &second_bound.hash,
+                7,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![tx],
+            )
+        };
+        let e = third_branch(600);
+        let f = third_branch(700);
+        let provisional_third = mine_with_parents(
+            vec![e.hash.clone(), f.hash.clone()],
+            8,
+            &owner,
+            "12".repeat(32),
+            vec![],
+        );
+        let mut triple = nested.clone();
+        for block in [&e, &f, &provisional_third] {
+            triple.insert(block.hash.clone(), block.clone());
+        }
+        let headers = triple
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            &g,
+            &provisional_third.hash,
+            &headers,
+            0,
+        )
+        .unwrap();
+        let third_first = order
+            .ordered
+            .iter()
+            .find(|hash| *hash == &e.hash || *hash == &f.hash)
+            .unwrap();
+        let (third_winner, third_loser) = if third_first == &e.hash {
+            (&e, &f)
+        } else {
+            (&f, &e)
+        };
+        let mut third_expected = third_opening;
+        insert_coin(
+            &mut third_expected,
+            third_output(&third_winner.transactions[1]),
+        )
+        .unwrap();
+        insert_coin(
+            &mut third_expected,
+            reward(
+                third_winner,
+                subsidy_atoms_for_score(9, &CADENCE).unwrap() + 1,
+            ),
+        )
+        .unwrap();
+        insert_coin(
+            &mut third_expected,
+            reward(third_loser, subsidy_atoms_for_score(10, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let third_bound = mine_with_parents(
+            vec![e.hash.clone(), f.hash.clone()],
+            8,
+            &owner,
+            third_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let err = verify_dormant_native_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &provisional_third.hash,
+            &triple,
+            &CADENCE,
+            0,
+            3,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("later merge state root mismatch"));
+        triple.remove(&provisional_third.hash);
+        triple.insert(third_bound.hash.clone(), third_bound.clone());
+        let stages = verify_dormant_native_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &third_bound.hash,
+            &triple,
+            &CADENCE,
+            0,
+            3,
+        )
+        .unwrap();
+        assert_eq!(stages.len(), 3);
+        assert_eq!(stages[0], first_report);
+        assert_eq!(stages[1], second_report);
+        assert_eq!(
+            stages[2].accepted,
+            vec![(
+                third_winner.hash.clone(),
+                third_winner.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(
+            stages[2].skipped,
+            vec![(
+                third_loser.hash.clone(),
+                third_loser.transactions[1].txid.clone()
+            )]
+        );
+        assert_eq!(stages[2].total_fees, 1);
+        assert_eq!(stages[2].fees_by_block[&third_loser.hash], 0);
+        assert_eq!(
+            stages[2].hypothetical_post_maturity_state_root,
+            third_expected.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            stages[2].hypothetical_total_issued_atoms,
+            total_supply_atoms_for_score(11, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            stages[2].hypothetical_post_maturity_spendable_atoms
+                + stages[2].hypothetical_post_maturity_pending_atoms,
+            stages[2].hypothetical_total_issued_atoms
+        );
+        for count in [0, 1, 2, 4, MAX_DORMANT_SIBLING_MERGE_STAGES + 1] {
+            assert!(verify_dormant_native_sibling_merge_sequence(
+                CHAIN,
+                NS,
+                &g,
+                &third_bound.hash,
+                &triple,
+                &CADENCE,
+                0,
+                count,
+            )
+            .is_err());
+        }
+
         // A genuine PoW-valid second parent with a false root cannot be
         // rescued by a plausible final merge commitment.
         let wrong_parent = mine(
