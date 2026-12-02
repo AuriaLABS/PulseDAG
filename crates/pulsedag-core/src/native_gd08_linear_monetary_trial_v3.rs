@@ -1129,13 +1129,8 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
         stages,
         true,
     )?;
-    let state_digest = linear_checkpoint_commitment(
-        chain_id,
-        genesis_ns,
-        trusted_genesis,
-        candidate,
-        &replay,
-    );
+    let state_digest =
+        linear_checkpoint_commitment(chain_id, genesis_ns, trusted_genesis, candidate, &replay);
     let schedule_digest = dormant_economic_schedule_fingerprint(policy, cadence)?;
     let mut hash = Sha256::new();
     hash.update(b"PulseDAG:UNAPPROVED:bounded-sibling-monetary:v1");
