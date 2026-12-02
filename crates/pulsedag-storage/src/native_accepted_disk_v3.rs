@@ -611,7 +611,13 @@ mod tests {
             previous_commitment,
         ) {
             (None, None, None, None, None) if generation == 1 && parent == genesis => {}
-            (Some(raw), Some(old_tip), Some(old_cadence), Some(raw_identity), Some(old_commitment)) => {
+            (
+                Some(raw),
+                Some(old_tip),
+                Some(old_cadence),
+                Some(raw_identity),
+                Some(old_commitment),
+            ) => {
                 let old = positive_generation(&raw)?;
                 let old_identity: PersistedNativeIdentityV1 =
                     serde_json::from_slice(&raw_identity).map_err(|e| e.to_string())?;
