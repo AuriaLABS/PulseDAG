@@ -56,6 +56,7 @@ jobs:
           grep -Fxq 'test five_noise_peers_rejoin_and_replay_32_monetary_linear_candidates ... ok' "$log"
           grep -Fxq 'test five_noise_peers_rejoin_and_fetch_native_candidates_mined_during_isolation ... ok' "$log"
           test -s "$PULSEDAG_TEST_NOISE_RECOVERY_EXPORT"
+          test -s "$work/received.sender-commitments.json"
           cargo +1.91.0 test --locked -p pulsedag-storage --lib native_accepted_disk_v3::tests::recovered_noise_linear_bodies_survive_disk_restart_and_replay -- --exact --ignored --format pretty --test-threads=1 | tee "$work/storage.log"
           grep -Fxq 'test native_accepted_disk_v3::tests::recovered_noise_linear_bodies_survive_disk_restart_and_replay ... ok' "$work/storage.log"
           test -d "$PULSEDAG_TEST_ACCEPTED_DB_EXPORT"

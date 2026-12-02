@@ -28,6 +28,7 @@ use pulsedag_core::{
     header_v3::BlockHeaderV3,
     monetary_v3::{subsidy_atoms_for_score, MonetaryCadenceSegment},
     native_gd08_linear_monetary_trial_v3::{
+        inspect_dormant_native_linear_checkpoint_commitment,
         inspect_dormant_native_linear_monetary_trial, DormantNativeLinearMonetaryReportV3,
     },
     pow_v3::evaluate_v3_header_pow,
@@ -469,6 +470,7 @@ async fn five_peer_recovery(monetary: bool) {
         let mut replayed = BTreeMap::from([(genesis_hash.clone(), genesis.clone())]);
         let mut sender_reports: BTreeMap<BlockId, DormantNativeLinearMonetaryReportV3> =
             BTreeMap::new();
+        let mut sender_commitments = BTreeMap::<BlockId, String>::new();
         let mut served = 0_usize;
         let mut delivered = 0_usize;
 
@@ -592,6 +594,18 @@ async fn five_peer_recovery(monetary: bool) {
                         assert_eq!(report.state_root, candidate.header.state_root);
                         assert_eq!(report.mature_rewards, delivered);
                         let height = candidate.header.height;
+                        if matches!(height, 3 | 16 | 19 | 32) {
+                            let commitment = inspect_dormant_native_linear_checkpoint_commitment(
+                                CHAIN,
+                                GENESIS_NS,
+                                &genesis_hash,
+                                &candidate.hash,
+                                &replayed,
+                                &TRIAL_CADENCE,
+                            )
+                            .unwrap();
+                            assert_eq!(commitment, sender_commitments[&candidate.hash]);
+                        }
                         assert_eq!(
                             report.applied_transfers,
                             usize::from(height >= 3) + usize::from(height >= 19)
@@ -657,6 +671,20 @@ async fn five_peer_recovery(monetary: bool) {
                         )
                         .unwrap();
                         assert!(sender_reports.insert(hash.clone(), report).is_none());
+                        if matches!(cache[hash].header.height, 3 | 16 | 19 | 32) {
+                            let commitment = inspect_dormant_native_linear_checkpoint_commitment(
+                                CHAIN,
+                                GENESIS_NS,
+                                &genesis_hash,
+                                hash,
+                                &prefix,
+                                &TRIAL_CADENCE,
+                            )
+                            .unwrap();
+                            assert!(sender_commitments
+                                .insert(hash.clone(), commitment)
+                                .is_none());
+                        }
                     }
                 }
                 assert!(!swarms[ISOLATED].is_connected(&peers[0]));
@@ -693,6 +721,7 @@ async fn five_peer_recovery(monetary: bool) {
         if monetary {
             assert_eq!(replayed.len(), CANDIDATES + 1);
             assert_eq!(sender_reports.len(), CANDIDATES);
+            assert_eq!(sender_commitments.len(), 4);
             // Export only the bodies received and replayed by the isolated
             // peer, in the authenticated recovery order. CI supplies a fresh
             // private temporary directory; ordinary tests need no file.
@@ -701,10 +730,21 @@ async fn five_peer_recovery(monetary: bool) {
                 let file = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(destination)
+                    .open(&destination)
                     .unwrap();
                 serde_json::to_writer(&file, &bodies).unwrap();
                 file.sync_all().unwrap();
+                // Separately preserve the seed's pre-reconnect commitments,
+                // never a digest recomputed from the receiver's export.
+                let pins =
+                    std::path::PathBuf::from(destination).with_extension("sender-commitments.json");
+                let pin_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(pins)
+                    .unwrap();
+                serde_json::to_writer(&pin_file, &sender_commitments).unwrap();
+                pin_file.sync_all().unwrap();
             }
         }
         assert!(book.is_empty());
