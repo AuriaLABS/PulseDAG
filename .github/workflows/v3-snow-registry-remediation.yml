@@ -7,6 +7,9 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'vendor/snow/**'
+      - 'crates/**/Cargo.toml'
+      - 'apps/**/Cargo.toml'
+      - '.cargo/audit.toml'
   workflow_dispatch:
 
 permissions:
@@ -31,7 +34,7 @@ jobs:
           rustup default 1.91.0
           cargo install cargo-audit --version 0.22.2 --locked
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-      - name: Resolve patched registry Snow in a disposable exact-source workspace
+      - name: Verify committed patched registry Snow and native Noise
         shell: bash
         run: |
           set -euo pipefail
@@ -42,8 +45,7 @@ jobs:
           cargo audit --version > "$evidence/cargo-audit-version.txt"
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
-          mkdir "$scratch/workspace" "$scratch/upstream"
-          git archive HEAD | tar -x -C "$scratch/workspace"
+          mkdir "$scratch/upstream"
           curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             https://index.crates.io/sn/ow/snow -o "$evidence/snow-index.jsonl"
           curl --fail --silent --show-error --location --retry 2 --max-time 120 \
@@ -51,9 +53,9 @@ jobs:
             -o "$evidence/snow-0.10.3.crate"
           echo "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f  $evidence/snow-0.10.3.crate" | sha256sum -c -
           tar -xzf "$evidence/snow-0.10.3.crate" -C "$scratch/upstream"
-          cd "$scratch/workspace"
-          cp Cargo.toml "$evidence/original.Cargo.toml"
-          cp Cargo.lock "$evidence/original.Cargo.lock"
+          cp Cargo.toml "$evidence/committed.Cargo.toml"
+          cp Cargo.lock "$evidence/committed.Cargo.lock"
+          sha256sum Cargo.lock > "$evidence/lock-sha256.txt"
           python - "$evidence" <<'PY'
           import json
           import sys
@@ -66,30 +68,12 @@ jobs:
           assert release[0]["cksum"] == "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
           deps = [d for d in release[0]["deps"] if d["name"] == "curve25519-dalek"]
           assert len(deps) == 1 and deps[0]["req"] == "^5.1"
-          manifest = Path("Cargo.toml")
-          original = manifest.read_text()
-          config = tomllib.loads(original)
-          assert config["patch"]["crates-io"]["snow"] == {"path": "vendor/snow"}
-          assert config["workspace"]["exclude"] == ["vendor/snow"]
-          tail = '# Temporary, source-verified security remediation for RUSTSEC-2026-0620.\n# Remove once a reviewed registry Snow release uses patched Dalek.\n[patch.crates-io]\nsnow = { path = "vendor/snow" }\n'
-          assert original.count(tail) == 1
-          new = original.replace(tail, "").replace('exclude = ["vendor/snow"]\n', "").rstrip() + "\n"
-          del config["patch"]
-          del config["workspace"]["exclude"]
-          assert tomllib.loads(new) == config
-          manifest.write_text(new)
-          (evidence / "generated.Cargo.toml").write_text(new)
+          config = tomllib.loads(Path("Cargo.toml").read_text())
+          assert "snow" not in config.get("patch", {}).get("crates-io", {})
+          assert "vendor/snow" not in config["workspace"].get("exclude", [])
+          assert not Path("vendor/snow").exists()
           assert tomllib.loads(Path(".cargo/audit.toml").read_text())["advisories"]["ignore"] == []
           PY
-          # Scratch-only: do not leave a path patch or stale vendor candidate.
-          rm -rf vendor/snow
-          # Removing a path patch makes the old package ID unavailable to
-          # cargo update -p. Re-resolve the existing lock with Cargo first,
-          # then request the reviewed registry version precisely.
-          cargo metadata --format-version 1 > "$evidence/initial-metadata.json"
-          cargo update -p snow --precise 0.10.3 2>&1 | tee "$evidence/cargo-update.log"
-          cp Cargo.lock "$evidence/generated.Cargo.lock"
-          sha256sum Cargo.lock > "$evidence/lock-sha256.txt"
           cargo metadata --locked --format-version 1 > "$evidence/metadata.json"
           python - "$evidence" <<'PY'
           import json
@@ -142,11 +126,11 @@ jobs:
             -- --test-threads=1 2>&1 | tee "$evidence/native-noise-tests.log"
           cargo check --locked -p pulsedagd -p pulsedag-miner -p pulsedag-wallet \
             2>&1 | tee "$evidence/public-root-check.log"
-          cmp Cargo.lock "$evidence/generated.Cargo.lock"
-          cd -
+          cmp Cargo.lock "$evidence/committed.Cargo.lock"
+          cmp Cargo.toml "$evidence/committed.Cargo.toml"
           git diff --exit-code -- Cargo.toml Cargo.lock vendor/snow crates apps .cargo/audit.toml
-          # Generated files are diagnostic evidence, not merged source.
-      - name: Preserve generated resolver and audit evidence
+          # Exact committed source and lock tested; no launch approval.
+      - name: Preserve committed registry and audit evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
