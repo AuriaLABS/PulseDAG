@@ -1,0 +1,140 @@
+name: v3 Snow registry remediation (NO GO)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/v3-snow-registry-remediation.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'vendor/snow/**'
+      - 'crates/**/Cargo.toml'
+      - 'apps/**/Cargo.toml'
+      - '.cargo/audit.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registry-remediation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Install exact audit and compiler tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+          cargo install cargo-audit --version 0.22.2 --locked
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Verify committed patched registry Snow and native Noise
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/snow-registry-remediation"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          rustc -vV > "$evidence/rustc.txt"
+          cargo audit --version > "$evidence/cargo-audit-version.txt"
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          mkdir "$scratch/upstream"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            https://index.crates.io/sn/ow/snow -o "$evidence/snow-index.jsonl"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://static.crates.io/crates/snow/snow-0.10.3.crate \
+            -o "$evidence/snow-0.10.3.crate"
+          echo "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f  $evidence/snow-0.10.3.crate" | sha256sum -c -
+          tar -xzf "$evidence/snow-0.10.3.crate" -C "$scratch/upstream"
+          cp Cargo.toml "$evidence/committed.Cargo.toml"
+          cp Cargo.lock "$evidence/committed.Cargo.lock"
+          sha256sum Cargo.lock > "$evidence/lock-sha256.txt"
+          python - "$evidence" <<'PY'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+          evidence = Path(sys.argv[1])
+          release = [json.loads(line) for line in (evidence / "snow-index.jsonl").read_text().splitlines()
+                     if json.loads(line)["vers"] == "0.10.3"]
+          assert len(release) == 1 and release[0]["yanked"] is False
+          assert release[0]["cksum"] == "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+          deps = [d for d in release[0]["deps"] if d["name"] == "curve25519-dalek"]
+          assert len(deps) == 1 and deps[0]["req"] == "^5.1"
+          config = tomllib.loads(Path("Cargo.toml").read_text())
+          assert "snow" not in config.get("patch", {}).get("crates-io", {})
+          assert "vendor/snow" not in config["workspace"].get("exclude", [])
+          assert not Path("vendor/snow").exists()
+          assert tomllib.loads(Path(".cargo/audit.toml").read_text())["advisories"]["ignore"] == []
+          PY
+          cargo metadata --locked --format-version 1 > "$evidence/metadata.json"
+          python - "$evidence" <<'PY'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+          evidence = Path(sys.argv[1])
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          snow = [p for p in packages if p["name"] == "snow"]
+          assert len(snow) == 1
+          assert snow[0]["version"] == "0.10.3"
+          assert snow[0]["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+          assert snow[0]["checksum"] == "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
+          assert not Path("vendor/snow").exists()
+          metadata = json.loads((evidence / "metadata.json").read_text())
+          resolved = [p for p in metadata["packages"] if p["name"] == "snow"]
+          assert len(resolved) == 1 and resolved[0]["version"] == "0.10.3"
+          assert resolved[0]["source"] == snow[0]["source"]
+          PY
+          # No waiver, no path identity suppression, no synthetic audit report.
+          cargo audit --json > "$evidence/cargo-audit-raw.json"
+          python - "$evidence" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          from scripts.validate_v3_dependency_security import require_complete_zero_vulnerability_audit
+          evidence = Path(sys.argv[1])
+          report = json.loads((evidence / "cargo-audit-raw.json").read_text())
+          require_complete_zero_vulnerability_audit(report)
+          db = report["database"]
+          assert re.fullmatch(r"[0-9a-f]{40}", db["last-commit"])
+          assert db["last-updated"]
+          warnings = report["warnings"]
+          assert set(warnings) <= {"unmaintained", "unsound", "yanked"}
+          assert not warnings.get("unsound") and not warnings.get("yanked")
+          observed = {(w["advisory"]["id"], w["package"]["name"], w["package"]["version"])
+                      for w in warnings.get("unmaintained", [])}
+          assert observed == {("RUSTSEC-2024-0436", "paste", "1.0.15"),
+                              ("RUSTSEC-2025-0141", "bincode", "1.3.3")}, observed
+          print("Registry Snow 0.10.3: full raw audit passed without vulnerability waiver")
+          PY
+          cargo test --manifest-path "$scratch/upstream/snow-0.10.3/Cargo.toml" --locked \
+            2>&1 | tee "$evidence/snow-default-tests.log"
+          cargo test --manifest-path "$scratch/upstream/snow-0.10.3/Cargo.toml" --locked \
+            --no-default-features --features ring-resolver \
+            2>&1 | tee "$evidence/snow-ring-tests.log"
+          cargo test --locked -p pulsedag-p2p --test native_v3_getblock_noise_32_candidate_test_only \
+            -- --test-threads=1 2>&1 | tee "$evidence/native-noise-tests.log"
+          cargo check --locked -p pulsedagd -p pulsedag-miner -p pulsedag-wallet \
+            2>&1 | tee "$evidence/public-root-check.log"
+          cmp Cargo.lock "$evidence/committed.Cargo.lock"
+          cmp Cargo.toml "$evidence/committed.Cargo.toml"
+          git diff --exit-code -- Cargo.toml Cargo.lock vendor/snow crates apps .cargo/audit.toml
+          # Exact committed source and lock tested; no launch approval.
+      - name: Preserve committed registry and audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snow-registry-remediation-${{ github.run_id }}
+          path: ci-evidence/snow-registry-remediation
+          if-no-files-found: error
+          retention-days: 30
