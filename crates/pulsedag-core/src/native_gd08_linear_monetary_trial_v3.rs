@@ -1066,6 +1066,7 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
         stages,
         false,
     )
+    .map(|(reports, _)| reports)
 }
 
 /// Bounded experimental sibling diamonds separated by zero or more
@@ -1095,6 +1096,53 @@ pub fn verify_dormant_native_sibling_merges_with_linear_bridges(
         stages,
         true,
     )
+    .map(|(reports, _)| reports)
+}
+
+/// Derive a complete, policy-bound monetary state commitment from a fully
+/// verified bounded sibling/bridge replay. This is diagnostic evidence only,
+/// not a signed checkpoint, approved finality or persistence authority.
+/// The digest binds the network, tip, ordered state, pending rewards and
+/// created outpoint history using the existing canonical state encoding,
+/// plus the explicit experimental schedule identity in a distinct domain.
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    stages: usize,
+) -> Result<String, PulseError> {
+    use sha2::{Digest, Sha256};
+
+    let (_, replay) = replay_dormant_sibling_merge_sequence(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
+        stages,
+        true,
+    )?;
+    let state_digest = linear_checkpoint_commitment(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        &replay,
+    );
+    let schedule_digest = dormant_economic_schedule_fingerprint(policy, cadence)?;
+    let mut hash = Sha256::new();
+    hash.update(b"PulseDAG:UNAPPROVED:bounded-sibling-monetary:v1");
+    // Both inner commitments are fixed-width lowercase SHA-256 hex strings.
+    hash.update(state_digest.as_bytes());
+    hash.update(schedule_digest.as_bytes());
+    Ok(hex::encode(hash.finalize()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1108,7 +1156,7 @@ fn replay_dormant_sibling_merge_sequence(
     policy: DormantNativeEconomicSchedulePolicyV3,
     stages: usize,
     allow_linear_bridges: bool,
-) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
+) -> Result<(Vec<DormantNativeSiblingFeeTrialV3>, LinearReplayState), PulseError> {
     if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
         || envelopes.len() > MAX_TRIAL_BLOCKS
         || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
@@ -1294,7 +1342,7 @@ fn replay_dormant_sibling_merge_sequence(
         opening = state;
         previous_schedule = schedule;
     }
-    Ok(reports)
+    Ok((reports, opening))
 }
 
 /// Explicit, unapproved alternatives for the mapping from authenticated DAG
@@ -3447,9 +3495,57 @@ mod tests {
             3,
         )
         .is_err());
+        let commitment = inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &bridged,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .unwrap();
+        assert_eq!(commitment.len(), 64);
+        assert_eq!(
+            inspect_dormant_native_sibling_sequence_monetary_commitment(
+                CHAIN,
+                NS,
+                &g,
+                &final_join.hash,
+                &bridged,
+                &CADENCE,
+                policy,
+                3,
+            )
+            .unwrap(),
+            commitment
+        );
+        assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &bridged,
+            &CADENCE,
+            policy,
+            2,
+        )
+        .is_err());
         // Missing bridge ancestry must fail before any state is returned.
         let mut incomplete = bridged.clone();
         incomplete.remove(&bridge.hash);
+        assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &incomplete,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .is_err());
         assert!(verify_dormant_native_sibling_merges_with_linear_bridges(
             CHAIN,
             NS,
