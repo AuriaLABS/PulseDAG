@@ -1712,6 +1712,87 @@ mod tests {
         );
     }
 
+    // Schedule-only PoW-valid header corpus, not signed UTXO replay.
+    // K=0 makes every non-selected sibling red. Widening the same
+    // two-height DAG exposes the difference in economic-time semantics.
+    #[test]
+    fn red_width_changes_all_position_issuance_not_selected_blue_at_500ms() {
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let cadence = [MonetaryCadenceSegment {
+            activation_score: 0,
+            target_interval_ns: 500_000_000,
+        }];
+        for width in [2_u8, 4, 8] {
+            let mut headers = BTreeMap::from([(g.clone(), genesis.header.clone())]);
+            let mut parents = Vec::new();
+            for index in 0..width {
+                let sibling = mine(
+                    &g,
+                    1,
+                    "pulse1miner",
+                    format!("{index:02x}").repeat(32),
+                    vec![],
+                );
+                parents.push(sibling.hash.clone());
+                headers.insert(sibling.hash, sibling.header);
+            }
+            let join = mine_with_parents(parents, 2, "pulse1miner", "ef".repeat(32), vec![]);
+            headers.insert(join.hash.clone(), join.header);
+            let inspect = |ordinal_policy| {
+                inspect_dormant_native_economic_schedule(
+                    CHAIN,
+                    NS,
+                    &g,
+                    &join.hash,
+                    &headers,
+                    &cadence,
+                    DormantNativeEconomicSchedulePolicyV3 {
+                        trial_k: 0,
+                        ordinal_policy,
+                    },
+                )
+                .unwrap()
+            };
+            let all = inspect(DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks);
+            let blue = inspect(DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly);
+            assert_eq!(all.order_digest, blue.order_digest);
+            assert_eq!(all.cadence_fingerprint, blue.cadence_fingerprint);
+            assert_eq!(
+                all.schedule_policy_fingerprint,
+                "f13bf2e1899e9971bc7f81293276e38c90c68041711a59bf175f566aae16b412"
+            );
+            assert_eq!(
+                blue.schedule_policy_fingerprint,
+                "c439e6910a2296d6b19cdb26029306910db5bcc474eb0ff26f87bfca341e458d"
+            );
+            assert_eq!(all.final_economic_score, u64::from(width) + 1);
+            assert_eq!(blue.final_economic_score, 2);
+            assert_eq!(blue.positions.len(), usize::from(width) + 2);
+            assert_eq!(
+                blue.positions
+                    .iter()
+                    .filter(|position| position.economic_score.is_none())
+                    .count(),
+                usize::from(width) - 1
+            );
+            assert!(blue
+                .positions
+                .iter()
+                .filter(|position| position.economic_score.is_none())
+                .all(|position| position.scheduled_subsidy_atoms == 0));
+            assert_eq!(
+                blue.total_scheduled_subsidy_atoms,
+                total_supply_atoms_for_score(2, &cadence).unwrap()
+            );
+            assert_eq!(
+                all.total_scheduled_subsidy_atoms,
+                total_supply_atoms_for_score(u64::from(width) + 1, &cadence).unwrap()
+            );
+            assert!(all.total_scheduled_subsidy_atoms > blue.total_scheduled_subsidy_atoms);
+        }
+    }
+
     #[test]
     fn genesis_only_rejects_invalid_cadence_and_binds_valid_schedule() {
         let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
