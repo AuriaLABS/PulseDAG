@@ -1549,13 +1549,7 @@ mod tests {
                 parents.push(sibling.hash.clone());
                 headers.insert(sibling.hash, sibling.header);
             }
-            let join = mine_with_parents(
-                parents,
-                2,
-                "pulse1miner",
-                "ef".repeat(32),
-                vec![],
-            );
+            let join = mine_with_parents(parents, 2, "pulse1miner", "ef".repeat(32), vec![]);
             headers.insert(join.hash.clone(), join.header);
             let inspect = |ordinal_policy| {
                 inspect_dormant_native_economic_schedule(
