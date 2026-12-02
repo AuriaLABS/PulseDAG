@@ -260,58 +260,44 @@ jobs:
               print('unreachable', root, 'quinn-stack')
           PY
 
-      - name: Audit the vendored Snow registry identity independently
+      - name: Prove patched registry Snow identity in the audited workspace
         shell: bash
         run: |
           set -euo pipefail
-          # A path package can be treated differently from a registry package
-          # by advisory tools. Audit the original registry identity as well.
-          # This projection covers Snow itself, NOT its dependencies; the full
-          # unchanged raw workspace audit above covers the resolved graph.
-          cat > ci-evidence/dependency-audit/snow-registry-identity.lock <<'EOF'
-          version = 4
-
-          [[package]]
-          name = "snow"
-          version = "0.10.0"
-          source = "registry+https://github.com/rust-lang/crates.io-index"
-          checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
-          EOF
-          # Populate the index for the original registry package (not used by
-          # the path dependency), and verify its exact non-yanked identity.
-          cargo info snow@0.10.0
           curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             https://index.crates.io/sn/ow/snow \
             -o ci-evidence/dependency-audit/snow-registry-index.jsonl
-          # A normal fetch supplies advisory DB provenance. If the DB advances
-          # between the two audits, fail closed rather than equate snapshots.
-          cargo audit --json --file ci-evidence/dependency-audit/snow-registry-identity.lock \
-            > ci-evidence/dependency-audit/snow-registry-audit.json
+          cargo metadata --locked --format-version 1 > ci-evidence/dependency-audit/snow-resolved-metadata.json
           python - <<'PY'
           import json
           import tomllib
           from pathlib import Path
-          from scripts.validate_v3_dependency_security import require_complete_zero_vulnerability_audit
           directory = Path("ci-evidence/dependency-audit")
-          report = json.loads((directory / "snow-registry-audit.json").read_text())
-          raw = json.loads((directory / "cargo-audit-raw.json").read_text())
-          import re
-          commit = report["database"]["last-commit"]
-          assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)
-          assert commit == raw["database"]["last-commit"]
-          assert report["database"]["last-updated"] == raw["database"]["last-updated"]
+          config = tomllib.loads(Path("Cargo.toml").read_text())
+          assert "snow" not in config.get("patch", {}).get("crates-io", {})
+          assert not Path("vendor/snow").exists()
+          assert tomllib.loads(Path(".cargo/audit.toml").read_text())["advisories"]["ignore"] == []
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          snow = [p for p in packages if p["name"] == "snow"]
+          assert len(snow) == 1
+          assert snow[0]["version"] == "0.10.3"
+          assert snow[0]["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+          assert snow[0]["checksum"] == "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
           registry = [json.loads(line) for line in
                       (directory / "snow-registry-index.jsonl").read_text().splitlines()]
-          snow_release = [r for r in registry if r["vers"] == "0.10.0"]
-          assert len(snow_release) == 1 and snow_release[0]["yanked"] is False
-          assert snow_release[0]["cksum"] == "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
-          require_complete_zero_vulnerability_audit(report)
-          assert not any(report.get("warnings", {}).values())
-          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
-          assert [p["version"] for p in packages if p["name"] == "curve25519-dalek"] == ["5.1.0"]
-          snow = [p for p in packages if p["name"] == "snow"]
-          assert len(snow) == 1 and snow[0]["version"] == "0.10.0" and "source" not in snow[0]
-          print("Snow registry identity audited separately; full workspace raw audit remains mandatory")
+          release = [r for r in registry if r["vers"] == "0.10.3"]
+          assert len(release) == 1 and release[0]["yanked"] is False
+          assert release[0]["cksum"] == snow[0]["checksum"]
+          deps = [d for d in release[0]["deps"] if d["name"] == "curve25519-dalek"]
+          assert len(deps) == 1 and deps[0]["req"] == "^5.1"
+          metadata = json.loads((directory / "snow-resolved-metadata.json").read_text())
+          resolved = [p for p in metadata["packages"] if p["name"] == "snow"]
+          assert len(resolved) == 1 and resolved[0]["version"] == "0.10.3"
+          assert resolved[0]["source"] == snow[0]["source"]
+          # Unlike a local path patch, this registry package is included in
+          # the unchanged full raw and configured audit scopes.
+          print("Exact registry Snow identity and Dalek pin verified; no path override")
           PY
 
       - name: Enforce configured audit policy
