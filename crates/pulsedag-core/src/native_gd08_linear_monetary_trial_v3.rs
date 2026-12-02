@@ -1216,11 +1216,40 @@ pub struct DormantNativeEconomicPositionV3 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DormantNativeEconomicScheduleV3 {
     pub policy: DormantNativeEconomicOrdinalPolicyV3,
+    /// Diagnostic identity only; not a consensus or finality fingerprint.
+    pub schedule_policy_fingerprint: String,
     pub order_digest: String,
     pub cadence_fingerprint: String,
     pub positions: Vec<DormantNativeEconomicPositionV3>,
     pub final_economic_score: u64,
     pub total_scheduled_subsidy_atoms: u64,
+}
+
+/// Bind the experimental ordinal rule and K to the complete monetary curve
+/// and cadence. Fixed-width encoding: domain, 32-byte curve hash, 32-byte
+/// cadence hash, little-endian u64 K, one-byte ordinal tag (0 or 1).
+/// This does not bind network identity, fee settlement or finality.
+fn dormant_economic_schedule_fingerprint(
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    cadence: &[MonetaryCadenceSegment],
+) -> Result<String, PulseError> {
+    use crate::monetary_v3::{canonical_monetary_cadence_bytes_v3, MONETARY_POLICY_CANONICAL_V3};
+    use sha2::{Digest, Sha256};
+
+    let k = u64::try_from(policy.trial_k).map_err(|_| invalid("trial K width overflow"))?;
+    let tag = match policy.ordinal_policy {
+        DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks => 0_u8,
+        DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly => 1_u8,
+    };
+    let cadence_bytes =
+        canonical_monetary_cadence_bytes_v3(cadence).map_err(|e| invalid(e.to_string()))?;
+    let mut hash = Sha256::new();
+    hash.update(b"PulseDAG:UNAPPROVED:GD08:economic-schedule:v1");
+    hash.update(Sha256::digest(MONETARY_POLICY_CANONICAL_V3));
+    hash.update(Sha256::digest(cadence_bytes));
+    hash.update(k.to_le_bytes());
+    hash.update([tag]);
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// Derive both possible economic schedules from actual authenticated native
@@ -1300,6 +1329,7 @@ pub fn inspect_dormant_native_economic_schedule(
     }
     Ok(DormantNativeEconomicScheduleV3 {
         policy,
+        schedule_policy_fingerprint: dormant_economic_schedule_fingerprint(schedule_policy, cadence)?,
         order_digest: order.digest,
         cadence_fingerprint,
         positions,
@@ -1522,6 +1552,53 @@ mod tests {
             coinbase: true,
             height: block.header.height,
         }
+    }
+
+    #[test]
+    fn dormant_economic_schedule_identity_binds_policy_k_and_cadence() {
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let headers = BTreeMap::from([(g.clone(), genesis.header)]);
+        let cadence = crate::monetary_v3::PRODUCTION_CADENCE_V3;
+        let inspect = |trial_k, ordinal_policy, cadence: &[MonetaryCadenceSegment]| {
+            inspect_dormant_native_economic_schedule(
+                CHAIN,
+                NS,
+                &g,
+                &g,
+                &headers,
+                cadence,
+                DormantNativeEconomicSchedulePolicyV3 {
+                    trial_k,
+                    ordinal_policy,
+                },
+            )
+            .unwrap()
+        };
+        let all = DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks;
+        let blue = DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly;
+        let first = inspect(0, all, &cadence);
+        let second = inspect(0, blue, &cadence);
+        assert_eq!(first.positions, second.positions);
+        assert_eq!(first.order_digest, second.order_digest);
+        assert_eq!(
+            first.schedule_policy_fingerprint,
+            "f13bf2e1899e9971bc7f81293276e38c90c68041711a59bf175f566aae16b412"
+        );
+        assert_eq!(
+            second.schedule_policy_fingerprint,
+            "c439e6910a2296d6b19cdb26029306910db5bcc474eb0ff26f87bfca341e458d"
+        );
+        assert_ne!(
+            second.schedule_policy_fingerprint,
+            inspect(1, blue, &cadence).schedule_policy_fingerprint
+        );
+        let mut changed = cadence;
+        changed[0].target_interval_ns += 1;
+        assert_ne!(
+            second.schedule_policy_fingerprint,
+            inspect(0, blue, &changed).schedule_policy_fingerprint
+        );
     }
 
     #[test]
