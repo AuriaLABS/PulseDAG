@@ -83,6 +83,10 @@ jobs:
           PY
           # Scratch-only: do not leave a path patch or stale vendor candidate.
           rm -rf vendor/snow
+          # Removing a path patch makes the old package ID unavailable to
+          # cargo update -p. Re-resolve the existing lock with Cargo first,
+          # then request the reviewed registry version precisely.
+          cargo metadata --format-version 1 > "$evidence/initial-metadata.json"
           cargo update -p snow --precise 0.10.3 2>&1 | tee "$evidence/cargo-update.log"
           cp Cargo.lock "$evidence/generated.Cargo.lock"
           sha256sum Cargo.lock > "$evidence/lock-sha256.txt"
