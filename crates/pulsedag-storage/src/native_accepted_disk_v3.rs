@@ -1374,7 +1374,11 @@ mod tests {
                     assert_eq!(midpoint.len(), 17);
                     assert_eq!(
                         reader
-                            .audit_dormant_pinned_linear_tip(&parent, &cadence, &sender_pins[&parent])
+                            .audit_dormant_pinned_linear_tip(
+                                &parent,
+                                &cadence,
+                                &sender_pins[&parent]
+                            )
                             .unwrap(),
                         expected.last().unwrap().2
                     );

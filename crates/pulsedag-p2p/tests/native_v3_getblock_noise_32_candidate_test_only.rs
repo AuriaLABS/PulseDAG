@@ -681,7 +681,9 @@ async fn five_peer_recovery(monetary: bool) {
                                 &TRIAL_CADENCE,
                             )
                             .unwrap();
-                            assert!(sender_commitments.insert(hash.clone(), commitment).is_none());
+                            assert!(sender_commitments
+                                .insert(hash.clone(), commitment)
+                                .is_none());
                         }
                     }
                 }
@@ -734,8 +736,8 @@ async fn five_peer_recovery(monetary: bool) {
                 file.sync_all().unwrap();
                 // Separately preserve the seed's pre-reconnect commitments,
                 // never a digest recomputed from the receiver's export.
-                let pins = std::path::PathBuf::from(destination)
-                    .with_extension("sender-commitments.json");
+                let pins =
+                    std::path::PathBuf::from(destination).with_extension("sender-commitments.json");
                 let pin_file = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
