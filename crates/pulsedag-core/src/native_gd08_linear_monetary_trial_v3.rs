@@ -1329,7 +1329,10 @@ pub fn inspect_dormant_native_economic_schedule(
     }
     Ok(DormantNativeEconomicScheduleV3 {
         policy,
-        schedule_policy_fingerprint: dormant_economic_schedule_fingerprint(schedule_policy, cadence)?,
+        schedule_policy_fingerprint: dormant_economic_schedule_fingerprint(
+            schedule_policy,
+            cadence,
+        )?,
         order_digest: order.digest,
         cadence_fingerprint,
         positions,
