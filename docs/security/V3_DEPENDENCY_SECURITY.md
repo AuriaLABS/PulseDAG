@@ -1,4 +1,16 @@
-# Current first-network v3 dependency security — 2026-11-29 (NO-GO)
+# Current first-network v3 dependency security — 2026-12-02 (NO-GO)
+
+**Candidate remediation, not yet integrated or release approved.** The scheduled [main audit 46747719918](https://github.com/AuriaLABS/PulseDAG/actions/runs/46747719918) detected RUSTSEC-2026-0626 on temporary vendored Snow 0.10.0 through its independent registry identity audit. This supersedes the earlier Dalek-only remediation. The [exact disposable registry migration](https://github.com/AuriaLABS/PulseDAG/actions/runs/46827374896/job/143275665778) passed: artifact [15579630849](https://github.com/AuriaLABS/PulseDAG/actions/runs/46827374896/artifacts/15579630849), candidate `aee0975c2fea63336ad13954ade3e904a3c47dc1`, Cargo-generated root lock Git blob `2601bad33aaa066ca4f2bc902848a7e26b0e1846`, SHA256 `a9676e22ca250100d91964e7a9389646a0772583983c60ffcf43f331bf50dd72`.
+
+The new candidate commits those exact generated manifest and lock bytes, removes the temporary Snow vendor and path patch, and requires registry Snow 0.10.3 (non-yanked checksum `9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f`) plus Dalek 5.1.0. The independent archive default/Ring tests, native Noise tests and public roots passed in the disposable workspace; raw audit at DB `8b46c1ad6c00f8bf237b4b12a64652364eb3b2e8` recorded zero vulnerabilities, two known unmaintained warnings and no yanked packages. The lock also updates Snow's optional cryptographic dependencies and rewires six unchanged packages to existing Windows bindings 0.61.2. These are resolver output, not manual dependency guesses. Require fresh exact committed-head full audit, Linux/Windows packaging, native Noise, and review. No audit waiver, no path identity suppression, no live network.
+
+The removed vendor provenance survives in Git history at [#1576](https://github.com/AuriaLABS/PulseDAG/pull/1576) and its original artifact 15351718389. The original source SHA256, tests and licenses remain accessible there. Historical text below is not current instructions.
+
+**Testnet NO-GO; mainnet NO-GO; monetary mining OFF; smart contracts INACTIVE.**
+
+---
+
+# Historical 2026-11-29 dependency-security incident record (superseded)
 
 **Current public-workspace development baseline; historical incident reports below
 are evidence, not active instructions or current dependency status.**
