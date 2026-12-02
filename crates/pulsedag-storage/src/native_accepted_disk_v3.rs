@@ -562,6 +562,8 @@ mod tests {
         .unwrap();
     }
 
+    const TRIAL_MONETARY_KEY: &[u8] = b"test_linear_monetary_commitment";
+
     // Deliberately private, test-only, single-writer linear append. Never
     // expose this as accepted production authority or support fork replacement.
     fn trial_append_verified_linear(
@@ -581,6 +583,10 @@ mod tests {
         let report =
             inspect_dormant_native_linear_monetary_trial(CHAIN, NS, genesis, tip, corpus, cadence)
                 .map_err(|e| e.to_string())?;
+        let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+            CHAIN, NS, genesis, tip, corpus, cadence,
+        )
+        .map_err(|e| e.to_string())?;
         let body = corpus.get(tip).ok_or("missing trial tip")?;
         let generation = report.monetary_score;
         let meta = db.cf_handle(CF_META).ok_or("missing metadata")?;
@@ -588,6 +594,7 @@ mod tests {
         let previous = get(GENERATION_KEY)?;
         let previous_tip = get(TIP_KEY)?;
         let previous_cadence = get(CADENCE_KEY)?;
+        let previous_commitment = get(TRIAL_MONETARY_KEY)?;
         let identity = get(IDENTITY_KEY)?;
         let expected_identity = PersistedNativeIdentityV1 {
             schema: JOURNAL_SCHEMA,
@@ -596,9 +603,15 @@ mod tests {
             genesis_hash: genesis.to_owned(),
         };
         let parent = body.header.parents.first().ok_or("missing trial parent")?;
-        match (previous, previous_tip, previous_cadence, identity) {
-            (None, None, None, None) if generation == 1 && parent == genesis => {}
-            (Some(raw), Some(old_tip), Some(old_cadence), Some(raw_identity)) => {
+        match (
+            previous,
+            previous_tip,
+            previous_cadence,
+            identity,
+            previous_commitment,
+        ) {
+            (None, None, None, None, None) if generation == 1 && parent == genesis => {}
+            (Some(raw), Some(old_tip), Some(old_cadence), Some(raw_identity), Some(old_commitment)) => {
                 let old = positive_generation(&raw)?;
                 let old_identity: PersistedNativeIdentityV1 =
                     serde_json::from_slice(&raw_identity).map_err(|e| e.to_string())?;
@@ -620,6 +633,13 @@ mod tests {
                 // deliberately expensive and remains a test-only oracle.
                 let mut prefix = corpus.clone();
                 prefix.remove(tip);
+                let expected_commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+                    CHAIN, NS, genesis, parent, &prefix, cadence,
+                )
+                .map_err(|e| e.to_string())?;
+                if old_commitment != expected_commitment.as_bytes() {
+                    return Err("previous trial monetary commitment differs from replay".into());
+                }
                 let mut cursor = parent.clone();
                 for expected_generation in (1..=old).rev() {
                     let previous_report = inspect_dormant_native_linear_monetary_trial(
@@ -709,6 +729,7 @@ mod tests {
         );
         batch.put_cf(meta, TIP_KEY, tip.as_bytes());
         batch.put_cf(meta, CADENCE_KEY, report.cadence_fingerprint.as_bytes());
+        batch.put_cf(meta, TRIAL_MONETARY_KEY, commitment.as_bytes());
         let mut options = WriteOptions::default();
         options.set_sync(true);
         db.write_opt(batch, &options).map_err(|e| e.to_string())
@@ -1096,6 +1117,32 @@ mod tests {
                             }
                         }
                     }
+                    // A missing or forged full monetary commitment must
+                    // prevent an append even when all other records agree.
+                    let original = db.get_cf(meta, TRIAL_MONETARY_KEY).unwrap().unwrap();
+                    for missing in [true, false] {
+                        if missing {
+                            db.delete_cf(meta, TRIAL_MONETARY_KEY).unwrap();
+                        } else {
+                            db.put_cf(meta, TRIAL_MONETARY_KEY, "e".repeat(64).as_bytes())
+                                .unwrap();
+                        }
+                        assert!(
+                            trial_append_verified_linear(&db, &g, &parent, &corpus, &cadence)
+                                .is_err()
+                        );
+                        assert_eq!(
+                            positive_generation(&db.get_cf(meta, GENERATION_KEY).unwrap().unwrap()),
+                            Ok(2)
+                        );
+                        for name in [CF_BODIES, CF_MEMBERSHIP, CF_JOURNAL] {
+                            assert!(db
+                                .get_cf(db.cf_handle(name).unwrap(), parent.as_bytes())
+                                .unwrap()
+                                .is_none());
+                        }
+                        db.put_cf(meta, TRIAL_MONETARY_KEY, &original).unwrap();
+                    }
                     // Also retain a structurally valid but incorrect digest.
                     let journal_cf = db.cf_handle(CF_JOURNAL).unwrap();
                     let original = db.get_cf(journal_cf, ancestor.as_bytes()).unwrap().unwrap();
@@ -1131,6 +1178,14 @@ mod tests {
                     positive_generation(&db.get_cf(meta, GENERATION_KEY).unwrap().unwrap()),
                     Ok(height)
                 );
+                let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+                    CHAIN, NS, &g, &parent, &corpus, &cadence,
+                )
+                .unwrap();
+                assert_eq!(
+                    db.get_cf(meta, TRIAL_MONETARY_KEY).unwrap().unwrap(),
+                    commitment.as_bytes()
+                );
                 expected.push((parent.clone(), height, report));
                 if block_count == 32 && height == 16 {
                     drop(db);
@@ -1161,6 +1216,11 @@ mod tests {
                 .audit_dormant_pinned_linear_tip(tip, &cadence, &pinned)
                 .unwrap(),
             final_report
+        );
+        let meta = reader.db.cf_handle(CF_META).unwrap();
+        assert_eq!(
+            reader.db.get_cf(meta, TRIAL_MONETARY_KEY).unwrap().unwrap(),
+            pinned.as_bytes()
         );
         assert_ne!(pinned, "f".repeat(64));
         assert!(reader
