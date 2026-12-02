@@ -1273,7 +1273,7 @@ mod tests {
         let source = std::env::var_os("PULSEDAG_TEST_NOISE_RECOVERY_EXPORT")
             .expect("authenticated Noise receiver export is required");
         let mut bytes = Vec::new();
-        std::fs::File::open(source)
+        std::fs::File::open(&source)
             .unwrap()
             .take(MAX_EXPORT_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -1281,6 +1281,22 @@ mod tests {
         assert!(bytes.len() as u64 <= MAX_EXPORT_BYTES);
         let received: Vec<BlockEnvelopeV3> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(received.len(), 32);
+        // Same-job independent seed evidence; not a production trust anchor.
+        // Require exact milestone hashes and bounded input before any write.
+        let pin_path = std::path::PathBuf::from(source).with_extension("sender-commitments.json");
+        let mut pin_bytes = Vec::new();
+        std::fs::File::open(pin_path)
+            .unwrap()
+            .take(4097)
+            .read_to_end(&mut pin_bytes)
+            .unwrap();
+        assert!(pin_bytes.len() <= 4096);
+        let sender_pins: BTreeMap<String, String> = serde_json::from_slice(&pin_bytes).unwrap();
+        assert_eq!(sender_pins.len(), 4);
+        for height in [3_usize, 16, 19, 32] {
+            let hash = &received[height - 1].hash;
+            assert!(sender_pins.get(hash).is_some_and(|pin| canonical_hash(pin)));
+        }
         let cadence = [MonetaryCadenceSegment {
             activation_score: 0,
             target_interval_ns: 3_600_000_000_000,
@@ -1327,11 +1343,14 @@ mod tests {
                     report.total_subsidy_atoms,
                     report.spendable_atoms + report.pending_reward_atoms
                 );
-                trial_append_verified_linear(&db, &g, &parent, &prefix, &cadence).unwrap();
                 let commitment = inspect_dormant_native_linear_checkpoint_commitment(
                     CHAIN, NS, &g, &parent, &prefix, &cadence,
                 )
                 .unwrap();
+                if let Some(pin) = sender_pins.get(&parent) {
+                    assert_eq!(&commitment, pin);
+                }
+                trial_append_verified_linear(&db, &g, &parent, &prefix, &cadence).unwrap();
                 expected.push((parent.clone(), generation, report, commitment));
                 if generation == 16 {
                     drop(db);
@@ -1354,6 +1373,16 @@ mod tests {
                     assert_eq!(cursor, g);
                     assert_eq!(midpoint.len(), 17);
                     assert_eq!(
+                        reader
+                            .audit_dormant_pinned_linear_tip(
+                                &parent,
+                                &cadence,
+                                &sender_pins[&parent]
+                            )
+                            .unwrap(),
+                        expected.last().unwrap().2
+                    );
+                    assert_eq!(
                         inspect_dormant_native_linear_checkpoint_commitment(
                             CHAIN, NS, &g, &parent, &midpoint, &cadence,
                         )
@@ -1368,6 +1397,21 @@ mod tests {
         }
         let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
         assert_eq!(reader.current_generation(), Ok(32));
+        let (tip, _, report, _) = expected.last().unwrap();
+        assert_eq!(
+            &reader
+                .audit_dormant_pinned_linear_tip(tip, &cadence, &sender_pins[tip])
+                .unwrap(),
+            report
+        );
+        let invalid_pin = if sender_pins[tip] == "f".repeat(64) {
+            "e".repeat(64)
+        } else {
+            "f".repeat(64)
+        };
+        assert!(reader
+            .audit_dormant_pinned_linear_tip(tip, &cadence, &invalid_pin)
+            .is_err());
         let mut restored = BTreeMap::from([(g.clone(), genesis)]);
         for (hash, generation, original, original_commitment) in expected {
             let row = reader.read_consistent_accepted(&hash).unwrap().unwrap();
@@ -1396,6 +1440,9 @@ mod tests {
                 .unwrap(),
                 original_commitment
             );
+            if let Some(pin) = sender_pins.get(&hash) {
+                assert_eq!(&original_commitment, pin);
+            }
             assert_eq!(row.committed_state_root, report.state_root);
             assert_eq!(journal.monetary_state_root, report.state_root);
             assert_eq!(row.committed_gd08_digest, report.order_digest);
