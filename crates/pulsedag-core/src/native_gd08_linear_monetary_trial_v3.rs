@@ -1055,6 +1055,60 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
     policy: DormantNativeEconomicSchedulePolicyV3,
     stages: usize,
 ) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
+    replay_dormant_sibling_merge_sequence(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
+        stages,
+        false,
+    )
+}
+
+/// Bounded experimental sibling diamonds separated by zero or more
+/// authenticated single-parent blocks. Every intervening block must preserve
+/// the exact prior economic schedule and independently match its UTXO root.
+/// The candidate must still end in a diamond, and the same global corpus
+/// and stage limits apply. No arbitrary interleaved DAG or live authority.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_dormant_native_sibling_merges_with_linear_bridges(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    stages: usize,
+) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
+    replay_dormant_sibling_merge_sequence(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
+        stages,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_dormant_sibling_merge_sequence(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    stages: usize,
+    allow_linear_bridges: bool,
+) -> Result<Vec<DormantNativeSiblingFeeTrialV3>, PulseError> {
     if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
         || envelopes.len() > MAX_TRIAL_BLOCKS
         || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
@@ -1104,7 +1158,25 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
             return Err(invalid("nested siblings must share the preceding merge"));
         }
         first = siblings[0].header.parents[0].clone();
-        later.push((merge, siblings));
+        let mut bridges = Vec::new();
+        if allow_linear_bridges {
+            // Peel only the unique linear path between adjacent diamonds.
+            // Removing entries bounds this walk by the same full corpus.
+            loop {
+                let body = prefix
+                    .get(&first)
+                    .ok_or_else(|| invalid("missing linear bridge ancestor"))?;
+                if body.header.parents.len() != 1 {
+                    break;
+                }
+                let bridge = prefix
+                    .remove(&first)
+                    .ok_or_else(|| invalid("missing linear bridge"))?;
+                first = bridge.header.parents[0].clone();
+                bridges.push(bridge);
+            }
+        }
+        later.push((merge, siblings, bridges));
     }
     if prefix.get(&first).map(|b| b.header.parents.len()) != Some(2) {
         return Err(invalid("first merge must have exactly two siblings"));
@@ -1135,7 +1207,43 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
         policy,
     )?;
     let mut reports = vec![first_report];
-    for (merge, siblings) in later.into_iter().rev() {
+    for (merge, siblings, bridges) in later.into_iter().rev() {
+        for bridge in bridges.into_iter().rev() {
+            let previous_len = prefix.len();
+            let hash = bridge.hash.clone();
+            if prefix.insert(hash.clone(), bridge).is_some() {
+                return Err(invalid("repeated linear bridge"));
+            }
+            let headers = prefix
+                .iter()
+                .map(|(hash, body)| (hash.clone(), body.header.clone()))
+                .collect();
+            let schedule = inspect_dormant_native_economic_schedule(
+                chain_id,
+                genesis_ns,
+                trusted_genesis,
+                &hash,
+                &headers,
+                cadence,
+                policy,
+            )?;
+            let next = opening
+                .report
+                .monetary_score
+                .checked_add(1)
+                .ok_or_else(|| invalid("linear bridge score overflow"))?;
+            if schedule.positions.get(..previous_len)
+                != Some(previous_schedule.positions.as_slice())
+                || schedule.positions.len() != previous_len + 1
+                || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
+                || schedule.final_economic_score != next
+            {
+                return Err(invalid("linear bridge changes verified prefix order"));
+            }
+            apply_linear_trial_block(&mut opening, chain_id, &prefix[&hash], next, cadence)?;
+            opening.report.order_digest = schedule.order_digest.clone();
+            previous_schedule = schedule;
+        }
         let previous_len = prefix.len();
         for sibling in siblings {
             let mut branch = opening.clone();
@@ -3081,6 +3189,190 @@ mod tests {
             )
             .is_err());
         }
+
+        // Add an authenticated signed linear bridge between diamonds two
+        // and three, then spend its accepted output in competing siblings.
+        let bridge_tx = owned_spend(&prior, 800);
+        let mut bridge_state = second_expected.clone();
+        bridge_state.utxos.remove(&prior.outpoint).unwrap();
+        bridge_state.address_index.clear();
+        // Rebuild the index independently after removing the spent output.
+        for coin in bridge_state.utxos.values() {
+            bridge_state
+                .address_index
+                .entry(coin.address.clone())
+                .or_default()
+                .push(coin.outpoint.clone());
+        }
+        let mut bridge_coin = output(&bridge_tx);
+        bridge_coin.height = 7;
+        insert_coin(&mut bridge_state, bridge_coin.clone()).unwrap();
+        insert_coin(
+            &mut bridge_state,
+            reward(&second_bound, subsidy_atoms_for_score(8, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let bridge = mine(
+            &second_bound.hash,
+            7,
+            &owner,
+            bridge_state.compute_state_root().unwrap(),
+            vec![bridge_tx],
+        );
+        let mut bridged_opening = bridge_state;
+        bridged_opening.utxos.remove(&bridge_coin.outpoint).unwrap();
+        bridged_opening.address_index.clear();
+        for coin in bridged_opening.utxos.values() {
+            bridged_opening
+                .address_index
+                .entry(coin.address.clone())
+                .or_default()
+                .push(coin.outpoint.clone());
+        }
+        insert_coin(
+            &mut bridged_opening,
+            reward(&bridge, subsidy_atoms_for_score(9, &CADENCE).unwrap() + 1),
+        )
+        .unwrap();
+        let bridged_output = |tx: &Transaction| {
+            let mut coin = output(tx);
+            coin.height = 8;
+            coin
+        };
+        let bridged_branch = |nonce| {
+            let tx = owned_spend(&bridge_coin, nonce);
+            let mut state = bridged_opening.clone();
+            insert_coin(&mut state, bridged_output(&tx)).unwrap();
+            mine(
+                &bridge.hash,
+                8,
+                &owner,
+                state.compute_state_root().unwrap(),
+                vec![tx],
+            )
+        };
+        let h = bridged_branch(900);
+        let i = bridged_branch(901);
+        let provisional = mine_with_parents(
+            vec![h.hash.clone(), i.hash.clone()],
+            9,
+            &owner,
+            "34".repeat(32),
+            vec![],
+        );
+        let mut bridged = nested.clone();
+        for block in [&bridge, &h, &i, &provisional] {
+            bridged.insert(block.hash.clone(), block.clone());
+        }
+        let headers = bridged
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            &g,
+            &provisional.hash,
+            &headers,
+            0,
+        )
+        .unwrap();
+        let first = order
+            .ordered
+            .iter()
+            .find(|hash| *hash == &h.hash || *hash == &i.hash)
+            .unwrap();
+        let (winner, loser) = if first == &h.hash { (&h, &i) } else { (&i, &h) };
+        let mut bridged_expected = bridged_opening;
+        insert_coin(
+            &mut bridged_expected,
+            bridged_output(&winner.transactions[1]),
+        )
+        .unwrap();
+        insert_coin(
+            &mut bridged_expected,
+            reward(winner, subsidy_atoms_for_score(10, &CADENCE).unwrap() + 1),
+        )
+        .unwrap();
+        insert_coin(
+            &mut bridged_expected,
+            reward(loser, subsidy_atoms_for_score(11, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let final_join = mine_with_parents(
+            vec![h.hash.clone(), i.hash.clone()],
+            9,
+            &owner,
+            bridged_expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        bridged.remove(&provisional.hash);
+        bridged.insert(final_join.hash.clone(), final_join.clone());
+        let policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+        };
+        let reports = verify_dormant_native_sibling_merges_with_linear_bridges(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &bridged,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .unwrap();
+        assert_eq!(reports[0], first_report);
+        assert_eq!(reports[1], second_report);
+        assert_eq!(reports[2].opening_state_root, bridge.header.state_root);
+        assert_eq!(reports[2].total_fees, 1);
+        assert_eq!(
+            reports[2].accepted,
+            vec![(winner.hash.clone(), winner.transactions[1].txid.clone())]
+        );
+        assert_eq!(
+            reports[2].skipped,
+            vec![(loser.hash.clone(), loser.transactions[1].txid.clone())]
+        );
+        assert_eq!(
+            reports[2].hypothetical_post_maturity_state_root,
+            bridged_expected.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            reports[2].hypothetical_total_issued_atoms,
+            total_supply_atoms_for_score(12, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            reports[2].hypothetical_post_maturity_spendable_atoms
+                + reports[2].hypothetical_post_maturity_pending_atoms,
+            reports[2].hypothetical_total_issued_atoms
+        );
+        assert!(verify_dormant_native_sibling_merge_sequence_with_policy(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &bridged,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .is_err());
+        // Missing bridge ancestry must fail before any state is returned.
+        let mut incomplete = bridged.clone();
+        incomplete.remove(&bridge.hash);
+        assert!(verify_dormant_native_sibling_merges_with_linear_bridges(
+            CHAIN,
+            NS,
+            &g,
+            &final_join.hash,
+            &incomplete,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .is_err());
 
         // A genuine PoW-valid second parent with a false root cannot be
         // rescued by a plausible final merge commitment.
