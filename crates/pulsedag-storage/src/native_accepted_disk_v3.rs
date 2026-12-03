@@ -571,6 +571,7 @@ mod tests {
     #[test]
     fn native_sibling_snapshot_commitment_survives_atomic_reopen() {
         use pulsedag_core::{
+            block_envelope_v3::BlockEnvelopeV3,
             monetary_v3::PRODUCTION_CADENCE_V3,
             native_gd08_linear_monetary_trial_v3::{
                 inspect_dormant_native_sibling_sequence_monetary_commitment,
@@ -619,7 +620,7 @@ mod tests {
             trial_k: 0,
             ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
         };
-        let derive = |bodies| {
+        let derive = |bodies: &BTreeMap<String, BlockEnvelopeV3>| {
             inspect_dormant_native_sibling_sequence_monetary_commitment(
                 CHAIN,
                 NS,
