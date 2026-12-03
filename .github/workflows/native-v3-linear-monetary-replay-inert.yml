@@ -55,6 +55,9 @@ jobs:
             genesis_only_rejects_invalid_cadence_and_binds_valid_schedule \
             native_reward_matures_then_signed_spend_and_fee_preserve_supply \
             competing_parent_spends_are_branch_local_and_bad_parent_roots_fail \
+            sibling_local_dependency_conflicts_propagate_without_loser_fees \
+            dormant_economic_schedule_identity_binds_policy_k_and_cadence \
+            red_width_changes_all_position_issuance_not_selected_blue_at_500ms \
             disjoint_sibling_spends_preserve_both_outputs_and_exact_fees; do
             grep -Fxq "test native_gd08_linear_monetary_trial_v3::tests::$name ... ok" "$log" || {
               echo "::error::Required regression did not pass: $name"
@@ -77,6 +80,7 @@ jobs:
             replay_derived_zero_issuance_prefix_survives_atomic_fixture_reopen \
             native_linear_maturity_and_signed_spend_survive_disk_replay \
             native_32_block_monetary_disk_replay_survives_writer_restart \
+            native_sibling_snapshot_commitment_survives_atomic_reopen \
             near_limit_full_native_frame_has_compact_bounded_row_round_trip \
             partial_seal_update_keeps_the_old_membership_generation_visible \
             body_only_or_accepted_index_without_journal_never_becomes_accepted \
