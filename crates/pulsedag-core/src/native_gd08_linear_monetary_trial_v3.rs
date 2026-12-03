@@ -3770,7 +3770,13 @@ mod tests {
         let key = SigningKey::from_bytes(&[39u8; 32]);
         let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
         let mut expected = UtxoState::default();
-        let b1 = mine(&g, 1, &owner, expected.compute_state_root().unwrap(), vec![]);
+        let b1 = mine(
+            &g,
+            1,
+            &owner,
+            expected.compute_state_root().unwrap(),
+            vec![],
+        );
         let mut input = reward(&b1, subsidy_atoms_for_score(1, &CADENCE).unwrap());
         insert_coin(&mut expected, input.clone()).unwrap();
         let b2 = mine(
@@ -3889,11 +3895,25 @@ mod tests {
                 total_supply_atoms_for_score(score, &CADENCE).unwrap()
             );
             assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
-                CHAIN, NS, &g, &merge.hash, &corpus, &CADENCE, policy, stage,
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                policy,
+                stage,
             )
             .is_ok());
             assert!(verify_dormant_native_sibling_merges_with_linear_bridges(
-                CHAIN, NS, &g, &merge.hash, &corpus, &CADENCE, policy, stage,
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                policy,
+                stage,
             )
             .is_err());
             common = merge;
