@@ -433,7 +433,7 @@ fn full_dag_retarget_checks_every_target_beyond_genesis_window() {
         23,
         23,
         GENESIS_NS + 23 * 500_000_000,
-        0x2070_ffff,
+        0x203f_ffff,
         0xa4,
     );
     headers.remove(&side);
