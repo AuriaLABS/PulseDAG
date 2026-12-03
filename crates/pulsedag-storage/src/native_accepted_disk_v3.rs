@@ -562,6 +562,165 @@ mod tests {
         .unwrap();
     }
 
+    // Separate offline snapshot namespace: branch-local roots must never
+    // masquerade as globally accepted monetary membership.
+    const SIBLING_CORPUS_KEY: &[u8] = b"test_sibling_snapshot_corpus";
+    const SIBLING_COMMITMENT_KEY: &[u8] = b"test_sibling_snapshot_commitment";
+    const MAX_SIBLING_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+    #[test]
+    fn native_sibling_snapshot_commitment_survives_atomic_reopen() {
+        use pulsedag_core::{
+            monetary_v3::PRODUCTION_CADENCE_V3,
+            native_gd08_linear_monetary_trial_v3::{
+                inspect_dormant_native_sibling_sequence_monetary_commitment,
+                DormantNativeEconomicOrdinalPolicyV3, DormantNativeEconomicSchedulePolicyV3,
+            },
+        };
+        use std::collections::BTreeMap;
+
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let root = genesis.header.state_root.clone();
+        // At production cadence no claim in this short corpus is mature.
+        let mine = |mut parents: Vec<String>, height: u64, owner: &str| {
+            parents.sort();
+            let txs = vec![build_reward_claim_transaction_v3(owner, height, CHAIN).unwrap()];
+            let mut header = BlockHeaderV3 {
+                version: BLOCK_HEADER_VERSION_V3,
+                parents,
+                timestamp_ns: NS + height * 500_000_000,
+                difficulty: 0x207f_ffff,
+                nonce: 0,
+                merkle_root: compute_merkle_root(&txs),
+                state_root: root.clone(),
+                blue_score: height,
+                height,
+            };
+            header.nonce = (0..4096)
+                .find(|nonce| {
+                    header.nonce = *nonce;
+                    evaluate_v3_header_pow(&header, CHAIN).unwrap().pow.accepted
+                })
+                .unwrap();
+            build_block_envelope_v3(CHAIN, header, txs).unwrap()
+        };
+        let a = mine(vec![g.clone()], 1, "pulse1alice");
+        let b = mine(vec![g.clone()], 1, "pulse1bob");
+        let join = mine(vec![a.hash.clone(), b.hash.clone()], 2, "pulse1miner");
+        let tip = join.hash.clone();
+        let corpus = BTreeMap::from([
+            (g.clone(), genesis.clone()),
+            (a.hash.clone(), a),
+            (b.hash.clone(), b),
+            (tip.clone(), join),
+        ]);
+        let policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+        };
+        let derive = |bodies| {
+            inspect_dormant_native_sibling_sequence_monetary_commitment(
+                CHAIN,
+                NS,
+                &g,
+                &tip,
+                bodies,
+                &PRODUCTION_CADENCE_V3,
+                policy,
+                1,
+            )
+        };
+        let pinned = derive(&corpus).unwrap();
+        let codec = || {
+            bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .reject_trailing_bytes()
+                .with_limit(MAX_SIBLING_SNAPSHOT_BYTES as u64)
+        };
+        let frames: Vec<Vec<u8>> = corpus
+            .iter()
+            .filter(|(hash, _)| *hash != &g)
+            .map(|(_, body)| {
+                NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(
+                    body.clone(),
+                    CHAIN,
+                    NS,
+                    &g,
+                )
+                .unwrap()
+                .encode_verified(CHAIN, NS, &g)
+                .unwrap()
+            })
+            .collect();
+        let bytes = codec().serialize(&frames).unwrap();
+        assert!(bytes.len() <= MAX_SIBLING_SNAPSHOT_BYTES);
+        let db_path = path();
+        {
+            let db = open_test_writer(&db_path);
+            let meta = db.cf_handle(CF_META).unwrap();
+            let mut batch = WriteBatch::default();
+            batch.put_cf(meta, SIBLING_CORPUS_KEY, &bytes);
+            batch.put_cf(meta, SIBLING_COMMITMENT_KEY, pinned.as_bytes());
+            let mut options = WriteOptions::default();
+            options.set_sync(true);
+            db.write_opt(batch, &options).unwrap();
+        }
+        let verify = |db: &DB| -> Result<(), String> {
+            let meta = db.cf_handle(CF_META).ok_or("missing snapshot metadata")?;
+            let read = |key| {
+                db.get_cf(meta, key)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "missing snapshot record".to_string())
+            };
+            if read(SIBLING_COMMITMENT_KEY)? != pinned.as_bytes() {
+                return Err("snapshot commitment differs from external pin".into());
+            }
+            let raw = read(SIBLING_CORPUS_KEY)?;
+            if raw.len() > MAX_SIBLING_SNAPSHOT_BYTES {
+                return Err("oversized snapshot".into());
+            }
+            let restored: Vec<Vec<u8>> = codec().deserialize(&raw).map_err(|e| e.to_string())?;
+            if restored.len() != 3 {
+                return Err("unexpected fixture frame count".into());
+            }
+            let mut bodies = BTreeMap::from([(g.clone(), genesis.clone())]);
+            for raw in restored {
+                let frame = NativeV3EnvelopeRestoreRecordV1::decode_verified(&raw, CHAIN, NS, &g)
+                    .map_err(|e| e.to_string())?;
+                let body = frame.envelope();
+                if bodies.insert(body.hash.clone(), body.clone()).is_some() {
+                    return Err("duplicate snapshot block".into());
+                }
+            }
+            if derive(&bodies).map_err(|e| e.to_string())? != pinned {
+                return Err("snapshot replay differs from external pin".into());
+            }
+            if db.get_cf(meta, GENERATION_KEY).map_err(|e| e.to_string())?.is_some() {
+                return Err("offline snapshot must not establish accepted generation".into());
+            }
+            Ok(())
+        };
+        {
+            let db = open_test_writer(&db_path);
+            let meta = db.cf_handle(CF_META).unwrap();
+            assert!(verify(&db).is_ok());
+            db.put_cf(meta, SIBLING_COMMITMENT_KEY, "e".repeat(64).as_bytes())
+                .unwrap();
+            assert!(verify(&db).is_err());
+            db.put_cf(meta, SIBLING_COMMITMENT_KEY, pinned.as_bytes())
+                .unwrap();
+            let mut incomplete = frames.clone();
+            incomplete.pop();
+            db.put_cf(meta, SIBLING_CORPUS_KEY, codec().serialize(&incomplete).unwrap())
+                .unwrap();
+            assert!(verify(&db).is_err());
+            db.put_cf(meta, SIBLING_CORPUS_KEY, &bytes).unwrap();
+            assert!(verify(&db).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(db_path);
+    }
+
     const TRIAL_MONETARY_KEY: &[u8] = b"test_linear_monetary_commitment";
 
     // Deliberately private, test-only, single-writer linear append. Never
