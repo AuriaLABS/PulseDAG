@@ -1386,8 +1386,7 @@ fn append_verified_sibling_linear_block(
         .monetary_score
         .checked_add(1)
         .ok_or_else(|| invalid("linear bridge score overflow"))?;
-    if schedule.positions.get(..previous_len)
-        != Some(previous_schedule.positions.as_slice())
+    if schedule.positions.get(..previous_len) != Some(previous_schedule.positions.as_slice())
         || schedule.positions.len() != previous_len + 1
         || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
         || schedule.final_economic_score != next
@@ -3668,14 +3667,7 @@ mod tests {
         extended.remove(&continued.hash);
         extended.insert(bad.hash.clone(), bad.clone());
         assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
-            CHAIN,
-            NS,
-            &g,
-            &bad.hash,
-            &extended,
-            &CADENCE,
-            policy,
-            3,
+            CHAIN, NS, &g, &bad.hash, &extended, &CADENCE, policy, 3,
         )
         .is_err());
         // Missing bridge ancestry must fail before any state is returned.
