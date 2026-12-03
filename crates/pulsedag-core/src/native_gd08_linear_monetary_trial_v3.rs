@@ -1104,8 +1104,8 @@ pub fn verify_dormant_native_sibling_merges_with_linear_bridges(
 }
 
 /// Derive a complete, policy-bound monetary state commitment from a fully
-/// verified bounded sibling/bridge replay (2..=8 siblings per stage), optionally followed by a linear
-/// continuation after the final merge. This is diagnostic evidence only,
+/// verified bounded sibling/bridge replay (2..=8 siblings per stage), optionally
+/// followed by a linear continuation after the final merge. This is diagnostic evidence only,
 /// not a signed checkpoint, approved finality or persistence authority.
 /// The digest binds the network, tip, ordered state, pending rewards and
 /// created outpoint history using the existing canonical state encoding,
@@ -1222,7 +1222,11 @@ fn replay_dormant_sibling_merge_sequence(
             }
             siblings.push(sibling);
         }
-        if siblings.iter().skip(1).any(|sibling| sibling.header.parents != siblings[0].header.parents) {
+        if siblings
+            .iter()
+            .skip(1)
+            .any(|sibling| sibling.header.parents != siblings[0].header.parents)
+        {
             return Err(invalid("nested siblings must share the preceding merge"));
         }
         first = siblings[0].header.parents[0].clone();
@@ -1246,9 +1250,10 @@ fn replay_dormant_sibling_merge_sequence(
         }
         later.push((merge, siblings, bridges));
     }
-    if !prefix.get(&first).is_some_and(|body| {
-        (2..=max_siblings).contains(&body.header.parents.len())
-    }) {
+    if !prefix
+        .get(&first)
+        .is_some_and(|body| (2..=max_siblings).contains(&body.header.parents.len()))
+    {
         return Err(invalid("first merge sibling count exceeds trial shape"));
     }
     let (first_report, mut opening) = replay_dormant_sibling_fee_trial(
@@ -3768,7 +3773,13 @@ mod tests {
         let b1 = mine(&g, 1, &owner, expected.compute_state_root().unwrap(), vec![]);
         let mut input = reward(&b1, subsidy_atoms_for_score(1, &CADENCE).unwrap());
         insert_coin(&mut expected, input.clone()).unwrap();
-        let b2 = mine(&b1.hash, 2, &owner, expected.compute_state_root().unwrap(), vec![]);
+        let b2 = mine(
+            &b1.hash,
+            2,
+            &owner,
+            expected.compute_state_root().unwrap(),
+            vec![],
+        );
         let mut common = b2.clone();
         let mut corpus = BTreeMap::from([
             (g.clone(), genesis),
@@ -3809,7 +3820,8 @@ mod tests {
                 tx.nonce = (stage * 100 + i) as u64;
                 tx.outputs[0].address = owner.clone();
                 tx.inputs[0].signature = hex::encode(
-                    key.sign(&signing_message_v2(&tx, CHAIN).unwrap()).to_bytes(),
+                    key.sign(&signing_message_v2(&tx, CHAIN).unwrap())
+                        .to_bytes(),
                 );
                 tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
                 let mut branch = opening.clone();
@@ -3830,7 +3842,10 @@ mod tests {
             insert_coin(&mut expected, input.clone()).unwrap();
             insert_coin(
                 &mut expected,
-                reward(winner, subsidy_atoms_for_score(score + 1, &CADENCE).unwrap() + 1),
+                reward(
+                    winner,
+                    subsidy_atoms_for_score(score + 1, &CADENCE).unwrap() + 1,
+                ),
             )
             .unwrap();
             let merge = mine_with_parents(
@@ -3859,7 +3874,10 @@ mod tests {
             .unwrap();
             let report = reports.last().unwrap();
             assert_eq!(reports.len(), stage);
-            assert_eq!(report.accepted, vec![(winner_hash, input.outpoint.txid.clone())]);
+            assert_eq!(
+                report.accepted,
+                vec![(winner_hash, input.outpoint.txid.clone())]
+            );
             assert_eq!(report.excluded_by_policy.len(), width - 1);
             assert!(report.skipped.is_empty());
             assert_eq!(report.total_fees, 1);
