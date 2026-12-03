@@ -425,6 +425,12 @@ mod tests {
                 cadence,
             )
             .map_err(|e| e.to_string())?;
+            let persisted = self
+                .checked_get(CF_META, TRIAL_MONETARY_KEY, 64)?
+                .ok_or_else(|| "native stored monetary commitment missing".to_string())?;
+            if persisted != commitment.as_bytes() {
+                return Err("native stored monetary commitment differs from replay".into());
+            }
             if self.current_generation()? != generation {
                 return Err("native accepted generation changed during commitment audit".into());
             }
@@ -1438,6 +1444,56 @@ mod tests {
         }
         assert_eq!(restored.len(), block_count as usize + 1);
         drop(reader);
+        // The signed three-block fixture distinguishes coherent body/journal
+        // records from a missing or corrupted atomic monetary commitment.
+        // Reopen for each case; the independently pinned digest stays intact.
+        if block_count == 3 {
+            let tip = restored
+                .values()
+                .find(|body| body.header.height == block_count)
+                .unwrap();
+            for replacement in [None, Some("e".repeat(64)), Some("bad".to_owned())] {
+                {
+                    let db = open_test_writer(&db_path);
+                    let meta = db.cf_handle(CF_META).unwrap();
+                    if let Some(value) = replacement {
+                        assert_ne!(value, pinned);
+                        db.put_cf(meta, TRIAL_MONETARY_KEY, value.as_bytes())
+                            .unwrap();
+                    } else {
+                        db.delete_cf(meta, TRIAL_MONETARY_KEY).unwrap();
+                    }
+                }
+                let reader =
+                    NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
+                assert_eq!(reader.current_generation(), Ok(block_count));
+                assert!(reader
+                    .read_consistent_accepted(&tip.hash)
+                    .unwrap()
+                    .is_some());
+                let error = reader
+                    .audit_dormant_pinned_linear_tip(&tip.hash, &cadence, &pinned)
+                    .unwrap_err();
+                assert!(
+                    error.contains("native stored monetary commitment"),
+                    "{error}"
+                );
+                assert!(reader
+                    .audit_dormant_linear_tip(&tip.hash, &cadence)
+                    .is_err());
+            }
+            {
+                let db = open_test_writer(&db_path);
+                let meta = db.cf_handle(CF_META).unwrap();
+                db.put_cf(meta, TRIAL_MONETARY_KEY, pinned.as_bytes())
+                    .unwrap();
+            }
+            let reader =
+                NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
+            assert!(reader
+                .audit_dormant_pinned_linear_tip(&tip.hash, &cadence, &pinned)
+                .is_ok());
+        }
         // Coherently forge BOTH stored copies of an ancestor order digest.
         // Local row consistency is insufficient; full replay must reject it.
         let ancestor = restored
