@@ -642,15 +642,10 @@ mod tests {
             .iter()
             .filter(|(hash, _)| *hash != &g)
             .map(|(_, body)| {
-                NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(
-                    body.clone(),
-                    CHAIN,
-                    NS,
-                    &g,
-                )
-                .unwrap()
-                .encode_verified(CHAIN, NS, &g)
-                .unwrap()
+                NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(body.clone(), CHAIN, NS, &g)
+                    .unwrap()
+                    .encode_verified(CHAIN, NS, &g)
+                    .unwrap()
             })
             .collect();
         let bytes = codec().serialize(&frames).unwrap();
@@ -696,7 +691,11 @@ mod tests {
             if derive(&bodies).map_err(|e| e.to_string())? != pinned {
                 return Err("snapshot replay differs from external pin".into());
             }
-            if db.get_cf(meta, GENERATION_KEY).map_err(|e| e.to_string())?.is_some() {
+            if db
+                .get_cf(meta, GENERATION_KEY)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
                 return Err("offline snapshot must not establish accepted generation".into());
             }
             Ok(())
@@ -712,8 +711,12 @@ mod tests {
                 .unwrap();
             let mut incomplete = frames.clone();
             incomplete.pop();
-            db.put_cf(meta, SIBLING_CORPUS_KEY, codec().serialize(&incomplete).unwrap())
-                .unwrap();
+            db.put_cf(
+                meta,
+                SIBLING_CORPUS_KEY,
+                codec().serialize(&incomplete).unwrap(),
+            )
+            .unwrap();
             assert!(verify(&db).is_err());
             db.put_cf(meta, SIBLING_CORPUS_KEY, &bytes).unwrap();
             assert!(verify(&db).is_ok());
