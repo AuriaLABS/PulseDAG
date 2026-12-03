@@ -15,7 +15,10 @@ use pulsedag_core::{
     pow_v3::{evaluate_v3_header_pow, verify_v3_header_pow},
     protocol::BLOCK_HEADER_VERSION_V3,
     retarget_context_v3::selected_parent_retarget_window_v3_ns,
-    retarget_genesis_guard_v3::verify_dormant_frozen_genesis_retarget_v3_ns,
+    retarget_genesis_guard_v3::{
+        verify_dormant_frozen_genesis_retarget_v3_ns,
+        verify_dormant_native_full_dag_retarget_v3_ns,
+    },
     retarget_v3::{expected_difficulty_for_v3_window_ns, V3RetargetDecision},
     types::BlockId,
 };
@@ -353,4 +356,115 @@ fn twenty_sample_pow_window_cannot_authenticate_pruned_red_ancestry() {
         error.contains("outside the verified retarget window"),
         "{error}"
     );
+}
+
+#[test]
+fn full_dag_retarget_checks_every_target_beyond_genesis_window() {
+    let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
+    let mut headers = BTreeMap::from([(genesis.hash.clone(), genesis.header)]);
+    let mut tip = genesis.hash.clone();
+    for height in 1..=22_u64 {
+        let (next, header) = mine(
+            vec![tip],
+            height,
+            height,
+            GENESIS_NS + height * 500_000_000,
+            EASY_BITS,
+            height as u8,
+        );
+        headers.insert(next.clone(), header);
+        tip = next;
+    }
+    let (side, side_header) = mine(
+        vec![tip.clone()],
+        23,
+        23,
+        GENESIS_NS + 23 * 500_000_000,
+        EASY_BITS,
+        0xa1,
+    );
+    let (other, other_header) = mine(
+        vec![tip],
+        23,
+        23,
+        GENESIS_NS + 23 * 500_000_000,
+        EASY_BITS,
+        0xa2,
+    );
+    headers.insert(side.clone(), side_header);
+    headers.insert(other.clone(), other_header);
+    let (join, join_header) = mine(
+        vec![side.clone(), other.clone()],
+        24,
+        24,
+        GENESIS_NS + 24 * 500_000_000,
+        EASY_BITS,
+        0xa3,
+    );
+    headers.insert(join.clone(), join_header);
+    let verified = verify_dormant_native_full_dag_retarget_v3_ns(
+        CHAIN,
+        GENESIS_NS,
+        &genesis.hash,
+        std::slice::from_ref(&join),
+        &headers,
+        0,
+    )
+    .unwrap();
+    assert_eq!(verified.blocks.len(), 26);
+    assert_eq!(verified.blocks[&join].merge_reds.len(), 1);
+    let mut incomplete = headers.clone();
+    incomplete.remove(&side);
+    assert!(verify_dormant_native_full_dag_retarget_v3_ns(
+        CHAIN,
+        GENESIS_NS,
+        &genesis.hash,
+        std::slice::from_ref(&join),
+        &incomplete,
+        0,
+    )
+    .is_err());
+
+    // A genuinely mined harder target is not the expected retarget.
+    // Header-only selection would otherwise give it extra blue work.
+    let parent = headers[&side].parents[0].clone();
+    let (wrong, wrong_header) = mine(
+        vec![parent],
+        23,
+        23,
+        GENESIS_NS + 23 * 500_000_000,
+        0x2070_ffff,
+        0xa4,
+    );
+    headers.remove(&side);
+    headers.remove(&join);
+    headers.insert(wrong.clone(), wrong_header);
+    let (bad_join, bad_header) = mine(
+        vec![wrong, other],
+        24,
+        24,
+        GENESIS_NS + 24 * 500_000_000,
+        EASY_BITS,
+        0xa5,
+    );
+    headers.insert(bad_join.clone(), bad_header);
+    assert!(derive_dormant_native_v3_ghostdag_trial(
+        CHAIN,
+        GENESIS_NS,
+        &genesis.hash,
+        std::slice::from_ref(&bad_join),
+        &headers,
+        0,
+    )
+    .is_ok());
+    let error = verify_dormant_native_full_dag_retarget_v3_ns(
+        CHAIN,
+        GENESIS_NS,
+        &genesis.hash,
+        std::slice::from_ref(&bad_join),
+        &headers,
+        0,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unexpected difficulty"));
 }
