@@ -11,12 +11,12 @@
 //! candidate, NEVER mark it economically accepted. Only an independent daemon
 //! atomic consensus/storage commit can acknowledge it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::time::Instant;
 
 use libp2p::{request_response, PeerId};
-use pulsedag_core::block_envelope_v3::BlockEnvelopeV3;
+use pulsedag_core::{block_envelope_v3::BlockEnvelopeV3, header_v3::BlockHeaderV3};
 
 use super::native_v3_getblock_correlation_v1::{
     NativeV3GetBlockCorrelationBookV1, NativeV3GetBlockCorrelationError,
@@ -83,6 +83,21 @@ impl<I: Copy + Eq + Hash> NativeV3NoisePullControllerV1<I> {
     ) -> Result<bool, NativeV3NoisePullErrorV1> {
         self.recovery
             .enqueue_missing(hash, now)
+            .map_err(NativeV3NoisePullErrorV1::Recovery)
+    }
+
+    /// Header-first ingress for the same bounded Noise pull planner.
+    /// Authenticate the entire reachable header DAG before reserving bodies;
+    /// neither headers nor a successful queue insertion confer acceptance.
+    pub fn enqueue_pow_verified_header_dag(
+        &mut self,
+        tip: &str,
+        complete_headers: &BTreeMap<String, BlockHeaderV3>,
+        now: Instant,
+        accepted_by_daemon: &impl Fn(&str) -> bool,
+    ) -> Result<usize, NativeV3NoisePullErrorV1> {
+        self.recovery
+            .enqueue_pow_verified_header_dag(tip, complete_headers, now, accepted_by_daemon)
             .map_err(NativeV3NoisePullErrorV1::Recovery)
     }
 
@@ -351,7 +366,20 @@ mod tests {
         let mut controller =
             NativeV3NoisePullControllerV1::<u64>::new(CHAIN, GENESIS_NS, &genesis.hash, local)
                 .unwrap();
-        controller.enqueue_missing(&mined.hash, now).unwrap();
+        let mut headers = BTreeMap::from([(mined.hash.clone(), mined.header.clone())]);
+        assert_eq!(
+            controller.enqueue_pow_verified_header_dag(&mined.hash, &headers, now, &|_| false),
+            Err(NativeV3NoisePullErrorV1::Recovery(
+                NativeV3SyncError::InvalidHeaderDag
+            ))
+        );
+        assert_eq!(controller.report(), NativeV3SyncReport::default());
+        headers.insert(genesis.hash.clone(), genesis.header);
+        assert_eq!(
+            controller.enqueue_pow_verified_header_dag(&mined.hash, &headers, now, &|_| false),
+            Ok(1)
+        );
+        assert_eq!(controller.report().accepted, 0);
         let mut wire = HashMap::new();
         let sent = controller.drive(&[remote], now, &|_| false, |target, bytes| {
             assert_eq!(*target, remote);
