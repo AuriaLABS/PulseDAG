@@ -16,8 +16,7 @@ use pulsedag_core::{
     protocol::BLOCK_HEADER_VERSION_V3,
     retarget_context_v3::selected_parent_retarget_window_v3_ns,
     retarget_genesis_guard_v3::{
-        verify_dormant_frozen_genesis_retarget_v3_ns,
-        verify_dormant_native_full_dag_retarget_v3_ns,
+        verify_dormant_frozen_genesis_retarget_v3_ns, verify_dormant_native_full_dag_retarget_v3_ns,
     },
     retarget_v3::{expected_difficulty_for_v3_window_ns, V3RetargetDecision},
     types::BlockId,
