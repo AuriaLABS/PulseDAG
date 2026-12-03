@@ -56,6 +56,7 @@ jobs:
             native_reward_matures_then_signed_spend_and_fee_preserve_supply \
             competing_parent_spends_are_branch_local_and_bad_parent_roots_fail \
             sibling_local_dependency_conflicts_propagate_without_loser_fees \
+            wide_sibling_stages_preserve_signed_winner_and_supply \
             dormant_economic_schedule_identity_binds_policy_k_and_cadence \
             red_width_changes_all_position_issuance_not_selected_blue_at_500ms \
             disjoint_sibling_spends_preserve_both_outputs_and_exact_fees; do
