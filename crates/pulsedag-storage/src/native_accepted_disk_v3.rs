@@ -1488,8 +1488,7 @@ mod tests {
                 db.put_cf(meta, TRIAL_MONETARY_KEY, pinned.as_bytes())
                     .unwrap();
             }
-            let reader =
-                NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
+            let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &g).unwrap();
             assert!(reader
                 .audit_dormant_pinned_linear_tip(&tip.hash, &cadence, &pinned)
                 .is_ok());
