@@ -382,6 +382,14 @@ def _clean_local_checkout_head(repository: Path) -> str:
         # status can ignore modified submodule files through local Git config
         # or hidden nested-index flags. This draft gate cannot authenticate
         # recursive checkout state: refuse any tracked gitlink outright.
+        # Untracked (including ignored) files can influence a build through
+        # Cargo/build scripts or generated inputs. Use an isolated source
+        # checkout and place build artifacts outside it. No excludes here.
+        untracked = subprocess.run(
+            ["git", "-C", str(repository), "ls-files", "--others",
+             "--directory", "--no-empty-directory", "-z"],
+            capture_output=True, check=True, timeout=10,
+        ).stdout
         tracked_index = subprocess.run(
             ["git", "-C", str(repository), "ls-files", "--stage", "-z"],
             capture_output=True, check=True, timeout=10,
@@ -394,6 +402,8 @@ def _clean_local_checkout_head(repository: Path) -> str:
         reject("local checkout contains assume-unchanged/skip-worktree or unusual index flags")
     if any(entry.startswith(b"160000 ") for entry in tracked_index.split(b"\x00")):
         reject("local source checkout contains git submodules; recursive source verification unavailable")
+    if untracked:
+        reject("local source checkout contains untracked or ignored files")
     return _hex(head, "local_checkout_head", git=True)
 
 
