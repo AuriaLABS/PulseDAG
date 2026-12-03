@@ -151,7 +151,11 @@ jobs:
           assert consumers("verify_dormant_native_full_dag_retarget_v3_ns") == {
               Path("crates/pulsedag-core/src/retarget_genesis_guard_v3.rs"),
               Path("crates/pulsedag-core/tests/native_v3_derived_selected_retarget_genesis.rs"),
+              Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "full DAG retarget diagnostic must have no runtime consumers"
+          assert consumers("verify_dormant_native_retarget_monetary_commitment") == {
+              Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
+          }, "combined monetary admission diagnostic must have no runtime consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
               Path("crates/pulsedag-core/src/lib.rs"),
