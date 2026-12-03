@@ -1065,6 +1065,7 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
         policy,
         stages,
         false,
+        false,
     )
     .map(|(reports, _)| reports)
 }
@@ -1095,12 +1096,14 @@ pub fn verify_dormant_native_sibling_merges_with_linear_bridges(
         policy,
         stages,
         true,
+        false,
     )
     .map(|(reports, _)| reports)
 }
 
 /// Derive a complete, policy-bound monetary state commitment from a fully
-/// verified bounded sibling/bridge replay. This is diagnostic evidence only,
+/// verified bounded sibling/bridge replay, optionally followed by a linear
+/// continuation after the final merge. This is diagnostic evidence only,
 /// not a signed checkpoint, approved finality or persistence authority.
 /// The digest binds the network, tip, ordered state, pending rewards and
 /// created outpoint history using the existing canonical state encoding,
@@ -1128,6 +1131,7 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
         policy,
         stages,
         true,
+        true,
     )?;
     let state_digest =
         linear_checkpoint_commitment(chain_id, genesis_ns, trusted_genesis, candidate, &replay);
@@ -1151,6 +1155,7 @@ fn replay_dormant_sibling_merge_sequence(
     policy: DormantNativeEconomicSchedulePolicyV3,
     stages: usize,
     allow_linear_bridges: bool,
+    allow_terminal_linear: bool,
 ) -> Result<(Vec<DormantNativeSiblingFeeTrialV3>, LinearReplayState), PulseError> {
     if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
         || envelopes.len() > MAX_TRIAL_BLOCKS
@@ -1179,6 +1184,22 @@ fn replay_dormant_sibling_merge_sequence(
     // entries also rejects a repeated block/cycle before replay.
     let mut prefix = envelopes.clone();
     let mut first = candidate.clone();
+    let mut terminal = Vec::new();
+    if allow_terminal_linear {
+        loop {
+            let body = prefix
+                .get(&first)
+                .ok_or_else(|| invalid("missing terminal linear ancestor"))?;
+            if body.header.parents.len() != 1 {
+                break;
+            }
+            let block = prefix
+                .remove(&first)
+                .ok_or_else(|| invalid("missing terminal linear block"))?;
+            first = block.header.parents[0].clone();
+            terminal.push(block);
+        }
+    }
     let mut later = Vec::with_capacity(stages - 1);
     for _ in 1..stages {
         let merge = prefix
@@ -1252,40 +1273,17 @@ fn replay_dormant_sibling_merge_sequence(
     let mut reports = vec![first_report];
     for (merge, siblings, bridges) in later.into_iter().rev() {
         for bridge in bridges.into_iter().rev() {
-            let previous_len = prefix.len();
-            let hash = bridge.hash.clone();
-            if prefix.insert(hash.clone(), bridge).is_some() {
-                return Err(invalid("repeated linear bridge"));
-            }
-            let headers = prefix
-                .iter()
-                .map(|(hash, body)| (hash.clone(), body.header.clone()))
-                .collect();
-            let schedule = inspect_dormant_native_economic_schedule(
+            append_verified_sibling_linear_block(
                 chain_id,
                 genesis_ns,
                 trusted_genesis,
-                &hash,
-                &headers,
+                &mut prefix,
                 cadence,
                 policy,
+                &mut opening,
+                &mut previous_schedule,
+                bridge,
             )?;
-            let next = opening
-                .report
-                .monetary_score
-                .checked_add(1)
-                .ok_or_else(|| invalid("linear bridge score overflow"))?;
-            if schedule.positions.get(..previous_len)
-                != Some(previous_schedule.positions.as_slice())
-                || schedule.positions.len() != previous_len + 1
-                || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
-                || schedule.final_economic_score != next
-            {
-                return Err(invalid("linear bridge changes verified prefix order"));
-            }
-            apply_linear_trial_block(&mut opening, chain_id, &prefix[&hash], next, cadence)?;
-            opening.report.order_digest = schedule.order_digest.clone();
-            previous_schedule = schedule;
         }
         let previous_len = prefix.len();
         for sibling in siblings {
@@ -1337,7 +1335,68 @@ fn replay_dormant_sibling_merge_sequence(
         opening = state;
         previous_schedule = schedule;
     }
+    for block in terminal.into_iter().rev() {
+        append_verified_sibling_linear_block(
+            chain_id,
+            genesis_ns,
+            trusted_genesis,
+            &mut prefix,
+            cadence,
+            policy,
+            &mut opening,
+            &mut previous_schedule,
+            block,
+        )?;
+    }
     Ok((reports, opening))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_verified_sibling_linear_block(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    prefix: &mut BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    opening: &mut LinearReplayState,
+    previous_schedule: &mut DormantNativeEconomicScheduleV3,
+    bridge: BlockEnvelopeV3,
+) -> Result<(), PulseError> {
+    let previous_len = prefix.len();
+    let hash = bridge.hash.clone();
+    if prefix.insert(hash.clone(), bridge).is_some() {
+        return Err(invalid("repeated linear bridge"));
+    }
+    let headers = prefix
+        .iter()
+        .map(|(hash, body)| (hash.clone(), body.header.clone()))
+        .collect();
+    let schedule = inspect_dormant_native_economic_schedule(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        &hash,
+        &headers,
+        cadence,
+        policy,
+    )?;
+    let next = opening
+        .report
+        .monetary_score
+        .checked_add(1)
+        .ok_or_else(|| invalid("linear bridge score overflow"))?;
+    if schedule.positions.get(..previous_len) != Some(previous_schedule.positions.as_slice())
+        || schedule.positions.len() != previous_len + 1
+        || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
+        || schedule.final_economic_score != next
+    {
+        return Err(invalid("linear bridge changes verified prefix order"));
+    }
+    apply_linear_trial_block(opening, chain_id, &prefix[&hash], next, cadence)?;
+    opening.report.order_digest = schedule.order_digest.clone();
+    *previous_schedule = schedule;
+    Ok(())
 }
 
 /// Explicit, unapproved alternatives for the mapping from authenticated DAG
@@ -3525,6 +3584,90 @@ mod tests {
             &CADENCE,
             policy,
             2,
+        )
+        .is_err());
+        // Continue after the last merge by spending its winning ordinary
+        // output. Independently construct the new root and matured claim.
+        let prior = bridged_output(&winner.transactions[1]);
+        let tx = owned_spend(&prior, 902);
+        let mut continued_state = UtxoState::default();
+        for coin in bridged_expected.utxos.values() {
+            if coin.outpoint != prior.outpoint {
+                insert_coin(&mut continued_state, coin.clone()).unwrap();
+            }
+        }
+        let mut coin = output(&tx);
+        coin.height = 10;
+        insert_coin(&mut continued_state, coin).unwrap();
+        insert_coin(
+            &mut continued_state,
+            reward(&final_join, subsidy_atoms_for_score(12, &CADENCE).unwrap()),
+        )
+        .unwrap();
+        let continued = mine(
+            &final_join.hash,
+            10,
+            &owner,
+            continued_state.compute_state_root().unwrap(),
+            vec![tx.clone()],
+        );
+        let mut extended = bridged.clone();
+        extended.insert(continued.hash.clone(), continued.clone());
+        let next_commitment = inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &continued.hash,
+            &extended,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .unwrap();
+        assert_ne!(next_commitment, commitment);
+        let (continued_reports, replay) = replay_dormant_sibling_merge_sequence(
+            CHAIN,
+            NS,
+            &g,
+            &continued.hash,
+            &extended,
+            &CADENCE,
+            policy,
+            3,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(continued_reports, reports);
+        assert_eq!(replay.report.monetary_score, 13);
+        assert_eq!(
+            replay.report.total_subsidy_atoms,
+            total_supply_atoms_for_score(13, &CADENCE).unwrap()
+        );
+        assert_eq!(
+            replay.report.state_root,
+            continued_state.compute_state_root().unwrap()
+        );
+        assert_eq!(
+            replay.report.spendable_atoms + replay.report.pending_reward_atoms,
+            replay.report.total_subsidy_atoms
+        );
+        assert!(verify_dormant_native_sibling_merges_with_linear_bridges(
+            CHAIN,
+            NS,
+            &g,
+            &continued.hash,
+            &extended,
+            &CADENCE,
+            policy,
+            3,
+        )
+        .is_err());
+        let bad = mine(&final_join.hash, 10, &owner, "ef".repeat(32), vec![tx]);
+        extended.remove(&continued.hash);
+        extended.insert(bad.hash.clone(), bad.clone());
+        assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN, NS, &g, &bad.hash, &extended, &CADENCE, policy, 3,
         )
         .is_err());
         // Missing bridge ancestry must fail before any state is returned.
