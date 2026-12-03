@@ -31,7 +31,7 @@ Each item is checked only with verifiable evidence from the specific candidate. 
 
 **After T0 GO:** start public testnet bootnodes, nodes and CPU miners; log first accepted real monetary block and timestamp, signed transfer, rewards/fees and independent node consensus observations. A failed post-launch trial becomes a recorded testnet issue, not a false pre-GO success.
 
-- [ ] **T0-PQ (#1601):** PQ-01–08 and PQ-10–11 closed with exact-candidate evidence: mandatory hybrid transaction authorization and canonical outputs/rewards from genesis, wallet, native replay, independently pinned hybrid checkpoints, resource limits, and local/CI five-daemon >=32-block hybrid recovery including isolation, prune/restart/rejoin and identical tip/UTXO/supply. No public private-network rehearsal is required.
+- [ ] **T0-PQ (#1601):** PQ-01–08 and PQ-10–11 closed with exact-candidate evidence: mandatory hybrid transaction authorization and canonical outputs/rewards from genesis, wallet, native replay, independently pinned hybrid checkpoints, resource limits, and local/CI five-daemon >=32-block hybrid recovery including isolation, prune/restart/rejoin and identical tip/UTXO/supply. No separately deployed private rehearsal network is required.
 
 ## Public testnet validation T1 — the reason the testnet exists
 
