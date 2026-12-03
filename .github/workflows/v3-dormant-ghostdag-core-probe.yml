@@ -153,8 +153,17 @@ jobs:
               Path("crates/pulsedag-core/tests/native_v3_derived_selected_retarget_genesis.rs"),
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "full DAG retarget diagnostic must have no runtime consumers"
-          assert consumers("verify_dormant_native_retarget_monetary_commitment") == {
+          combined_symbol = "verify_dormant_native_retarget_monetary_commitment"
+          combined_storage = Path("crates/pulsedag-storage/src/native_accepted_disk_v3.rs")
+          production, separator, _ = combined_storage.read_text(encoding="utf-8").partition(
+              "#[cfg(test)]\nmod tests {"
+          )
+          assert separator and combined_symbol not in production, (
+              "combined admission may only be used by offline storage tests"
+          )
+          assert consumers(combined_symbol) == {
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
+              combined_storage,
           }, "combined monetary admission diagnostic must have no runtime consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
