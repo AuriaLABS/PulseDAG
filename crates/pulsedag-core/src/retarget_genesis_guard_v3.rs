@@ -14,6 +14,9 @@ use crate::{
     errors::PulseError,
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     header_v3::BlockHeaderV3,
+    native_ghostdag_policy_candidate_v3::{
+        derive_dormant_native_v3_ghostdag_trial, CandidateGhostdagEvaluation,
+    },
     retarget_context_v3::selected_parent_retarget_window_v3_ns,
     retarget_v3::{expected_difficulty_for_v3_window_ns, V3RetargetDecision},
     types::BlockId,
@@ -90,6 +93,59 @@ pub fn verify_dormant_frozen_genesis_retarget_v3_ns(
 
     expected_difficulty_for_v3_window_ns(&samples)
         .map_err(|error| invalid(format!("v3 retarget arithmetic: {error}")))
+}
+
+/// Verify the candidate difficulty of EVERY block in a complete unpruned
+/// authenticated DAG, using its independently derived selected parent.
+/// A PoW-valid header with the wrong expected target must not influence
+/// work or pass this combined check, including red/off-spine ancestors.
+/// Unlike the near-genesis guard, a full retained ancestry authenticates
+/// windows beyond the first 20 samples. No checkpoint/pruned restore,
+/// approved K, wall-clock admission, monetary authority or activation.
+pub fn verify_dormant_native_full_dag_retarget_v3_ns(
+    chain_id: &str,
+    frozen_genesis_timestamp_ns: u64,
+    frozen_genesis_hash: &str,
+    candidate_tips: &[BlockId],
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    trial_k: usize,
+) -> Result<CandidateGhostdagEvaluation, PulseError> {
+    let trial = derive_dormant_native_v3_ghostdag_trial(
+        chain_id,
+        frozen_genesis_timestamp_ns,
+        frozen_genesis_hash,
+        candidate_tips,
+        headers,
+        trial_k,
+    )?;
+    if trial.blocks.len() != headers.len() {
+        return Err(invalid("unrelated headers outside authenticated DAG"));
+    }
+    let selected = trial
+        .blocks
+        .iter()
+        .map(|(hash, metadata)| (hash.clone(), metadata.selected_parent.clone()))
+        .collect();
+    for (hash, metadata) in &trial.blocks {
+        if hash == frozen_genesis_hash {
+            continue;
+        }
+        let parent = metadata
+            .selected_parent
+            .as_ref()
+            .ok_or_else(|| invalid("missing derived selected parent"))?;
+        let samples = selected_parent_retarget_window_v3_ns(chain_id, parent, headers, &selected)
+            .map_err(|error| invalid(format!("derived retarget window: {error}")))?;
+        let decision = expected_difficulty_for_v3_window_ns(&samples)
+            .map_err(|error| invalid(format!("derived retarget arithmetic: {error}")))?;
+        if headers[hash].difficulty != decision.expected_bits {
+            return Err(invalid(format!(
+                "unexpected difficulty at {hash}: expected {:#010x}",
+                decision.expected_bits
+            )));
+        }
+    }
+    Ok(trial)
 }
 
 #[cfg(test)]
