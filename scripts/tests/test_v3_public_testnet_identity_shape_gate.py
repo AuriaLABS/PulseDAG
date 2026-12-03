@@ -419,6 +419,21 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
             correct = subprocess.run(args, text=True, capture_output=True, check=False)
             self.assertEqual(correct.returncode, 0, correct.stderr)
             self.assertFalse(json.loads(correct.stdout)["public_testnet_launch_authorized"])
+            for name in ("extra.rs", "ignored-generated.rs"):
+                if name.startswith("ignored"):
+                    subprocess.run(
+                        ["git", "-C", str(repository), "config", "core.excludesFile",
+                         str(root / "excludes")], check=True,
+                    )
+                    (root / "excludes").write_text(name + "\n", encoding="utf-8")
+                extra = repository / name
+                extra.write_text("synthetic additional source", encoding="utf-8")
+                contaminated = subprocess.run(
+                    args, text=True, capture_output=True, check=False
+                )
+                self.assertNotEqual(contaminated.returncode, 0)
+                self.assertIn("untracked or ignored", contaminated.stderr)
+                extra.unlink()
             nested = repository / "clean-subdirectory"
             nested.mkdir()
             nested_args = [*args[:-1], str(nested)]
