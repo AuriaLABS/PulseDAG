@@ -36,6 +36,7 @@ use crate::{
 };
 
 const MAX_TRIAL_BLOCKS: usize = 128;
+const MAX_TRIAL_MERGE_PARENTS: usize = 8;
 const MAX_TRIAL_CADENCE_SEGMENTS: usize = 128;
 const MAX_TRIAL_ORDINARY_ITEMS: usize = 8192;
 
@@ -452,14 +453,13 @@ pub fn inspect_dormant_native_merge_parent_linear_trials(
     cadence: &[MonetaryCadenceSegment],
     trial_k: usize,
 ) -> Result<DormantNativeMergeParentReportV3, PulseError> {
-    const MAX_MERGE_PARENTS: usize = 8;
     if envelopes.is_empty() || envelopes.len() > MAX_TRIAL_BLOCKS {
         return Err(invalid("unsupported bounded merge corpus length"));
     }
     let merge = envelopes
         .get(candidate)
         .ok_or_else(|| invalid("missing merge candidate"))?;
-    if !(2..=MAX_MERGE_PARENTS).contains(&merge.header.parents.len()) {
+    if !(2..=MAX_TRIAL_MERGE_PARENTS).contains(&merge.header.parents.len()) {
         return Err(invalid("unsupported direct merge parent count"));
     }
     let mut headers = BTreeMap::new();
@@ -1066,6 +1066,7 @@ pub fn verify_dormant_native_sibling_merge_sequence_with_policy(
         stages,
         false,
         false,
+        2,
     )
     .map(|(reports, _)| reports)
 }
@@ -1097,13 +1098,14 @@ pub fn verify_dormant_native_sibling_merges_with_linear_bridges(
         stages,
         true,
         false,
+        2,
     )
     .map(|(reports, _)| reports)
 }
 
 /// Derive a complete, policy-bound monetary state commitment from a fully
-/// verified bounded sibling/bridge replay, optionally followed by a linear
-/// continuation after the final merge. This is diagnostic evidence only,
+/// verified bounded sibling/bridge replay (2..=8 siblings per stage), optionally
+/// followed by a linear continuation after the final merge. This is diagnostic evidence only,
 /// not a signed checkpoint, approved finality or persistence authority.
 /// The digest binds the network, tip, ordered state, pending rewards and
 /// created outpoint history using the existing canonical state encoding,
@@ -1132,6 +1134,7 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
         stages,
         true,
         true,
+        MAX_TRIAL_MERGE_PARENTS,
     )?;
     let state_digest =
         linear_checkpoint_commitment(chain_id, genesis_ns, trusted_genesis, candidate, &replay);
@@ -1207,6 +1210,7 @@ fn replay_dormant_sibling_merge_sequence(
     stages: usize,
     allow_linear_bridges: bool,
     allow_terminal_linear: bool,
+    max_siblings: usize,
 ) -> Result<(Vec<DormantNativeSiblingFeeTrialV3>, LinearReplayState), PulseError> {
     if !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
         || envelopes.len() > MAX_TRIAL_BLOCKS
@@ -1231,7 +1235,7 @@ fn replay_dormant_sibling_merge_sequence(
             }
         }
     }
-    // Peel the exact three blocks in each later diamond. Removing owned map
+    // Peel the exact sibling set and merge in each later stage. Removing owned map
     // entries also rejects a repeated block/cycle before replay.
     let mut prefix = envelopes.clone();
     let mut first = candidate.clone();
@@ -1256,10 +1260,10 @@ fn replay_dormant_sibling_merge_sequence(
         let merge = prefix
             .remove(&first)
             .ok_or_else(|| invalid("missing nested merge"))?;
-        if merge.header.parents.len() != 2 {
-            return Err(invalid("nested merge must have exactly two siblings"));
+        if !(2..=max_siblings).contains(&merge.header.parents.len()) {
+            return Err(invalid("nested merge sibling count exceeds trial shape"));
         }
-        let mut siblings = Vec::with_capacity(2);
+        let mut siblings = Vec::with_capacity(merge.header.parents.len());
         for hash in &merge.header.parents {
             let sibling = prefix
                 .remove(hash)
@@ -1269,7 +1273,11 @@ fn replay_dormant_sibling_merge_sequence(
             }
             siblings.push(sibling);
         }
-        if siblings[0].header.parents != siblings[1].header.parents {
+        if siblings
+            .iter()
+            .skip(1)
+            .any(|sibling| sibling.header.parents != siblings[0].header.parents)
+        {
             return Err(invalid("nested siblings must share the preceding merge"));
         }
         first = siblings[0].header.parents[0].clone();
@@ -1293,8 +1301,11 @@ fn replay_dormant_sibling_merge_sequence(
         }
         later.push((merge, siblings, bridges));
     }
-    if prefix.get(&first).map(|b| b.header.parents.len()) != Some(2) {
-        return Err(invalid("first merge must have exactly two siblings"));
+    if !prefix
+        .get(&first)
+        .is_some_and(|body| (2..=max_siblings).contains(&body.header.parents.len()))
+    {
+        return Err(invalid("first merge sibling count exceeds trial shape"));
     }
     let (first_report, mut opening) = replay_dormant_sibling_fee_trial(
         chain_id,
@@ -1337,6 +1348,7 @@ fn replay_dormant_sibling_merge_sequence(
             )?;
         }
         let previous_len = prefix.len();
+        let sibling_count = siblings.len();
         for sibling in siblings {
             let mut branch = opening.clone();
             let next = branch
@@ -1369,7 +1381,7 @@ fn replay_dormant_sibling_merge_sequence(
         )?;
         if schedule.positions.get(..previous_len) != Some(previous_schedule.positions.as_slice())
             || schedule.positions.last().map(|p| &p.block_hash) != Some(&hash)
-            || schedule.positions.len() != previous_len + 3
+            || schedule.positions.len() != previous_len + sibling_count + 1
         {
             return Err(invalid("nested merge changes verified prefix order"));
         }
@@ -3687,6 +3699,7 @@ mod tests {
             3,
             true,
             true,
+            2,
         )
         .unwrap();
         assert_eq!(continued_reports, reports);
@@ -3799,6 +3812,163 @@ mod tests {
             0,
         )
         .is_err());
+    }
+
+    #[test]
+    fn wide_sibling_stages_preserve_signed_winner_and_supply() {
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let key = SigningKey::from_bytes(&[39u8; 32]);
+        let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
+        let mut expected = UtxoState::default();
+        let b1 = mine(
+            &g,
+            1,
+            &owner,
+            expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let mut input = reward(&b1, subsidy_atoms_for_score(1, &CADENCE).unwrap());
+        insert_coin(&mut expected, input.clone()).unwrap();
+        let b2 = mine(
+            &b1.hash,
+            2,
+            &owner,
+            expected.compute_state_root().unwrap(),
+            vec![],
+        );
+        let mut common = b2.clone();
+        let mut corpus = BTreeMap::from([
+            (g.clone(), genesis),
+            (b1.hash.clone(), b1),
+            (b2.hash.clone(), b2),
+        ]);
+        let policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+        };
+        let mut score = 2;
+        for (stage, width) in [(1usize, 3usize), (2, 8)] {
+            let height = common.header.height + 1;
+            let mut opening = UtxoState::default();
+            for coin in expected.utxos.values() {
+                if coin.outpoint != input.outpoint {
+                    insert_coin(&mut opening, coin.clone()).unwrap();
+                }
+            }
+            insert_coin(
+                &mut opening,
+                reward(&common, subsidy_atoms_for_score(score, &CADENCE).unwrap()),
+            )
+            .unwrap();
+            let output = |tx: &Transaction| Utxo {
+                outpoint: OutPoint {
+                    txid: tx.txid.clone(),
+                    index: 0,
+                },
+                address: tx.outputs[0].address.clone(),
+                amount: tx.outputs[0].amount,
+                coinbase: false,
+                height,
+            };
+            let mut siblings = BTreeMap::new();
+            for i in 0..width {
+                let mut tx = signed_spend(&key, &input.outpoint, input.amount);
+                tx.nonce = (stage * 100 + i) as u64;
+                tx.outputs[0].address = owner.clone();
+                tx.inputs[0].signature = hex::encode(
+                    key.sign(&signing_message_v2(&tx, CHAIN).unwrap())
+                        .to_bytes(),
+                );
+                tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
+                let mut branch = opening.clone();
+                insert_coin(&mut branch, output(&tx)).unwrap();
+                let body = mine(
+                    &common.hash,
+                    height,
+                    &owner,
+                    branch.compute_state_root().unwrap(),
+                    vec![tx],
+                );
+                assert!(siblings.insert(body.hash.clone(), body).is_none());
+            }
+            // Equal work/score/height: smallest canonical hash wins at K=0.
+            let (winner_hash, winner) = siblings.first_key_value().unwrap();
+            input = output(&winner.transactions[1]);
+            expected = opening;
+            insert_coin(&mut expected, input.clone()).unwrap();
+            insert_coin(
+                &mut expected,
+                reward(
+                    winner,
+                    subsidy_atoms_for_score(score + 1, &CADENCE).unwrap() + 1,
+                ),
+            )
+            .unwrap();
+            let merge = mine_with_parents(
+                siblings.keys().cloned().collect(),
+                height + 1,
+                &owner,
+                expected.compute_state_root().unwrap(),
+                vec![],
+            );
+            let winner_hash = winner_hash.clone();
+            corpus.extend(siblings);
+            corpus.insert(merge.hash.clone(), merge.clone());
+            let (reports, replay) = replay_dormant_sibling_merge_sequence(
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                policy,
+                stage,
+                true,
+                true,
+                MAX_TRIAL_MERGE_PARENTS,
+            )
+            .unwrap();
+            let report = reports.last().unwrap();
+            assert_eq!(reports.len(), stage);
+            assert_eq!(
+                report.accepted,
+                vec![(winner_hash, input.outpoint.txid.clone())]
+            );
+            assert_eq!(report.excluded_by_policy.len(), width - 1);
+            assert!(report.skipped.is_empty());
+            assert_eq!(report.total_fees, 1);
+            score += 2;
+            assert_eq!(replay.report.monetary_score, score);
+            assert_eq!(replay.report.state_root, merge.header.state_root);
+            assert_eq!(
+                replay.report.spendable_atoms + replay.report.pending_reward_atoms,
+                total_supply_atoms_for_score(score, &CADENCE).unwrap()
+            );
+            assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                policy,
+                stage,
+            )
+            .is_ok());
+            assert!(verify_dormant_native_sibling_merges_with_linear_bridges(
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                policy,
+                stage,
+            )
+            .is_err());
+            common = merge;
+        }
     }
 
     #[test]
@@ -4234,7 +4404,10 @@ mod tests {
         wrong_header.nonce = (0..4096)
             .find(|nonce| {
                 wrong_header.nonce = *nonce;
-                evaluate_v3_header_pow(&wrong_header, CHAIN).unwrap().pow.accepted
+                evaluate_v3_header_pow(&wrong_header, CHAIN)
+                    .unwrap()
+                    .pow
+                    .accepted
             })
             .unwrap();
         let wrong =
