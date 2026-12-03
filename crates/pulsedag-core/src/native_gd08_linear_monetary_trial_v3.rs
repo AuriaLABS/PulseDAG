@@ -1144,6 +1144,57 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
     Ok(hex::encode(hash.finalize()))
 }
 
+/// Combined offline admission precheck over one exact retained corpus.
+/// The caller supplies the externally pinned network and explicit trial
+/// policy. Check every expected PoW target before returning a monetary
+/// commitment; a valid UTXO root alone is insufficient. The returned
+/// digest is the existing monetary commitment, NOT an activation token,
+/// approved protocol identity, finality or persistence authorization.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_dormant_native_retarget_monetary_commitment(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+    stages: usize,
+) -> Result<String, PulseError> {
+    if envelopes.is_empty()
+        || envelopes.len() > MAX_TRIAL_BLOCKS
+        || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
+        || !(1..=MAX_DORMANT_SIBLING_MERGE_STAGES).contains(&stages)
+    {
+        return Err(invalid("combined admission trial budget exceeded"));
+    }
+    let mut headers = BTreeMap::new();
+    for (hash, envelope) in envelopes {
+        if hash != &envelope.hash {
+            return Err(invalid("incorrect combined admission envelope map key"));
+        }
+        headers.insert(hash.clone(), envelope.header.clone());
+    }
+    crate::retarget_genesis_guard_v3::verify_dormant_native_full_dag_retarget_v3_ns(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        std::slice::from_ref(candidate),
+        &headers,
+        policy.trial_k,
+    )?;
+    inspect_dormant_native_sibling_sequence_monetary_commitment(
+        chain_id,
+        genesis_ns,
+        trusted_genesis,
+        candidate,
+        envelopes,
+        cadence,
+        policy,
+        stages,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replay_dormant_sibling_merge_sequence(
     chain_id: &str,
@@ -4149,6 +4200,71 @@ mod tests {
             blue_policy,
         )
         .unwrap();
+        let pinned = inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            blue_policy,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_dormant_native_retarget_monetary_commitment(
+                CHAIN,
+                NS,
+                &g,
+                &blue_join.hash,
+                &blue_corpus,
+                &CADENCE,
+                blue_policy,
+                1,
+            )
+            .unwrap(),
+            pinned
+        );
+        // Re-mine the final merge at a genuinely valid but incorrect target.
+        // Its committed UTXO root and signed history remain valid; its own
+        // new reward remains pending. Monetary-only verification is not
+        // sufficient to establish target correctness.
+        let mut wrong_header = blue_join.header.clone();
+        wrong_header.difficulty = 0x203f_ffff;
+        wrong_header.nonce = (0..4096)
+            .find(|nonce| {
+                wrong_header.nonce = *nonce;
+                evaluate_v3_header_pow(&wrong_header, CHAIN).unwrap().pow.accepted
+            })
+            .unwrap();
+        let wrong =
+            build_block_envelope_v3(CHAIN, wrong_header, blue_join.transactions.clone()).unwrap();
+        let mut wrong_corpus = blue_corpus.clone();
+        wrong_corpus.remove(&blue_join.hash);
+        wrong_corpus.insert(wrong.hash.clone(), wrong.clone());
+        assert!(inspect_dormant_native_sibling_sequence_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &wrong.hash,
+            &wrong_corpus,
+            &CADENCE,
+            blue_policy,
+            1,
+        )
+        .is_ok());
+        let error = verify_dormant_native_retarget_monetary_commitment(
+            CHAIN,
+            NS,
+            &g,
+            &wrong.hash,
+            &wrong_corpus,
+            &CADENCE,
+            blue_policy,
+            1,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unexpected difficulty"));
         assert_eq!(blue_bound.policy, blue_policy.ordinal_policy);
         assert_eq!(
             blue_bound.hypothetical_post_maturity_state_root,
