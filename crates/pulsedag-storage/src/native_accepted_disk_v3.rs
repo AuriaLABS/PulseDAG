@@ -580,7 +580,7 @@ mod tests {
             block_envelope_v3::BlockEnvelopeV3,
             monetary_v3::PRODUCTION_CADENCE_V3,
             native_gd08_linear_monetary_trial_v3::{
-                inspect_dormant_native_sibling_sequence_monetary_commitment,
+                verify_dormant_native_retarget_monetary_commitment,
                 DormantNativeEconomicOrdinalPolicyV3, DormantNativeEconomicSchedulePolicyV3,
             },
         };
@@ -626,19 +626,19 @@ mod tests {
             trial_k: 0,
             ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
         };
-        let derive = |bodies: &BTreeMap<String, BlockEnvelopeV3>| {
-            inspect_dormant_native_sibling_sequence_monetary_commitment(
+        let derive = |candidate: &String, bodies: &BTreeMap<String, BlockEnvelopeV3>| {
+            verify_dormant_native_retarget_monetary_commitment(
                 CHAIN,
                 NS,
                 &g,
-                &tip,
+                candidate,
                 bodies,
                 &PRODUCTION_CADENCE_V3,
                 policy,
                 1,
             )
         };
-        let pinned = derive(&corpus).unwrap();
+        let pinned = derive(&tip, &corpus).unwrap();
         let codec = || {
             bincode::DefaultOptions::new()
                 .with_fixint_encoding()
@@ -657,16 +657,88 @@ mod tests {
             .collect();
         let bytes = codec().serialize(&frames).unwrap();
         assert!(bytes.len() <= MAX_SIBLING_SNAPSHOT_BYTES);
+        // No snapshot bytes may be written until the exact candidate has
+        // passed both retarget and monetary replay and matched an external pin.
+        let write_snapshot = |db: &DB,
+                              candidate: &String,
+                              bodies: &BTreeMap<String, BlockEnvelopeV3>,
+                              expected: &str|
+         -> Result<(), String> {
+            let commitment = derive(candidate, bodies).map_err(|e| e.to_string())?;
+            if commitment != expected {
+                return Err("snapshot differs from external pin".into());
+            }
+            let mut records = Vec::new();
+            for (hash, body) in bodies {
+                if hash != &g {
+                    let frame = NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(
+                        body.clone(),
+                        CHAIN,
+                        NS,
+                        &g,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    records.push(
+                        frame
+                            .encode_verified(CHAIN, NS, &g)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+            let encoded = codec().serialize(&records).map_err(|e| e.to_string())?;
+            if encoded.len() > MAX_SIBLING_SNAPSHOT_BYTES {
+                return Err("oversized snapshot".into());
+            }
+            let meta = db.cf_handle(CF_META).ok_or("missing snapshot metadata")?;
+            if db
+                .get_cf(meta, GENERATION_KEY)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                return Err("offline snapshot cannot overwrite accepted generation".into());
+            }
+            let mut batch = WriteBatch::default();
+            batch.put_cf(meta, SIBLING_CORPUS_KEY, encoded);
+            batch.put_cf(meta, SIBLING_COMMITMENT_KEY, commitment.as_bytes());
+            let mut options = WriteOptions::default();
+            options.set_sync(true);
+            db.write_opt(batch, &options).map_err(|e| e.to_string())
+        };
+        let mut wrong_header = corpus[&tip].header.clone();
+        wrong_header.difficulty = 0x203f_ffff;
+        wrong_header.nonce = (0..4096)
+            .find(|nonce| {
+                wrong_header.nonce = *nonce;
+                evaluate_v3_header_pow(&wrong_header, CHAIN)
+                    .unwrap()
+                    .pow
+                    .accepted
+            })
+            .unwrap();
+        let wrong = build_block_envelope_v3(CHAIN, wrong_header, corpus[&tip].transactions.clone())
+            .unwrap();
+        let mut wrong_corpus = corpus.clone();
+        wrong_corpus.remove(&tip);
+        wrong_corpus.insert(wrong.hash.clone(), wrong.clone());
         let db_path = path();
         {
             let db = open_test_writer(&db_path);
             let meta = db.cf_handle(CF_META).unwrap();
-            let mut batch = WriteBatch::default();
-            batch.put_cf(meta, SIBLING_CORPUS_KEY, &bytes);
-            batch.put_cf(meta, SIBLING_COMMITMENT_KEY, pinned.as_bytes());
-            let mut options = WriteOptions::default();
-            options.set_sync(true);
-            db.write_opt(batch, &options).unwrap();
+            let error = write_snapshot(&db, &wrong.hash, &wrong_corpus, &pinned).unwrap_err();
+            assert!(error.contains("unexpected difficulty"), "{error}");
+            assert!(db.get_cf(meta, SIBLING_CORPUS_KEY).unwrap().is_none());
+            assert!(db.get_cf(meta, SIBLING_COMMITMENT_KEY).unwrap().is_none());
+            assert!(write_snapshot(&db, &tip, &corpus, &"f".repeat(64)).is_err());
+            assert!(db.get_cf(meta, SIBLING_CORPUS_KEY).unwrap().is_none());
+            write_snapshot(&db, &tip, &corpus, &pinned).unwrap();
+            assert_eq!(db.get_cf(meta, SIBLING_CORPUS_KEY).unwrap().unwrap(), bytes);
+            assert!(write_snapshot(&db, &wrong.hash, &wrong_corpus, &pinned).is_err());
+            assert_eq!(db.get_cf(meta, SIBLING_CORPUS_KEY).unwrap().unwrap(), bytes);
+            assert_eq!(
+                db.get_cf(meta, SIBLING_COMMITMENT_KEY).unwrap().unwrap(),
+                pinned.as_bytes()
+            );
+            assert!(db.get_cf(meta, GENERATION_KEY).unwrap().is_none());
         }
         let verify = |db: &DB| -> Result<(), String> {
             let meta = db.cf_handle(CF_META).ok_or("missing snapshot metadata")?;
@@ -695,7 +767,7 @@ mod tests {
                     return Err("duplicate snapshot block".into());
                 }
             }
-            if derive(&bodies).map_err(|e| e.to_string())? != pinned {
+            if derive(&tip, &bodies).map_err(|e| e.to_string())? != pinned {
                 return Err("snapshot replay differs from external pin".into());
             }
             if db
