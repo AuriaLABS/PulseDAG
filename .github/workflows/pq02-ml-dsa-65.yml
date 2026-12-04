@@ -70,5 +70,15 @@ jobs:
           echo "$out" | grep -q "test result: ok. 3 passed; 0 failed" \
             || { echo "::error::expected exactly 3 named ACVP tests to pass"; exit 1; }
 
+      - name: Wycheproof ML-DSA-65 (non-canonical hints, norm, lengths, context)
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-crypto --test ml_dsa_65_wycheproof -- --exact \
+            wycheproof_verify_all_210_cases \
+            wycheproof_sign_from_seed_is_byte_exact 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 2 passed; 0 failed" \
+            || { echo "::error::expected both named Wycheproof tests to pass"; exit 1; }
+
       - name: Verifier robustness
         run: cargo test --locked -p pulsedag-crypto --test ml_dsa_65_robustness
