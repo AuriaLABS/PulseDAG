@@ -224,23 +224,23 @@ impl NativeV3SyncRecovery {
             complete_headers,
         )
         .map_err(|_| NativeV3SyncError::InvalidHeaderDag)?;
-        let new_count = order
+        // Use the same sampled membership decisions for capacity and
+        // insertion. Re-querying a changing store could undercount and
+        // partially enqueue a DAG before reporting QueueFull.
+        let pending: Vec<_> = order
             .ordered_reachable_headers
             .iter()
-            .filter(|hash| {
-                hash.as_str() != self.trusted_genesis_hash
-                    && !accepted_by_daemon(hash)
-                    && !self.items.contains_key(*hash)
-            })
+            .filter(|hash| hash.as_str() != self.trusted_genesis_hash && !accepted_by_daemon(hash))
+            .collect();
+        let new_count = pending
+            .iter()
+            .filter(|hash| !self.items.contains_key(**hash))
             .count();
         if self.items.len() + new_count > NATIVE_V3_SYNC_MAX_KNOWN_HASHES {
             return Err(NativeV3SyncError::QueueFull);
         }
         let mut added = 0;
-        for hash in order.ordered_reachable_headers.iter().skip(1) {
-            if accepted_by_daemon(hash) {
-                continue;
-            }
+        for hash in pending {
             if self.enqueue_inner(hash, now, false)? {
                 added += 1;
             }
@@ -845,10 +845,15 @@ mod tests {
             (genesis.hash.clone(), genesis.header.clone()),
             (block.hash.clone(), block.header.clone()),
         ]);
+        let membership_reads = std::cell::Cell::new(0);
         assert_eq!(
-            sync.enqueue_pow_verified_header_dag(&block.hash, &headers, now, &|_| false),
+            sync.enqueue_pow_verified_header_dag(&block.hash, &headers, now, &|_| {
+                membership_reads.set(membership_reads.get() + 1);
+                false
+            }),
             Ok(1)
         );
+        assert_eq!(membership_reads.get(), 1);
         assert!(matches!(
             NativeV3SyncRecovery::new(CHAIN, GENESIS_NS + 1, &genesis.hash),
             Err(NativeV3SyncError::InvalidIdentity)
