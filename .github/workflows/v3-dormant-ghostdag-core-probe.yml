@@ -156,6 +156,9 @@ jobs:
           assert consumers("verify_dormant_native_retarget_monetary_commitment") == {
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "combined monetary admission diagnostic must have no runtime consumers"
+          assert consumers("inspect_dormant_native_candidate_admission_report") == {
+              Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
+          }, "derived admission report must have no runtime consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
               Path("crates/pulsedag-core/src/lib.rs"),
