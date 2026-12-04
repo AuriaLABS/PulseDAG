@@ -1,8 +1,9 @@
 # PQ-04 canonical v3 hybrid authorization (proposal)
 
-Status: **decisions D1-D7 accepted by owner delegation (2026-12-04, #1601) / byte layout not frozen until golden vectors land / not consensus-activated**
+Status: **design direction D1-D7 chosen by owner delegation (2026-12-04, #1601) / not a protocol freeze / not consensus-activated**
 
-D6 numeric limits remain open until measured (PQ-13).
+These decisions guide implementation; the protocol freezes only after exact-candidate
+review. D6 numeric limits remain open until measured (PQ-10 resource and fee policy).
 
 Tracking: #1601 (PQ-04). Depends on PQ-02 (#1605) and PQ-03 (#1606).
 
@@ -120,7 +121,7 @@ Raw authorization data per input is 32 + 1952 (keys) + 64 + 3309 (signatures)
   failure. Order is public information, so early exit leaks nothing secret.
 - **Limits to set from measurement, not guessed here:** maximum inputs per v3
   transaction, maximum canonical bytes per transaction, and a per-block budget of
-  hybrid verifications. They come from the PQ-13 benchmark on the slowest
+  hybrid verifications. They come from the PQ-10 benchmarks on the slowest
   supported platform.
 
 Agree: consensus owner.
