@@ -1,6 +1,8 @@
 # PQ-04 canonical v3 hybrid authorization (proposal)
 
-Status: **proposal for review / not frozen / not consensus-activated**
+Status: **decisions D1-D7 accepted by owner delegation (2026-12-04, #1601) / byte layout not frozen until golden vectors land / not consensus-activated**
+
+D6 numeric limits remain open until measured (PQ-13).
 
 Tracking: #1601 (PQ-04). Depends on PQ-02 (#1605) and PQ-03 (#1606).
 
