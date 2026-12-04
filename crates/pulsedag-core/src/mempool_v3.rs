@@ -7,7 +7,7 @@ use crate::{
         canonical_transaction_bytes, canonical_transaction_bytes_v2, TRANSACTION_VERSION_V1,
         TRANSACTION_VERSION_V2,
     },
-    tx_v3::{canonical_transaction_bytes_v3, TRANSACTION_VERSION_V3},
+    tx_v3::{canonical_transaction_len_v3, TRANSACTION_VERSION_V3},
     types::Transaction,
 };
 
@@ -197,7 +197,12 @@ pub fn canonical_transaction_size_for_mempool_v3(
     let bytes = match tx.version {
         TRANSACTION_VERSION_V1 => canonical_transaction_bytes(tx),
         TRANSACTION_VERSION_V2 => canonical_transaction_bytes_v2(tx, chain_id)?,
-        TRANSACTION_VERSION_V3 => canonical_transaction_bytes_v3(tx, chain_id)?,
+        // PQ-04 (#1601): v3 bytes bind a fixed-length genesis hash, so the exact
+        // canonical size is available from chain_id alone.
+        TRANSACTION_VERSION_V3 => {
+            return u64::try_from(canonical_transaction_len_v3(tx, chain_id)?)
+                .map_err(|_| MempoolPolicyAssessmentErrorV3::CanonicalSizeOverflow)
+        }
         version => {
             return Err(PulseError::InvalidTransaction(format!(
                 "mempool v3 canonical-size policy does not support transaction version {version}"
