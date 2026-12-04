@@ -167,8 +167,9 @@ pub use validation_v3::{
 };
 
 pub use tx_v3::{
-    canonical_transaction_bytes_v3, canonical_unsigned_transaction_bytes_v3, compute_txid_v3,
-    signing_message_v3, TRANSACTION_VERSION_V3,
+    canonical_transaction_bytes_v3, canonical_transaction_len_v3,
+    canonical_unsigned_transaction_bytes_v3, compute_txid_v3, compute_wtxid_v3, signing_message_v3,
+    ChainBindingV3, GENESIS_HASH_BYTES_V3, TRANSACTION_VERSION_V3,
 };
 pub use types::*;
 
