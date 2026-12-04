@@ -4,6 +4,12 @@
 //! those bytes already bound to the chain identity. Acceptance requires **both** components:
 //! an OR rule would let an attacker downgrade to the weaker, classical signature.
 //!
+//! Domain separation (PQ-04 decision D1, #1601): ML-DSA-65 uses the pure external
+//! interface with an **empty FIPS 204 context**, and the domain lives inside the
+//! message. Callers must pass bytes that start with a length-prefixed PulseDAG v3
+//! domain tag, such as `signing_message_v3`. An empty context keeps backends that
+//! expose no context parameter (aws-lc-rs) interchangeable with fips204.
+//!
 //! This module is a pure primitive. It is not wired into consensus, transaction
 //! admission or wallets, and it does not define the canonical message encoding (PQ-04).
 
@@ -11,8 +17,8 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer, SigningKey, Verifying
 
 use crate::ml_dsa_65;
 
-/// Fixed FIPS 204 context that separates hybrid authorization from other ML-DSA uses.
-pub const HYBRID_AUTH_CONTEXT_V1: &[u8] = b"PulseDAG:hybrid-auth:v1";
+/// FIPS 204 context for hybrid authorization: empty by design (PQ-04 D1).
+pub const HYBRID_AUTH_FIPS_CONTEXT: &[u8] = b"";
 
 /// A hybrid signature: one Ed25519 signature and one ML-DSA-65 signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +40,7 @@ pub fn sign_hybrid(
         ml_dsa_65_secret,
         &[0u8; 32],
         message,
-        HYBRID_AUTH_CONTEXT_V1,
+        HYBRID_AUTH_FIPS_CONTEXT,
     )?;
     Ok(HybridAuthSignature {
         ed25519: ed,
@@ -62,7 +68,7 @@ pub fn verify_hybrid(
     let pq_ok = ml_dsa_65::verify(
         ml_dsa_65_public,
         message,
-        HYBRID_AUTH_CONTEXT_V1,
+        HYBRID_AUTH_FIPS_CONTEXT,
         &signature.ml_dsa_65,
     );
     ed_ok & pq_ok
@@ -148,12 +154,37 @@ mod tests {
 
         let (_, _, pq_sec, pq_pub) = keys();
         let pq_sig =
-            ml_dsa_65::sign_with_rnd(&pq_sec, &[0u8; 32], MSG, HYBRID_AUTH_CONTEXT_V1).unwrap();
+            ml_dsa_65::sign_with_rnd(&pq_sec, &[0u8; 32], MSG, HYBRID_AUTH_FIPS_CONTEXT).unwrap();
         let sig = HybridAuthSignature {
             ed25519: forged,
             ml_dsa_65: pq_sig.to_vec(),
         };
         assert!(!verify_hybrid(&weak_pk, &pq_pub, MSG, &sig));
+    }
+
+    #[test]
+    fn ml_dsa_signature_under_a_non_empty_context_is_rejected() {
+        // D1: only the empty FIPS context authorizes. A signature produced under any
+        // other context (for example a former fixed context) must not verify.
+        let (ed_sec, ed_pub, pq_sec, pq_pub) = keys();
+        let good = sign_hybrid(&ed_sec, &pq_sec, MSG).unwrap();
+        assert!(verify_hybrid(&ed_pub, &pq_pub, MSG, &good));
+        let other_ctx =
+            ml_dsa_65::sign_with_rnd(&pq_sec, &[0u8; 32], MSG, b"PulseDAG:hybrid-auth:v1").unwrap();
+        let sig = HybridAuthSignature {
+            ed25519: good.ed25519,
+            ml_dsa_65: other_ctx.to_vec(),
+        };
+        assert!(!verify_hybrid(&ed_pub, &pq_pub, MSG, &sig));
+    }
+
+    #[test]
+    fn hybrid_ml_dsa_component_matches_plain_empty_context_signature() {
+        // The hybrid ML-DSA component is exactly a pure ML-DSA-65 signature with an
+        // empty context, so any FIPS 204 backend without context support can verify it.
+        let (ed_sec, _, pq_sec, pq_pub) = keys();
+        let sig = sign_hybrid(&ed_sec, &pq_sec, MSG).unwrap();
+        assert!(ml_dsa_65::verify(&pq_pub, MSG, b"", &sig.ml_dsa_65));
     }
 
     #[test]
