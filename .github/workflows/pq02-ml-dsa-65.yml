@@ -6,6 +6,7 @@ on:
       - main
       - feat/pq02-ml-dsa-65-fips204
       - feat/pq03-hybrid-and-authorization-v1
+      - feat/pq03-core-owned-hybrid-verifier
     paths:
       - "crates/pulsedag-crypto/**"
       - "crates/pulsedag-core/src/ml_dsa_65.rs"
