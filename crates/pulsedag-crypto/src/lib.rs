@@ -1,3 +1,4 @@
+pub mod hybrid_authorization;
 pub mod ml_dsa_65;
 use ed25519_dalek::{Signer, SigningKey};
 use pulsedag_core::{address_from_public_key, errors::PulseError, types::Address};
