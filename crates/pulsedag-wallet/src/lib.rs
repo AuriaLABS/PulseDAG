@@ -104,10 +104,11 @@ pub use signing::{
     WALLET_PROTOCOL_AUTHORIZATION_DOMAIN_V1,
 };
 pub use watch_only::{
-    export_watch_only_manifest, verify_watch_only_manifest, WalletWatchOnly, WalletWatchOnlyBranch,
-    WalletWatchOnlyEntry, WalletWatchOnlyError, WalletWatchOnlyManifest,
-    WalletWatchOnlyOperationError, WalletWatchOnlyScope, WalletWatchOnlySessionExt,
-    WALLET_WATCH_ONLY_FORMAT, WALLET_WATCH_ONLY_MAX_ENTRIES, WALLET_WATCH_ONLY_VERSION,
+    export_watch_only_manifest, export_watch_only_manifest_hybrid, verify_watch_only_manifest,
+    WalletWatchOnly, WalletWatchOnlyBranch, WalletWatchOnlyEntry, WalletWatchOnlyError,
+    WalletWatchOnlyManifest, WalletWatchOnlyOperationError, WalletWatchOnlyScope,
+    WalletWatchOnlySessionExt, WALLET_WATCH_ONLY_FORMAT, WALLET_WATCH_ONLY_MAX_ENTRIES,
+    WALLET_WATCH_ONLY_VERSION, WALLET_WATCH_ONLY_VERSION_HYBRID,
 };
 
 use serde::{Deserialize, Serialize};

@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     session_core::WalletSession as CoreWalletSession, SecretString, WalletDerivationBranch,
-    WalletDerivedKey, WalletKeystoreFile, WalletSecretKey,
+    WalletDerivedKey, WalletHybridDerivedKey, WalletKeystoreFile, WalletSecretKey,
 };
 use crate::{WalletSessionError, WalletSessionLockState, WalletSessionStatus, WalletUnlockPolicy};
 
@@ -151,6 +151,32 @@ impl WalletSession {
                 return Err(WalletSessionError::Locked);
             }
             core.with_derived_key(account, branch, index, action)
+        };
+        self.enforce_wall_clock();
+        result
+    }
+
+    /// Hybrid counterpart of [`Self::with_derived_key`] (PQ-05); same wall-clock
+    /// enforcement. Raw-key sessions return `WrongSecretKind`.
+    pub fn with_derived_hybrid_key<R>(
+        &self,
+        account: u32,
+        branch: WalletDerivationBranch,
+        index: u32,
+        action: impl FnOnce(&WalletHybridDerivedKey) -> R,
+    ) -> Result<R, WalletSessionError> {
+        let result = {
+            let mut core = lock_core(&self.inner);
+            let wall_check = {
+                let mut wall = lock_wall(&self.wall);
+                inspect_wall_clock(&mut wall, SystemTime::now())
+            };
+            if !matches!(wall_check, WallClockCheck::Active(_)) {
+                core.lock();
+                self.wall.wake.notify_all();
+                return Err(WalletSessionError::Locked);
+            }
+            core.with_derived_hybrid_key(account, branch, index, action)
         };
         self.enforce_wall_clock();
         result
