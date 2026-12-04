@@ -1,6 +1,6 @@
 use sha3::{Digest, Sha3_256};
 
-use crate::{errors::PulseError, types::Address};
+use crate::{bech32m, errors::PulseError, types::Address};
 
 /// Canonical version tag for the first PulseDAG post-quantum key/signature envelope.
 pub const PQC_ENVELOPE_VERSION_V1: &str = "pqc1";
@@ -155,7 +155,66 @@ pub fn address_from_hybrid_public_key_v1(envelope: &str) -> Result<Address, Puls
     hasher.update(&keys.ed25519);
     hasher.update(ml_dsa_65_len.to_le_bytes());
     hasher.update(&keys.ml_dsa_65);
-    Ok(format!("pulseq1{}", hex::encode(hasher.finalize())))
+    let digest: [u8; PQ_ADDRESS_DIGEST_BYTES_V1] = hasher.finalize().into();
+    Ok(encode_pq_address_v1(&digest))
+}
+
+/// Human-readable part of post-quantum addresses (Bech32m, PQ-05 W6).
+pub const PQ_ADDRESS_HRP_V1: &str = "pulseq";
+/// Witness-style version symbol carried as the first Bech32m data group.
+pub const PQ_ADDRESS_VERSION_V1: u8 = 0;
+/// SHA3-256 address commitment length.
+pub const PQ_ADDRESS_DIGEST_BYTES_V1: usize = 32;
+
+fn encode_pq_address_v1(digest: &[u8; PQ_ADDRESS_DIGEST_BYTES_V1]) -> Address {
+    let mut data = Vec::with_capacity(1 + 52);
+    data.push(PQ_ADDRESS_VERSION_V1);
+    data.extend(bech32m::to_5bit(digest));
+    bech32m::encode(PQ_ADDRESS_HRP_V1, &data)
+}
+
+fn invalid_pq_address(reason: &str) -> PulseError {
+    PulseError::InvalidTransaction(format!("invalid post-quantum address: {reason}"))
+}
+
+/// Decodes a `pulseq1` Bech32m address into its 32-byte SHA3-256 commitment.
+///
+/// Fails closed on: non-lowercase input, bad checksum (including Bech32 instead of
+/// Bech32m), wrong HRP, unknown version, non-canonical padding and wrong length.
+pub fn decode_pq_address_v1(address: &str) -> Result<[u8; PQ_ADDRESS_DIGEST_BYTES_V1], PulseError> {
+    if address.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(invalid_pq_address("must be lowercase"));
+    }
+    let (hrp, data) =
+        bech32m::decode(address).map_err(|e| invalid_pq_address(&format!("bech32m: {e:?}")))?;
+    if hrp != PQ_ADDRESS_HRP_V1 {
+        return Err(invalid_pq_address("wrong human-readable part"));
+    }
+    let (version, program) = data
+        .split_first()
+        .ok_or_else(|| invalid_pq_address("missing version"))?;
+    if *version != PQ_ADDRESS_VERSION_V1 {
+        return Err(invalid_pq_address("unsupported version"));
+    }
+    let bytes =
+        bech32m::from_5bit(program).map_err(|e| invalid_pq_address(&format!("bech32m: {e:?}")))?;
+    bytes
+        .try_into()
+        .map_err(|_| invalid_pq_address("commitment must be 32 bytes"))
+}
+
+/// Checks that `address` is the canonical `pulseq1` address of `envelope`.
+pub fn validate_pq_address_for_hybrid_public_key_v1(
+    address: &str,
+    envelope: &str,
+) -> Result<(), PulseError> {
+    decode_pq_address_v1(address)?;
+    if address_from_hybrid_public_key_v1(envelope)? != address {
+        return Err(invalid_pq_address(
+            "does not commit to this hybrid public key",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -192,7 +251,78 @@ mod tests {
         .unwrap();
         let address = address_from_hybrid_public_key_v1(&encoded).unwrap();
         assert!(address.starts_with("pulseq1"));
-        assert_eq!(address.len(), "pulseq1".len() + 64);
+        // HRP (6) + separator + version + 52 data groups (256 bits) + 6 checksum.
+        assert_eq!(address.len(), 66);
+        assert_eq!(decode_pq_address_v1(&address).unwrap().len(), 32);
+    }
+
+    fn envelope(ed: u8, ml: u8) -> String {
+        encode_hybrid_public_key_v1(
+            &[ed; ED25519_PUBLIC_KEY_BYTES],
+            &[ml; ML_DSA_65_PUBLIC_KEY_BYTES],
+        )
+        .unwrap()
+    }
+
+    /// Expected values from an independent Python Bech32m encoder written from
+    /// BIP-350 (checked against the official valid vectors). Same author as this
+    /// code, so it pins the format but is not third-party evidence.
+    #[test]
+    fn pq_address_golden_vectors() {
+        let cases = [
+            (
+                0x55,
+                0x66,
+                "60cda2689563609decfb8b721ad35b4c48dc68e805be53f0961e1f067b915a10",
+                "pulseq1qvrx6y6y4vdsfmm8m3dep456mf3ydc68gqkl98uykrc0sv7u3tggq2qxjzx",
+            ),
+            (
+                0x11,
+                0x22,
+                "4543a262ed55253e860dc8df2d9d655d579bd334257a658853a79a76387bc55e",
+                "pulseq1qg4p6ychd25jnapsder0jm8t9t4teh5e5y4axtzzn57d8vwrmc40qq94rjq",
+            ),
+        ];
+        for (ed, ml, digest, expected) in cases {
+            let address = address_from_hybrid_public_key_v1(&envelope(ed, ml)).unwrap();
+            assert_eq!(address, expected);
+            assert_eq!(hex::encode(decode_pq_address_v1(&address).unwrap()), digest);
+            validate_pq_address_for_hybrid_public_key_v1(&address, &envelope(ed, ml)).unwrap();
+        }
+    }
+
+    #[test]
+    fn pq_address_rejects_malformed_forms() {
+        let good = address_from_hybrid_public_key_v1(&envelope(0x55, 0x66)).unwrap();
+        let digest = decode_pq_address_v1(&good).unwrap();
+
+        // Any single-character typo is detected by the checksum.
+        for i in "pulseq1".len()..good.len() {
+            let mut chars: Vec<char> = good.chars().collect();
+            chars[i] = if chars[i] == 'q' { 'p' } else { 'q' };
+            let typo: String = chars.into_iter().collect();
+            assert!(decode_pq_address_v1(&typo).is_err(), "typo at {i} accepted");
+        }
+        // Uppercase, even though generic Bech32m allows it.
+        assert!(decode_pq_address_v1(&good.to_ascii_uppercase()).is_err());
+        // Former hex form.
+        assert!(decode_pq_address_v1(&format!("pulseq1{}", hex::encode(digest))).is_err());
+        // Wrong HRP.
+        let mut data = vec![PQ_ADDRESS_VERSION_V1];
+        data.extend(bech32m::to_5bit(&digest));
+        assert!(decode_pq_address_v1(&bech32m::encode("pulse", &data)).is_err());
+        // Unknown version.
+        data[0] = 1;
+        assert!(decode_pq_address_v1(&bech32m::encode(PQ_ADDRESS_HRP_V1, &data)).is_err());
+        // Wrong commitment length.
+        let mut short = vec![PQ_ADDRESS_VERSION_V1];
+        short.extend(bech32m::to_5bit(&digest[..31]));
+        assert!(decode_pq_address_v1(&bech32m::encode(PQ_ADDRESS_HRP_V1, &short)).is_err());
+        // Address of another key.
+        let other = address_from_hybrid_public_key_v1(&envelope(0x11, 0x22)).unwrap();
+        assert!(
+            validate_pq_address_for_hybrid_public_key_v1(&other, &envelope(0x55, 0x66)).is_err()
+        );
     }
 
     #[test]
