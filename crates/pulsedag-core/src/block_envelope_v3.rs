@@ -239,8 +239,8 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
     if witness_ids.is_empty() {
         return Ok(inner);
     }
-    let count = u64::try_from(witness_ids.len())
-        .map_err(|_| invalid("hybrid witness count overflow"))?;
+    let count =
+        u64::try_from(witness_ids.len()).map_err(|_| invalid("hybrid witness count overflow"))?;
     let mut hash = Sha256::new();
     hash.update(b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1");
     hash.update(count.to_le_bytes());
@@ -366,8 +366,7 @@ mod tests {
         .unwrap();
         let wtxid = compute_wtxid_v3(&tx, &binding).unwrap();
         let mut other = tx.clone();
-        other.inputs[0].signature =
-            encode_hybrid_signature_v1(&[0x33; 64], &[0x55; 3309]).unwrap();
+        other.inputs[0].signature = encode_hybrid_signature_v1(&[0x33; 64], &[0x55; 3309]).unwrap();
         assert_eq!(compute_txid_v3(&other, &binding).unwrap(), tx.txid);
         assert_ne!(compute_wtxid_v3(&other, &binding).unwrap(), wtxid);
         assert_ne!(
