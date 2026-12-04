@@ -16,7 +16,23 @@ Physical NVIDIA/AMD acceptance is not a v3.0.0 GO prerequisite under #781/#794; 
 
 First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
 
-See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md). This additional scope requires re-estimation; any existing dates remain conditional.
+See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
+
+## Rebaselined first-network delivery targets — 2026-12-04
+
+The original 2026-12-06/08/15/20 checkpoints and December 31 public launch target are superseded by this conditional engineering estimate. Mandatory hybrid monetary authorization from genesis adds consensus-critical implementation, wallet, resource limits and checkpoint work. Do not build an Ed25519-only public writer as an interim product.
+
+| Target | Evidence required |
+| --- | --- |
+| 2026-12-18 | Explicit versioned GD-01..08 and hybrid authorization decisions, including K/finality, canonical bounded binary format, reviewed ML-DSA-65 dependency selection and test vectors (PQ-01/02/04). |
+| 2027-01-15 | Pinned dependency and real hybrid signing/verification with independent vectors, downgrade/cross-chain negatives, bounded codec and wallet/key custody foundations (PQ-02..05). |
+| 2027-02-12 | Native hybrid transaction/reward admission and deterministic multiparent replay, atomic accepted writer and rollback; hybrid-only outputs and coinbase (PQ-06/07). |
+| 2027-02-26 | Hybrid checkpoint trust, resource/fee limits and benchmark/DoS evidence; authenticated daemon recovery binding (PQ-08/10). |
+| 2027-03-12 | Exact candidate offline node/miner/wallet and >=32-block five-daemon hybrid recovery including isolation, prune/restart/rejoin; separate identities, signed state and supply equivalence (PQ-11/T0). |
+| 2027-03-26 | Exact integrated security, packaging, operator and T0 review; all PQ-01..08/10..11 and other launch gates independently evidenced. |
+| 2027-03-31 | Conditional public testnet target, only following explicit GO_PUBLIC_TESTNET on #781. April contingency if evidence slips. |
+
+This estimate assumes sustained engineering availability and parallel work with review capacity; neither staffing nor CI duration is guaranteed. Re-estimate weekly and move milestones rather than waive invariants. Complete PQ-09/12/13/14 and remaining M0 evidence during public testnet; mainnet cannot precede >=30 meaningful consecutive public-testnet days and separate GO_V3_MAINNET. A late May–June 2027 planning window is illustrative, not a commitment. No private deployed network, no classical-only public fallback, monetary mining OFF and contracts INACTIVE until applicable authorization (contracts stay INACTIVE throughout v3.0.0).
 
 ## Public testnet before mainnet — no mandatory private rehearsal (owner decision 2026-11-08)
 

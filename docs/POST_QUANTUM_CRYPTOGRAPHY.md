@@ -130,7 +130,7 @@ A production v3 implementation must preserve all of these invariants:
 
 First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
 
-The full checklist and evidence requirements are tracked in #1601. Both public networks remain NO-GO, monetary mining OFF and contracts INACTIVE.
+The full checklist and evidence requirements are tracked in #1601. The [rebaselined delivery calendar](ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) targets public testnet on 2027-03-31 conditionally, with April contingency. Both public networks remain NO-GO, monetary mining OFF and contracts INACTIVE.
 
 ## Review checklist for activation PRs
 

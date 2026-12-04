@@ -6,6 +6,8 @@ Authority: [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) (only public
 Execution: [#1418](https://github.com/AuriaLABS/PulseDAG/issues/1418).
 Integration: [#794](https://github.com/AuriaLABS/PulseDAG/issues/794).
 
+Planning baseline (2026-12-04): [revised milestones](../ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) target public testnet by 2027-03-31, conditionally, with April contingency. No change to T0, T1, M0 or explicit GO requirements.
+
 ## Sequence
 
 1. **Prepare minimum safe testnet release:** freeze the native-v3 consensus and economic rules needed for deterministic block/transaction admission; run local unit/integration, invalid-work, inflation/double-spend, chain-domain and contract-INACTIVE regression tests; build auditable binaries/config and safe public operations. These local tests **do not require a separate private network**.
