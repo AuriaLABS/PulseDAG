@@ -4,6 +4,7 @@ pub mod access_set_v1;
 pub mod apply;
 pub mod based_app_state_v0;
 pub mod based_app_v0;
+mod bech32m;
 pub mod block_envelope_v3;
 pub mod candidate_context_v3;
 pub mod channel_v1;
@@ -139,9 +140,11 @@ pub use monetary_audit_v3::{
 };
 pub use pqc::{
     address_from_hybrid_public_key_v1, decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
-    encode_hybrid_public_key_v1, encode_hybrid_signature_v1, HybridPublicKeyV1, HybridSignatureV1,
+    decode_pq_address_v1, encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+    validate_pq_address_for_hybrid_public_key_v1, HybridPublicKeyV1, HybridSignatureV1,
     ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, ML_DSA_65_PUBLIC_KEY_BYTES,
-    ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1,
+    ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1, PQ_ADDRESS_DIGEST_BYTES_V1,
+    PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1,
 };
 pub use state::{
     ChainState, ConsensusMode, ContractRuntimeConfig, ContractRuntimeState, DagState, Mempool,
