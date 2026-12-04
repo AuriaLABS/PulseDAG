@@ -152,6 +152,134 @@ pub fn build_block_envelope_v3(
     Ok(candidate)
 }
 
+/// Explicit offline resource bounds, not frozen network parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct DormantNativeHybridBodyBudgetV3 {
+    pub max_transactions: usize,
+    pub max_inputs_and_outputs: usize,
+    pub max_canonical_bytes: usize,
+}
+
+/// Compute the proposed first-network witness commitment over ordered
+/// canonical v3 signed transaction bytes. Recompute stable transaction IDs,
+/// reject repeated identities even when their signatures differ, and commit
+/// witness IDs, not the unsigned txids alone. Preserve the empty-body genesis
+/// root to avoid a circular dependence on genesis in its own commitment.
+///
+/// This is a structural, non-activating candidate. Signature verification,
+/// reward/address rules, spent-output validation, finality and the final
+/// binary codec and consensus resource limits are separate prerequisites.
+pub fn inspect_dormant_native_hybrid_witness_root_v3(
+    transactions: &[Transaction],
+    binding: &crate::tx_v3::ChainBindingV3,
+    budget: DormantNativeHybridBodyBudgetV3,
+) -> Result<String, PulseError> {
+    use crate::tx_v3::{canonical_transaction_bytes_v3, compute_txid_v3};
+    use crate::types::compute_merkle_root_from_txids;
+    use sha2::{Digest, Sha256};
+
+    if transactions.len() > budget.max_transactions
+        || u32::try_from(budget.max_transactions).is_err()
+        || u32::try_from(budget.max_inputs_and_outputs).is_err()
+        || u32::try_from(budget.max_canonical_bytes).is_err()
+    {
+        return Err(invalid("hybrid witness candidate budget exceeded"));
+    }
+    // Bound counts and raw fields before invoking the allocating encoder.
+    // These are lower bounds on the signed size; exact encoded sizes are
+    // also checked below, including all framing overhead.
+    let mut items = 0usize;
+    let mut remaining = budget.max_canonical_bytes;
+    let mut charge = |len: usize| -> Result<(), PulseError> {
+        remaining = remaining
+            .checked_sub(len)
+            .ok_or_else(|| invalid("hybrid witness byte budget exceeded"))?;
+        Ok(())
+    };
+    for tx in transactions {
+        items = items
+            .checked_add(tx.inputs.len())
+            .and_then(|n| n.checked_add(tx.outputs.len()))
+            .ok_or_else(|| invalid("hybrid witness item count overflow"))?;
+        if items > budget.max_inputs_and_outputs {
+            return Err(invalid("hybrid witness item budget exceeded"));
+        }
+        charge(32)?;
+        charge(binding.chain_id().len())?;
+        for input in &tx.inputs {
+            charge(16)?;
+            charge(input.previous_output.txid.len())?;
+            charge(input.public_key.len())?;
+            charge(input.signature.len())?;
+        }
+        for output in &tx.outputs {
+            charge(12)?;
+            charge(output.address.len())?;
+        }
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut witness_ids = Vec::with_capacity(transactions.len());
+    let mut remaining = budget.max_canonical_bytes;
+    for tx in transactions {
+        let signed = canonical_transaction_bytes_v3(tx, binding)?;
+        remaining = remaining
+            .checked_sub(signed.len())
+            .ok_or_else(|| invalid("hybrid witness canonical byte budget exceeded"))?;
+        let txid = compute_txid_v3(tx, binding)?;
+        if tx.txid != txid {
+            return Err(PulseError::InvalidTxid);
+        }
+        if !seen.insert(txid) {
+            return Err(invalid("duplicate stable hybrid transaction identity"));
+        }
+        witness_ids.push(hex::encode(Sha256::digest(&signed)));
+    }
+    let inner = compute_merkle_root_from_txids(&witness_ids);
+    if witness_ids.is_empty() {
+        return Ok(inner);
+    }
+    let count = u64::try_from(witness_ids.len())
+        .map_err(|_| invalid("hybrid witness count overflow"))?;
+    let mut hash = Sha256::new();
+    hash.update(b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1");
+    hash.update(count.to_le_bytes());
+    hash.update(inner.as_bytes());
+    Ok(hex::encode(hash.finalize()))
+}
+
+/// Check the chain-bound header and proposed witness commitment. No legacy
+/// transaction fallback. A zero-height envelope must match the independently
+/// supplied genesis hash and carry no transactions. This does not establish
+/// header ancestry, PoW, reward validity, authorization or accepted membership.
+pub fn validate_dormant_native_hybrid_witness_envelope_v3(
+    candidate: &BlockEnvelopeV3,
+    binding: &crate::tx_v3::ChainBindingV3,
+    budget: DormantNativeHybridBodyBudgetV3,
+) -> Result<(), PulseError> {
+    if candidate.chain_id != binding.chain_id() {
+        return Err(PulseError::ChainIdMismatch);
+    }
+    if candidate.hash != compute_block_hash_v3(&candidate.header, binding.chain_id())? {
+        return Err(invalid("hybrid envelope hash mismatch"));
+    }
+    if candidate.header.height == 0
+        && (!candidate.transactions.is_empty()
+            || candidate.hash != hex::encode(binding.genesis_hash()))
+    {
+        return Err(invalid("hybrid envelope genesis mismatch"));
+    }
+    if candidate.header.height != 0 && candidate.transactions.is_empty() {
+        return Err(invalid("empty non-genesis hybrid envelope"));
+    }
+    let root =
+        inspect_dormant_native_hybrid_witness_root_v3(&candidate.transactions, binding, budget)?;
+    if root != candidate.header.merkle_root {
+        return Err(invalid("hybrid envelope witness root mismatch"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +321,131 @@ mod tests {
         };
         tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
         tx
+    }
+
+    #[test]
+    fn hybrid_witness_root_binds_signatures_and_rejects_duplicate_stable_ids() {
+        use crate::{
+            encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+            tx_v3::{compute_txid_v3, compute_wtxid_v3, ChainBindingV3, TRANSACTION_VERSION_V3},
+            types::{OutPoint, TxInput, TxOutput},
+        };
+
+        // Structural fixture only: these are intentionally not valid signatures.
+        // Real hybrid signature verification is a separate admission prerequisite.
+        let binding = ChainBindingV3::new(CHAIN, [0x11; 32]).unwrap();
+        let budget = DormantNativeHybridBodyBudgetV3 {
+            max_transactions: 3,
+            max_inputs_and_outputs: 6,
+            max_canonical_bytes: 64 * 1024,
+        };
+        let mut tx = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: OutPoint {
+                    txid: "22".repeat(32),
+                    index: 0,
+                },
+                public_key: encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap(),
+                signature: encode_hybrid_signature_v1(&[0x33; 64], &[0x44; 3309]).unwrap(),
+            }],
+            outputs: vec![TxOutput {
+                address: "pulseq1structural-fixture".into(),
+                amount: 42,
+            }],
+            fee: 1,
+            nonce: 7,
+        };
+        tx.txid = compute_txid_v3(&tx, &binding).unwrap();
+        let root = inspect_dormant_native_hybrid_witness_root_v3(
+            std::slice::from_ref(&tx),
+            &binding,
+            budget,
+        )
+        .unwrap();
+        let wtxid = compute_wtxid_v3(&tx, &binding).unwrap();
+        let mut other = tx.clone();
+        other.inputs[0].signature =
+            encode_hybrid_signature_v1(&[0x33; 64], &[0x55; 3309]).unwrap();
+        assert_eq!(compute_txid_v3(&other, &binding).unwrap(), tx.txid);
+        assert_ne!(compute_wtxid_v3(&other, &binding).unwrap(), wtxid);
+        assert_ne!(
+            inspect_dormant_native_hybrid_witness_root_v3(
+                std::slice::from_ref(&other),
+                &binding,
+                budget,
+            )
+            .unwrap(),
+            root
+        );
+        let mut block = BlockEnvelopeV3 {
+            chain_id: CHAIN.to_owned(),
+            hash: String::new(),
+            header: header(1, std::slice::from_ref(&tx)),
+            transactions: vec![tx.clone()],
+        };
+        block.header.merkle_root = root;
+        block.hash = compute_block_hash_v3(&block.header, CHAIN).unwrap();
+        validate_dormant_native_hybrid_witness_envelope_v3(&block, &binding, budget).unwrap();
+        assert!(validate_block_envelope_v3(&block, CHAIN).is_err());
+        block.transactions[0] = other.clone();
+        assert!(
+            validate_dormant_native_hybrid_witness_envelope_v3(&block, &binding, budget).is_err()
+        );
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[tx.clone(), other.clone()],
+            &binding,
+            budget,
+        )
+        .is_err());
+        other.nonce += 1;
+        other.txid = compute_txid_v3(&other, &binding).unwrap();
+        assert_ne!(
+            inspect_dormant_native_hybrid_witness_root_v3(
+                &[tx.clone(), other.clone()],
+                &binding,
+                budget,
+            )
+            .unwrap(),
+            inspect_dormant_native_hybrid_witness_root_v3(&[other, tx.clone()], &binding, budget)
+                .unwrap()
+        );
+        let reset = ChainBindingV3::new(CHAIN, [0x77; 32]).unwrap();
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            std::slice::from_ref(&tx),
+            &reset,
+            budget,
+        )
+        .is_err());
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            std::slice::from_ref(&tx),
+            &binding,
+            DormantNativeHybridBodyBudgetV3 {
+                max_canonical_bytes: 1024,
+                ..budget
+            },
+        )
+        .is_err());
+        tx.version = TRANSACTION_VERSION_V2;
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(&[tx], &binding, budget).is_err());
+
+        let mut genesis = BlockEnvelopeV3 {
+            chain_id: CHAIN.to_owned(),
+            hash: String::new(),
+            header: header(0, &[]),
+            transactions: vec![],
+        };
+        genesis.hash = compute_block_hash_v3(&genesis.header, CHAIN).unwrap();
+        let pinned = ChainBindingV3::new(
+            CHAIN,
+            hex::decode(&genesis.hash).unwrap().try_into().unwrap(),
+        )
+        .unwrap();
+        validate_dormant_native_hybrid_witness_envelope_v3(&genesis, &pinned, budget).unwrap();
+        assert!(
+            validate_dormant_native_hybrid_witness_envelope_v3(&genesis, &binding, budget).is_err()
+        );
     }
 
     #[test]
