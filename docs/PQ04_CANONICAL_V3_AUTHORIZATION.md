@@ -103,6 +103,10 @@ Agree: consensus owner (affects mempool, P2P relay and block commitments).
 
 ### D5. Canonical signature bytes
 
+(Superseded for consensus bytes by D8: raw fixed-size fields behind an
+`auth_suite` tag. The rules below still apply to the textual envelope used for
+display.)
+
 - Envelope remains `pqc1:<64-byte Ed25519 hex>:<3309-byte ML-DSA-65 hex>`,
   lowercase, fixed length, exactly three components (already enforced).
 - Ed25519: `verify_strict` (rejects small-order keys and non-canonical `S`).
@@ -133,6 +137,103 @@ Agree: consensus owner.
 - The block commitment and ordering rules belong to the consensus owner. This
   proposal only requires that they commit to `wtxid_v3`, so the authorization
   bytes are covered.
+
+### D8. Canonical tagged binary encoding (PQ-04 codec, proposal)
+
+#1601 requires a canonical tagged **binary** transaction format with bounded
+parsing before T0. The textual `pqc1:<hex>:<hex>` envelope roughly doubles the
+size of every key and signature. D8 replaces it **in consensus bytes**; the text
+envelope may remain for RPC/JSON display only.
+
+Status: proposal for review. It changes the byte layout implemented in #1610
+(and therefore the preimages #1613 builds on), not the function names.
+
+#### Encoding rules
+
+- All integers are fixed-width little-endian (as in the existing v3 code). No
+  varints, so each transaction has exactly one encoding.
+- Every variable-meaning field is preceded by a one-byte **tag**. Unknown tags
+  are rejected; a tag never selects a weaker scheme (no downgrade).
+- Records have a fixed size per tag, so the total length is computable from the
+  header alone and checked **before** any allocation or cryptography.
+- No trailing bytes. No empty input or output lists.
+
+#### Wire layout (`TxV3Bin`)
+
+| Field | Bytes | Notes |
+|---|---|---|
+| `version` | u32 | must be 3 |
+| `input_count` | u16 | 1 ..= `MAX_INPUTS_V3` |
+| inputs | `input_count` × 5,394 | see below |
+| `output_count` | u16 | 1 ..= `MAX_OUTPUTS_V3` |
+| outputs | `output_count` × 41 | see below |
+| `fee` | u64 | |
+| `nonce` | u64 | |
+
+Input record (5,394 bytes):
+
+| Field | Bytes | Notes |
+|---|---|---|
+| `prev_txid` | 32 | raw, not hex |
+| `prev_index` | u32 | |
+| `auth_suite` | u8 | `0x01` = Ed25519 + ML-DSA-65 v1 (only defined value) |
+| `ed25519_public_key` | 32 | |
+| `ml_dsa_65_public_key` | 1,952 | |
+| `ed25519_signature` | 64 | |
+| `ml_dsa_65_signature` | 3,309 | |
+
+Output record (41 bytes):
+
+| Field | Bytes | Notes |
+|---|---|---|
+| `address_kind` | u8 | `0x01` = `pulseq` v0 (SHA3-256 commitment) — only defined value |
+| `commitment` | 32 | the 32 bytes inside the Bech32m `pulseq1` address |
+| `amount` | u64 | |
+
+Because `pulse1` has no `address_kind`, a classical-only output cannot be encoded
+at all (PQ-07 enforced structurally).
+
+#### Preimages and identifiers
+
+```text
+signing_message_v3 = "PulseDAG:unsigned-tx:v3:bin1" (u32 len + bytes)
+                   || chain_id (u32 len + UTF-8) || genesis_hash (32)
+                   || version || input_count
+                   || per input: prev_txid, prev_index, auth_suite, both public keys
+                   || output_count || outputs || fee || nonce
+txid_v3  = SHA-256(signing_message_v3)
+wtxid_v3 = SHA-256("PulseDAG:tx:v3:bin1" (u32 len + bytes)
+                   || chain_id || genesis_hash || TxV3Bin wire bytes)
+```
+
+Both hybrid components sign the identical `signing_message_v3` (D1, empty FIPS
+context). Domain tags move from `pqc1` to `bin1` so no preimage of the textual
+layout can be confused with a binary one.
+
+#### Bounded parsing order
+
+1. `len >= 4 + 2`; read `version` (must be 3) and `input_count` (in range).
+2. Compute the offset of `output_count`, check `len` covers it, read it (in range).
+3. Require `len == 4 + 2 + n_in × 5,394 + 2 + n_out × 41 + 16` exactly.
+4. Decode records; reject unknown tags, duplicate `(prev_txid, prev_index)` and
+   zero commitment.
+5. Only then hand keys and signatures to verification (Ed25519 strict, then
+   ML-DSA-65).
+
+`MAX_INPUTS_V3`, `MAX_OUTPUTS_V3` and the derived maximum transaction size are
+PQ-10 parameters. The parser takes them as constants so allocation is bounded
+even before their final values are chosen.
+
+#### Vectors to ship with the implementation
+
+- Golden: a 1-input/2-output transaction with **real** deterministic hybrid
+  signatures (fixed seeds), its wire bytes, `signing_message_v3`, `txid_v3` and
+  `wtxid_v3`, cross-checked by an independent re-encoder.
+- Negative: wrong version; zero or excessive counts; length one byte short or
+  long; unknown `auth_suite` or `address_kind`; duplicate outpoint; zero
+  commitment; trailing bytes; signature over another chain or genesis.
+
+Agree: owner, consensus owner (block body and #1613 use these bytes).
 
 ## 3. Test vectors to add when implementing
 
