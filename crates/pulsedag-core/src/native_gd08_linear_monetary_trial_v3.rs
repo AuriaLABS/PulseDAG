@@ -1121,8 +1121,6 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
     policy: DormantNativeEconomicSchedulePolicyV3,
     stages: usize,
 ) -> Result<String, PulseError> {
-    use sha2::{Digest, Sha256};
-
     let (_, replay) = replay_dormant_sibling_merge_sequence(
         chain_id,
         genesis_ns,
@@ -1139,12 +1137,138 @@ pub fn inspect_dormant_native_sibling_sequence_monetary_commitment(
     let state_digest =
         linear_checkpoint_commitment(chain_id, genesis_ns, trusted_genesis, candidate, &replay);
     let schedule_digest = dormant_economic_schedule_fingerprint(policy, cadence)?;
+    Ok(admission_commitment(&state_digest, &schedule_digest, true))
+}
+
+fn admission_commitment(state_digest: &str, schedule_digest: &str, merged: bool) -> String {
+    use sha2::{Digest, Sha256};
+
     let mut hash = Sha256::new();
-    hash.update(b"PulseDAG:UNAPPROVED:bounded-sibling-monetary:v1");
+    if merged {
+        hash.update(b"PulseDAG:UNAPPROVED:bounded-sibling-monetary:v1");
+    } else {
+        hash.update(b"PulseDAG:UNAPPROVED:bounded-linear-admission:v1");
+    }
     // Both inner commitments are fixed-width lowercase SHA-256 hex strings.
     hash.update(state_digest.as_bytes());
     hash.update(schedule_digest.as_bytes());
-    Ok(hex::encode(hash.finalize()))
+    hex::encode(hash.finalize())
+}
+
+/// Reconstructed evidence, never an accepted-block capability or a writer token.
+/// The bounded classical regression verifier is not hybrid public authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DormantNativeAdmissionReportV3 {
+    pub candidate_hash: BlockId,
+    pub merge_stages: usize,
+    pub schedule_policy_fingerprint: String,
+    pub monetary_commitment: String,
+    pub monetary: DormantNativeLinearMonetaryReportV3,
+}
+
+/// Derive the supported replay shape from authenticated selected ancestry,
+/// rather than accepting a caller-supplied number of merge stages. Both a
+/// genesis/linear prefix and bounded sibling stages must pass expected-target
+/// verification and monetary replay. Unsupported DAG shapes still fail closed.
+pub fn inspect_dormant_native_candidate_admission_report(
+    chain_id: &str,
+    genesis_ns: u64,
+    trusted_genesis: &str,
+    candidate: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &[MonetaryCadenceSegment],
+    policy: DormantNativeEconomicSchedulePolicyV3,
+) -> Result<DormantNativeAdmissionReportV3, PulseError> {
+    if envelopes.is_empty()
+        || envelopes.len() > MAX_TRIAL_BLOCKS
+        || cadence.len() > MAX_TRIAL_CADENCE_SEGMENTS
+    {
+        return Err(invalid("combined admission report budget exceeded"));
+    }
+    let mut headers = BTreeMap::new();
+    for (hash, envelope) in envelopes {
+        if hash != &envelope.hash {
+            return Err(invalid("incorrect combined admission envelope map key"));
+        }
+        headers.insert(hash.clone(), envelope.header.clone());
+    }
+    let evaluation =
+        crate::retarget_genesis_guard_v3::verify_dormant_native_full_dag_retarget_v3_ns(
+            chain_id,
+            genesis_ns,
+            trusted_genesis,
+            std::slice::from_ref(candidate),
+            &headers,
+            policy.trial_k,
+        )?;
+    let mut stages = 0usize;
+    let mut current = candidate.as_str();
+    let mut seen = BTreeSet::new();
+    loop {
+        if !seen.insert(current) || seen.len() > headers.len() {
+            return Err(invalid("invalid admission selected ancestry"));
+        }
+        let header = headers
+            .get(current)
+            .ok_or_else(|| invalid("missing admission header"))?;
+        let metadata = evaluation
+            .blocks
+            .get(current)
+            .ok_or_else(|| invalid("missing admission metadata"))?;
+        if current == trusted_genesis {
+            if metadata.selected_parent.is_some() {
+                return Err(invalid("unexpected genesis selected parent"));
+            }
+            break;
+        }
+        if header.parents.len() > 1 {
+            stages += 1;
+            if stages > MAX_DORMANT_SIBLING_MERGE_STAGES {
+                return Err(invalid("admission merge stage budget exceeded"));
+            }
+        }
+        current = metadata
+            .selected_parent
+            .as_deref()
+            .ok_or_else(|| invalid("admission ancestry does not reach genesis"))?;
+    }
+    let replay = if stages == 0 {
+        replay_linear_state(
+            chain_id,
+            genesis_ns,
+            trusted_genesis,
+            candidate,
+            envelopes,
+            cadence,
+        )?
+    } else {
+        replay_dormant_sibling_merge_sequence(
+            chain_id,
+            genesis_ns,
+            trusted_genesis,
+            candidate,
+            envelopes,
+            cadence,
+            policy,
+            stages,
+            true,
+            true,
+            MAX_TRIAL_MERGE_PARENTS,
+        )?
+        .1
+    };
+    let state_digest =
+        linear_checkpoint_commitment(chain_id, genesis_ns, trusted_genesis, candidate, &replay);
+    let schedule_policy_fingerprint = dormant_economic_schedule_fingerprint(policy, cadence)?;
+    let monetary_commitment =
+        admission_commitment(&state_digest, &schedule_policy_fingerprint, stages != 0);
+    Ok(DormantNativeAdmissionReportV3 {
+        candidate_hash: candidate.clone(),
+        merge_stages: stages,
+        schedule_policy_fingerprint,
+        monetary_commitment,
+        monetary: replay.report,
+    })
 }
 
 /// Combined offline admission precheck over one exact retained corpus.
@@ -2659,6 +2783,53 @@ mod tests {
             CHAIN, NS, &g, &b4.hash, &corpus, &CADENCE,
         )
         .unwrap();
+        let policy = DormantNativeEconomicSchedulePolicyV3 {
+            trial_k: 0,
+            ordinal_policy: DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+        };
+        let admission = inspect_dormant_native_candidate_admission_report(
+            CHAIN, NS, &g, &b4.hash, &corpus, &CADENCE, policy,
+        )
+        .unwrap();
+        assert_eq!(admission.merge_stages, 0);
+        assert_eq!(admission.candidate_hash, b4.hash);
+        assert_eq!(admission.monetary, observed);
+        assert_ne!(admission.monetary_commitment, committed);
+        let mut wrong_header = b4.header.clone();
+        wrong_header.difficulty = 0x203f_ffff;
+        wrong_header.nonce = (0..4096)
+            .find(|nonce| {
+                wrong_header.nonce = *nonce;
+                evaluate_v3_header_pow(&wrong_header, CHAIN)
+                    .unwrap()
+                    .pow
+                    .accepted
+            })
+            .unwrap();
+        let wrong = build_block_envelope_v3(CHAIN, wrong_header, b4.transactions.clone()).unwrap();
+        let mut wrong_corpus = corpus.clone();
+        wrong_corpus.remove(&b4.hash);
+        wrong_corpus.insert(wrong.hash.clone(), wrong.clone());
+        assert!(inspect_dormant_native_linear_monetary_trial(
+            CHAIN,
+            NS,
+            &g,
+            &wrong.hash,
+            &wrong_corpus,
+            &CADENCE,
+        )
+        .is_ok());
+        let error = inspect_dormant_native_candidate_admission_report(
+            CHAIN,
+            NS,
+            &g,
+            &wrong.hash,
+            &wrong_corpus,
+            &CADENCE,
+            policy,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unexpected difficulty"));
         let reversed = corpus
             .iter()
             .rev()
@@ -4438,6 +4609,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("unexpected difficulty"));
+        let admission = inspect_dormant_native_candidate_admission_report(
+            CHAIN,
+            NS,
+            &g,
+            &blue_join.hash,
+            &blue_corpus,
+            &CADENCE,
+            blue_policy,
+        )
+        .unwrap();
+        assert_eq!(admission.merge_stages, 1);
+        assert_eq!(admission.monetary_commitment, pinned);
+        assert_eq!(admission.monetary.state_root, blue_join.header.state_root);
+        assert_eq!(
+            admission.monetary.total_subsidy_atoms,
+            blue_bound.hypothetical_total_issued_atoms
+        );
         assert_eq!(blue_bound.policy, blue_policy.ordinal_policy);
         assert_eq!(
             blue_bound.hypothetical_post_maturity_state_root,
