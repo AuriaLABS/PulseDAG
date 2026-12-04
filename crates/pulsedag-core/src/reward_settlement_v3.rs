@@ -640,12 +640,9 @@ mod tests {
         bad.nonce += 1;
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         assert!(build_dormant_hybrid_reward_claim_v3("pulse1legacy", 7, &binding).is_err());
-        assert!(build_dormant_hybrid_reward_claim_v3(
-            &address.to_uppercase(),
-            7,
-            &binding
-        )
-        .is_err());
+        assert!(
+            build_dormant_hybrid_reward_claim_v3(&address.to_uppercase(), 7, &binding).is_err()
+        );
         let classical = build_reward_claim_transaction_v3(&address, 7, "testnet").unwrap();
         assert!(validate_dormant_hybrid_reward_claim_v3(&classical, &binding).is_err());
     }
