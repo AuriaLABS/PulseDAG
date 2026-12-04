@@ -1,8 +1,8 @@
-# PulseDAG post-quantum cryptography migration
+# PulseDAG first-network post-quantum cryptography
 
 Status: **foundation / not consensus-activated**
 
-This document defines the migration path from the current Ed25519-only transaction authorization model to a hybrid post-quantum model. The goal is crypto-agility without invalidating historical transactions or silently changing the v1/v2 consensus domains.
+This document defines the mandatory hybrid authorization target for the first public network (v3.0.0). No prior network exists, so there is no historical migration or public classical-only path. The current primitives are not active consensus verification. Tracking: [#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601).
 
 ## Threat model
 
@@ -20,7 +20,7 @@ The first post-quantum suite is hybrid:
 - post-quantum address commitment: full SHA3-256 digest with domain separation;
 - address prefix: `pulseq1`.
 
-Retaining Ed25519 alongside ML-DSA-65 avoids making security depend exclusively on one new primitive during migration. The hybrid rule must be AND, never OR; accepting either signature would permit a downgrade to the weaker component.
+Retaining Ed25519 alongside ML-DSA-65 avoids making security depend exclusively on one new primitive while adopting a new primitive. The hybrid rule must be AND, never OR; accepting either signature would permit a downgrade to the weaker component.
 
 ## Canonical envelope v1
 
@@ -66,7 +66,7 @@ The full 256-bit digest is encoded as lowercase hex after `pulseq1`. It is inten
 
 ## Rollout phases
 
-### Phase 1 — crypto-agility foundation (this PR)
+### Phase 1 — existing crypto-agility foundation (not launch evidence)
 
 - freeze the hybrid key/signature envelope;
 - freeze exact component sizes;
@@ -75,7 +75,7 @@ The full 256-bit digest is encoded as lowercase hex after `pulseq1`. It is inten
 - add fail-closed unit tests;
 - make no consensus activation and add no new cryptographic dependency.
 
-Historical v1/v2 serialization and signature verification remain unchanged.
+Prototype v1/v2 vectors may be retained as regressions; no legacy public admission obligation.
 
 ### Phase 2 — ML-DSA implementation and wallet support
 
@@ -83,7 +83,7 @@ Historical v1/v2 serialization and signature verification remain unchanged.
 - pin the dependency and update `Cargo.lock` so `--locked` CI remains reproducible;
 - add ML-DSA-65 key generation, signing and verification in `pulsedag-crypto`;
 - store and zeroize post-quantum private material safely;
-- extend wallet derivation/keystore formats with explicit versioning and migration tests;
+- extend wallet derivation/keystore formats with explicit versioning and backup/restore tests;
 - ensure the same reviewed transaction bytes are supplied to both signing algorithms.
 
 No in-house implementation of ML-DSA should be introduced.
@@ -97,24 +97,19 @@ No in-house implementation of ML-DSA should be introduced.
 - add deterministic golden vectors and cross-chain replay tests;
 - add transaction weight/fee rules accounting for large post-quantum keys and signatures.
 
-The current hex envelope is substantially larger than the raw cryptographic material. A native binary tagged representation should be evaluated before production activation to reduce bandwidth and storage overhead.
+The current hex envelope is substantially larger than raw cryptographic material. Freeze a canonical bounded tagged binary format before T0 (PQ-04). The hybrid key and signature total 5,357 raw bytes per input, excluding framing.
 
 ### Phase 4 — testnet protocol activation
 
-- add a protocol identity/activation gate for v3 rather than modifying v1/v2 semantics;
+- bind hybrid-only native v3 authorization to the exact first-network protocol identity and separate GO;
 - exercise mempool, P2P relay, RPC, mining templates, replay and persistence under v3;
-- publish wallet migration tooling from legacy `pulse1` outputs to `pulseq1` outputs;
+- require canonical `pulseq1` monetary outputs and rewards; reject classical-only spends and outputs;
 - benchmark verification throughput, transaction propagation and block capacity;
 - complete third-party cryptographic/security review before mainnet activation.
 
-### Phase 5 — mainnet migration policy
+### Phase 5 — separate mainnet acceptance
 
-After a separately reviewed activation decision:
-
-- permit migration spends according to an explicit transition rule;
-- prefer/require new value to be locked to `pulseq1` outputs;
-- eventually reject creation of new Ed25519-only outputs if governance/release policy chooses to deprecate them;
-- retain frozen historical validation paths for deterministic replay.
+Complete all T0 and T1/M0 requirements, independent PQC-specific review, public testnet evidence and distinct #781 GO. No migration spends, classical-only fallback or historical balances.
 
 ## Consensus/security invariants
 
@@ -125,11 +120,17 @@ A production v3 implementation must preserve all of these invariants:
 3. There is no `classical OR post-quantum` fallback in a post-quantum authorization path.
 4. `pulseq1` outputs cannot be spent through legacy `pulse1` address derivation.
 5. Exact key/signature sizes are enforced before expensive verification work.
-6. Legacy v1/v2 canonical bytes and replay behavior remain frozen.
+6. No legacy public transaction admission or migration; preserve applicable prototype regressions.
 7. Post-quantum activation occurs only through an explicit protocol-version gate.
 8. Transaction/block resource limits account for post-quantum bandwidth and CPU cost.
 9. Private ML-DSA material is versioned, encrypted at rest and zeroized in memory where practical.
-10. Mainnet must not be described as post-quantum resistant until hybrid verification is activated and funds can be migrated to post-quantum outputs.
+10. No claim of integral post-quantum resistance before applicable monetary, network, checkpoint and release evidence.
+
+## First-network delivery gates
+
+First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
+
+The full checklist and evidence requirements are tracked in #1601. The [rebaselined delivery calendar](ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) targets public testnet on 2027-03-31 conditionally, with April contingency. Both public networks remain NO-GO, monetary mining OFF and contracts INACTIVE.
 
 ## Review checklist for activation PRs
 
@@ -138,7 +139,7 @@ A production v3 implementation must preserve all of these invariants:
 - deterministic key/signature vectors and negative vectors included;
 - signature malleability/canonical encoding behavior documented;
 - chain-id replay protection covered by tests;
-- wallet backup/recovery and migration tested;
+- wallet backup/recovery tested;
 - P2P/RPC size limits updated;
 - mempool fee/weight and DoS limits updated;
 - verification benchmarks attached;
