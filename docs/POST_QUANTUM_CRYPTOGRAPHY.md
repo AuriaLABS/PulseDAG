@@ -62,7 +62,9 @@ SHA3-256(
 )
 ```
 
-The full 256-bit digest is encoded as lowercase hex after `pulseq1`. It is intentionally separate from the legacy `pulse1` address derivation so a validator cannot accidentally apply Ed25519-only authorization to a post-quantum output.
+The full 256-bit digest is encoded with **Bech32m** (BIP-350): human-readable part `pulseq`, separator `1`, version symbol `0`, then the digest as 5-bit groups and a 6-character checksum, 66 lowercase characters in total. The checksum detects any error affecting up to four characters, so a mistyped address is rejected instead of naming another valid output. Decoding fails closed on uppercase, wrong human-readable part, unknown version, non-canonical padding, wrong length and Bech32 (non-m) checksums (PQ-05 W6, #1611).
+
+The address commitment is intentionally separate from the legacy `pulse1` address derivation so a validator cannot accidentally apply Ed25519-only authorization to a post-quantum output.
 
 ## Rollout phases
 
