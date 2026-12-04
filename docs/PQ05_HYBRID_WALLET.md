@@ -1,6 +1,6 @@
 # PQ-05 hybrid wallet (proposal)
 
-Status: **proposal for review / not frozen / not consensus-activated**
+Status: **decisions W1-W7 accepted by owner delegation (2026-12-04, #1601) / not frozen / not consensus-activated**
 
 Tracking: #1601 (PQ-05). Depends on PQ-02 (#1605), PQ-03 (#1606) and the PQ-04
 proposal (#1608).
@@ -93,17 +93,18 @@ The wallet accepts a `pulseq1` address only if it is exactly `pulseq1` followed 
 64 lowercase hex characters. When the public-key envelope is known, the address
 must re-derive from it.
 
-**Open decision (needs owner):** `pulseq1` addresses have **no checksum**. A
-single mistyped character gives another well-formed address, and funds sent to
-it are lost. Options:
+**Decision (W6):** `pulseq1` addresses use **Bech32m** (BIP-350):
 
-1. keep the current form, as `pulse1` does today, and rely on copy/paste and
-   UI confirmation;
-2. add a checksummed encoding (for example Bech32m) before freeze. This changes
-   the address format in `pqc.rs` and must be decided with the PQ-04 freeze.
+- human-readable part `pulseq`, separator `1`, lowercase only;
+- data = version symbol `0` followed by the 32-byte SHA3-256 address digest
+  (unchanged derivation from `PQ_ADDRESS_DOMAIN_V1`), converted to 5-bit groups;
+- Bech32m checksum (constant `0x2bc830a3`), which detects any error affecting up
+  to 4 characters;
+- implemented in-repo and validated against the official BIP-350 vectors, so no
+  new dependency enters the shared lockfile.
 
-Recommendation: option 2, because the format is not active yet and changing it
-later would be a consensus-visible migration.
+Mixed-case or uppercase input, wrong HRP, wrong version, wrong length and bad
+checksum are rejected. Legacy `pulse1` addresses are unchanged.
 
 ### W7. Keystore metadata
 
