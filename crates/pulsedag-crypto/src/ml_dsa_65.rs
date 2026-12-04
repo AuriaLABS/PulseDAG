@@ -11,9 +11,16 @@
 //! Not in this slice: HashML-DSA (pre-hash), the internal interface, OS-RNG signing,
 //! hybrid Ed25519 + ML-DSA authorization (PQ-03) and private-key storage (PQ-05).
 //! Verification returns `false` on any malformed input and never panics.
+//!
+//! Secret-key handling: the wrapper wipes its own copy of the secret key, and the
+//! parsed `fips204` private key is zeroized on drop. Rust cannot guarantee that
+//! by-value copies made across the dependency boundary or by the compiler are erased,
+//! and `keygen_from_seed` returns the secret key to the caller, who owns wiping it.
+//! The wallet/keystore boundary (PQ-05) must be reviewed before handling real keys.
 
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
+use zeroize::Zeroizing;
 
 /// FIPS 204 ML-DSA-65 public key length in bytes.
 pub const PUBLIC_KEY_BYTES: usize = 1_952;
@@ -83,8 +90,11 @@ pub fn sign_with_rnd(
     if ctx.len() > MAX_CONTEXT_BYTES {
         return Err(MlDsa65Error::ContextTooLong { len: ctx.len() });
     }
-    let sk_bytes = to_array::<SECRET_KEY_BYTES>("secret key", secret_key)?;
-    let sk = ml_dsa_65::PrivateKey::try_from_bytes(sk_bytes).map_err(MlDsa65Error::InvalidKey)?;
+    // The wrapper-owned copy is wiped on drop, including on error paths.
+    // `try_from_bytes` takes the array by value; that argument copy belongs to the
+    // dependency boundary and is not covered here (see module docs).
+    let sk_bytes = Zeroizing::new(to_array::<SECRET_KEY_BYTES>("secret key", secret_key)?);
+    let sk = ml_dsa_65::PrivateKey::try_from_bytes(*sk_bytes).map_err(MlDsa65Error::InvalidKey)?;
     sk.try_sign_with_seed(rnd, message, ctx)
         .map_err(MlDsa65Error::SigningFailed)
 }
