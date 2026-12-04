@@ -3197,6 +3197,7 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "pulsedag-core",
+ "pulsedag-crypto",
  "rand 0.8.6",
  "reqwest",
  "serde",

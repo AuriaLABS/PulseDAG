@@ -2,6 +2,7 @@
 
 mod backup_verification;
 mod deterministic;
+mod hybrid;
 mod keystore;
 mod keystore_crypto;
 mod keystore_persistence;
@@ -40,6 +41,10 @@ pub use deterministic::{
     WalletDeterministicError, WalletNetworkContext, WALLET_DERIVATION_DOMAIN,
     WALLET_DERIVATION_MAX_INDEX, WALLET_DERIVATION_VERSION, WALLET_MNEMONIC_WORDS,
     WALLET_NETWORK_COMPONENTS,
+};
+pub use hybrid::{
+    derive_wallet_hybrid_key, derive_wallet_hybrid_key_from_seed, WalletHybridDerivedKey,
+    WALLET_HYBRID_DERIVATION_VERSION,
 };
 pub use keystore::{
     WalletCipherMetadata, WalletKdfMetadata, WalletKeystoreEnvelope, WalletKeystoreFormatError,

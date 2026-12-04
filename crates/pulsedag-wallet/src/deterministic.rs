@@ -246,7 +246,10 @@ fn validate_metadata(field: &'static str, value: &str) -> Result<(), WalletDeter
     Ok(())
 }
 
-fn validate_index(field: &'static str, value: u32) -> Result<(), WalletDeterministicError> {
+pub(crate) fn validate_index(
+    field: &'static str,
+    value: u32,
+) -> Result<(), WalletDeterministicError> {
     if value > WALLET_DERIVATION_MAX_INDEX {
         return Err(WalletDeterministicError::IndexOutOfRange(field));
     }
@@ -260,7 +263,19 @@ fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
 }
 
 fn derive_slip10_ed25519(seed: &[u8; 64], components: &[u32]) -> Zeroizing<[u8; 32]> {
-    let master = hmac_sha512(ED25519_SLIP10_SEED, seed);
+    derive_hardened_hmac_chain(ED25519_SLIP10_SEED, seed, components)
+}
+
+/// SLIP-0010-style hardened HMAC-SHA512 chain. `master_label` selects an
+/// independent tree: `"ed25519 seed"` is standard SLIP-0010 Ed25519; other labels
+/// (for example the ML-DSA-65 tree in `hybrid.rs`) use the same child function
+/// purely as a PRF chain. Intermediates are zeroized.
+pub(crate) fn derive_hardened_hmac_chain(
+    master_label: &[u8],
+    seed: &[u8; 64],
+    components: &[u32],
+) -> Zeroizing<[u8; 32]> {
+    let master = hmac_sha512(master_label, seed);
     let mut key = Zeroizing::new([0u8; 32]);
     let mut chain_code = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&master[..32]);
