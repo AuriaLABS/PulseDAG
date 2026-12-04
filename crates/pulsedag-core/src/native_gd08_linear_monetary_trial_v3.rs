@@ -2806,8 +2806,7 @@ mod tests {
                     .accepted
             })
             .unwrap();
-        let wrong =
-            build_block_envelope_v3(CHAIN, wrong_header, b4.transactions.clone()).unwrap();
+        let wrong = build_block_envelope_v3(CHAIN, wrong_header, b4.transactions.clone()).unwrap();
         let mut wrong_corpus = corpus.clone();
         wrong_corpus.remove(&b4.hash);
         wrong_corpus.insert(wrong.hash.clone(), wrong.clone());
