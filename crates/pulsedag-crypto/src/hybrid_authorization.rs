@@ -7,7 +7,7 @@
 //! This module is a pure primitive. It is not wired into consensus, transaction
 //! admission or wallets, and it does not define the canonical message encoding (PQ-04).
 
-use ed25519_dalek::{Signature as Ed25519Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature as Ed25519Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::ml_dsa_65;
 
@@ -52,10 +52,13 @@ pub fn verify_hybrid(
     let Ok(vk) = VerifyingKey::from_bytes(ed25519_public) else {
         return false;
     };
+    // `verify_strict` rejects weak (small-order) public keys and small-order R. Plain
+    // `verify` accepts a trivial forgery under the identity key, which would reduce
+    // this AND rule to ML-DSA-only authorization.
     let ed_ok = vk
-        .verify(message, &Ed25519Signature::from_bytes(&signature.ed25519))
+        .verify_strict(message, &Ed25519Signature::from_bytes(&signature.ed25519))
         .is_ok();
-    // Evaluate both branches unconditionally so timing does not reveal which one failed.
+    // No constant-time guarantee: malformed inputs fail on early, distinguishable paths.
     let pq_ok = ml_dsa_65::verify(
         ml_dsa_65_public,
         message,
@@ -125,6 +128,32 @@ mod tests {
         let mut other_chain = b"chain-B|".to_vec();
         other_chain.extend_from_slice(MSG);
         assert!(!verify_hybrid(&ed_pub, &pq_pub, &other_chain, &sig));
+    }
+
+    #[test]
+    fn weak_ed25519_key_forgery_cannot_ride_on_a_valid_pq_signature() {
+        use ed25519_dalek::Verifier;
+        // Identity point as public key; R = identity, S = 0. This verifies under
+        // non-strict Ed25519 for any message, without knowing any secret.
+        let mut weak_pk = [0u8; 32];
+        weak_pk[0] = 1;
+        let mut forged = [0u8; 64];
+        forged[0] = 1;
+        let vk = VerifyingKey::from_bytes(&weak_pk).expect("identity decodes");
+        assert!(
+            vk.verify(MSG, &Ed25519Signature::from_bytes(&forged))
+                .is_ok(),
+            "precondition: plain verify accepts the forgery, so this test exercises the bypass"
+        );
+
+        let (_, _, pq_sec, pq_pub) = keys();
+        let pq_sig =
+            ml_dsa_65::sign_with_rnd(&pq_sec, &[0u8; 32], MSG, HYBRID_AUTH_CONTEXT_V1).unwrap();
+        let sig = HybridAuthSignature {
+            ed25519: forged,
+            ml_dsa_65: pq_sig.to_vec(),
+        };
+        assert!(!verify_hybrid(&weak_pk, &pq_pub, MSG, &sig));
     }
 
     #[test]
