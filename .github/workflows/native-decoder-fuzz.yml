@@ -1,7 +1,7 @@
 name: "Native decoder fuzz smoke (ENG-02)"
 on:
   pull_request:
-    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p]
+    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p, test/fuzz-header-v3-p2p-carriers]
     paths:
       - "crates/pulsedag-core/**"
       - "crates/pulsedag-p2p/**"
@@ -29,6 +29,10 @@ jobs:
             max_len: 65536
           - target: p2p_carriers
             max_len: 131072
+          - target: p2p_sessions
+            max_len: 4096
+          - target: getblock_candidate
+            max_len: 2097152
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-06-15
     steps:
