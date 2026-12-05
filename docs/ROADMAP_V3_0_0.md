@@ -18,6 +18,22 @@ First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), P
 
 See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
+## Parallel engineering objectives — 2026-12-05
+
+Owner-requested maintainability and security work, tracked in the first-network cleanup and delivery programme (#1524, #1468). These objectives do not replace consensus, PQC, native recovery or launch gates.
+
+| Objective | Priority | Proposed engineering target |
+| --- | --- | --- |
+| [ENG-01 — P2P and daemon modularization](https://github.com/AuriaLABS/PulseDAG/issues/1621) | P1 | Initial extraction by 2027-01-15; complete before 2027-03-12 integration freeze. |
+| [ENG-02 — Native codec and P2P cargo-fuzz](https://github.com/AuriaLABS/PulseDAG/issues/1622) | P0 / T0 | Initial harness by 2027-01-15; final format and P2P evidence by 2027-02-26. |
+| [ENG-03 — Subsystem CI consolidation](https://github.com/AuriaLABS/PulseDAG/issues/1623) | P1 | Inventory by 2026-12-18; phased rollout by 2027-02-12. |
+
+- ENG-01: extract bootnode/discovery, sync/GetBlock and gossip/relay responsibilities from the P2P library and split daemon startup, services and lifecycle from its entrypoint. Preserve public interfaces, authentication, bounded resources, wire behavior and startup/shutdown semantics; use small reviewed PRs and existing recovery regressions.
+- ENG-02: isolate pinned cargo-fuzz/libFuzzer harnesses for the actual native canonical binary decoder and untrusted P2P messages, including GetBlock framing. Seed with golden and malformed vectors; enforce bounded decoding, round-trip and fail-closed invariants. Require exact-candidate PR smoke and longer campaign evidence with reproducible crash artifacts and no unresolved reproducible crashes, hangs or unbounded allocation before testnet GO.
+- ENG-03: consolidate into a small set of subsystem workflows (quality/build, consensus/monetary/crypto, network/recovery, storage/checkpoints, wallet/API, security/release) where practical. Preserve all required checks, independent security gates, named tests, OS/toolchain matrices, evidence artifacts and scheduled long tests. Retire old workflows only after old/new parity and branch-protection validation; report measured runner usage and latency.
+
+These are proposed delivery dates, not launch authorization. The conditional public-testnet target remains 2027-03-31; unresolved T0 failures require NO-GO. Testnet and mainnet remain NO-GO, monetary mining OFF and contracts INACTIVE.
+
 ## Rebaselined first-network delivery targets — 2026-12-04
 
 The original 2026-12-06/08/15/20 checkpoints and December 31 public launch target are superseded by this conditional engineering estimate. Mandatory hybrid monetary authorization from genesis adds consensus-critical implementation, wallet, resource limits and checkpoint work. Do not build an Ed25519-only public writer as an interim product.
