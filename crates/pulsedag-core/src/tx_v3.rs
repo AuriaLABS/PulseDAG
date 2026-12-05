@@ -885,7 +885,8 @@ mod tests {
         let mut invalid = tx.clone();
         invalid.inputs[1].signature = tx.inputs[0].signature.clone();
         assert!(
-            apply_dormant_hybrid_utxo_spend_v3(&invalid, &testnet(), &mut view, &eligible, 2).is_err()
+            apply_dormant_hybrid_utxo_spend_v3(&invalid, &testnet(), &mut view, &eligible, 2)
+                .is_err()
         );
         assert_eq!(format!("{view:?}"), initial);
 
