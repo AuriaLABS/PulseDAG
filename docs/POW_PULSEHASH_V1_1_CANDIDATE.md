@@ -91,8 +91,21 @@ expectation; last-byte chi-squared 234.7 (255 d.o.f.).
 | `pulsedag-v3-pulsehash-test` | 18446744073709551615 | `5dc56fea9215c6519069b8e657de330475266c5c74d86d36c4adb9a24e0d419f` |
 | `pulsedag-other` | 42 | `eed3db4b8646808ecd30d9a27f18cf1c64e1ce11d2aa8f3b3067b52af31b5ed9` |
 
-These detect accidental changes only. Selection requires an independent implementation that
-reproduces them from this document alone.
+`scripts/pulsehash_v1_1_oracle.py` is an independent pure-Python implementation written from
+this document (own Keccak-p[1600,12] and TurboSHAKE256, no shared code). It reproduces the three
+pins above and generated the ten golden algorithm vectors in
+`docs/fixtures/pulsehash_v1_1_vectors.json` (empty, 135/136/300-byte preimages across the
+TurboSHAKE rate boundary, max nonce, nonce bit flip, other chain, length-prefixed chain ids).
+The Rust test `matches_independent_python_oracle_vectors` checks all ten. The oracle also checks
+its TurboSHAKE256 core against the RFC 9861 test vector:
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --self-test docs/fixtures/pulsehash_v1_1_vectors.json
+```
+
+These are algorithm vectors, not consensus vectors. Still missing for the POW-01 checklist: target
+boundary, mutated header/parent order and old-work rejection at consensus level, and an ARM64
+cross-check.
 
 ## Known trade-offs and open items
 

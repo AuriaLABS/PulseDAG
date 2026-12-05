@@ -1,0 +1,78 @@
+{
+  "algorithm": "pulsehash-v1.1",
+  "kind": "algorithm vectors (not consensus vectors)",
+  "generator": "scripts/pulsehash_v1_1_oracle.py (independent pure-Python implementation from docs/POW_PULSEHASH_V1_1_CANDIDATE.md)",
+  "note": "nonce is a decimal string; digest is compared to targets as a 256-bit big-endian integer",
+  "vectors": [
+    {
+      "name": "pinned-0",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "0",
+      "digest": "0e90241551db24aaa9f147cb0f7f824c89abecc3f60ebf6e0dd8b097da289758"
+    },
+    {
+      "name": "pinned-max-nonce",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "18446744073709551615",
+      "digest": "5dc56fea9215c6519069b8e657de330475266c5c74d86d36c4adb9a24e0d419f"
+    },
+    {
+      "name": "pinned-other-chain",
+      "chain_id": "pulsedag-other",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "42",
+      "digest": "eed3db4b8646808ecd30d9a27f18cf1c64e1ce11d2aa8f3b3067b52af31b5ed9"
+    },
+    {
+      "name": "empty-preimage",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "",
+      "nonce": "0",
+      "digest": "310f57cef05ec6ba59bdd3942fcadd1f650bc28e8b38398cc7b0d7ba918e32fe"
+    },
+    {
+      "name": "preimage-135-bytes",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6ad",
+      "nonce": "7",
+      "digest": "6b1b6b33d2f7f40fb321469b36ba8cc73c2860b938dcd6d673b3c8bd13355a04"
+    },
+    {
+      "name": "preimage-136-bytes-rate",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4",
+      "nonce": "7",
+      "digest": "1e5508a6b11ed7be01e79a247a682debf50dd0ea676e6d26d7cf4af00cb9a0eb"
+    },
+    {
+      "name": "preimage-300-bytes",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930",
+      "nonce": "7",
+      "digest": "c68096c7909e5e9a7578b3112a22e4d24389c8d76b0db6cf19f2b6e9533399f2"
+    },
+    {
+      "name": "nonce-bit-flip",
+      "chain_id": "pulsedag-v3-pulsehash-test",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "1",
+      "digest": "0c7906b34d71b43a7d6db49323bfd5da316d6a80d1e24c7de6e31958240c613a"
+    },
+    {
+      "name": "chain-id-prefix-a",
+      "chain_id": "a",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "0",
+      "digest": "c44b2a226625c35230cc3b040d8299a4526c6d84d923953fdf252c277098ef40"
+    },
+    {
+      "name": "chain-id-prefix-ab",
+      "chain_id": "ab",
+      "pre_pow_hex": "50756c73654441473a50756c7365486173683a76313a746573742d707265696d616765",
+      "nonce": "0",
+      "digest": "2381e18f0262208d79aa3dcd13cd499c74c0ad79b236963c88f73ef7e2978884"
+    }
+  ]
+}
