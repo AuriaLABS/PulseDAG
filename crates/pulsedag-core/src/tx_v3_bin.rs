@@ -1,0 +1,666 @@
+//! Canonical tagged binary v3 transaction codec (PQ-04 D8 proposal, #1601, #1608).
+//!
+//! **Additive and non-activating.** This module does not change `signing_message_v3`,
+//! `compute_txid_v3` or `compute_wtxid_v3` in `tx_v3.rs`; switching consensus to these
+//! bytes is a separate, reviewed step. Nothing here is wired into mempool, blocks,
+//! relay or storage.
+//!
+//! Wire layout (`TxV3Bin`), all integers little-endian:
+//!
+//! | field | bytes |
+//! |---|---|
+//! | version | u32 (= 3) |
+//! | input_count | u16, 1 ..= [`MAX_INPUTS_V3_BIN`] |
+//! | inputs | input_count × [`INPUT_RECORD_BYTES`] |
+//! | output_count | u16, 1 ..= [`MAX_OUTPUTS_V3_BIN`] |
+//! | outputs | output_count × [`OUTPUT_RECORD_BYTES`] |
+//! | fee, nonce | u64, u64 |
+//!
+//! Input record: prev_txid (32), prev_index (u32), auth_suite (u8 = 0x01),
+//! Ed25519 public key (32), ML-DSA-65 public key (1,952), Ed25519 signature (64),
+//! ML-DSA-65 signature (3,309).
+//!
+//! Output record: address_kind (u8 = 0x01, `pulseq` v0), commitment (32), amount (u64).
+//! A classical `pulse1` output cannot be represented (PQ-07 by construction).
+//!
+//! Records have a fixed size per tag, so the decoder checks the exact total length
+//! before decoding any record and never allocates from untrusted counts beyond the caps.
+
+use std::collections::HashSet;
+
+use sha2::{Digest, Sha256};
+
+use crate::{
+    decode_hybrid_public_key_v1, decode_hybrid_signature_v1, decode_pq_address_v1,
+    encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+    errors::PulseError,
+    pq_address_from_commitment_v1,
+    tx_v3::{ChainBindingV3, GENESIS_HASH_BYTES_V3},
+    types::{OutPoint, Transaction, TxInput, TxOutput},
+    ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, ML_DSA_65_PUBLIC_KEY_BYTES,
+    ML_DSA_65_SIGNATURE_BYTES, TRANSACTION_VERSION_V3,
+};
+
+/// `auth_suite` tag: hybrid Ed25519 AND ML-DSA-65, version 1. Only defined value.
+pub const AUTH_SUITE_HYBRID_ED25519_ML_DSA_65_V1: u8 = 0x01;
+/// `address_kind` tag: `pulseq` v0 SHA3-256 commitment. Only defined value.
+pub const ADDRESS_KIND_PULSEQ_V0: u8 = 0x01;
+
+const TXID_BYTES: usize = 32;
+const COMMITMENT_BYTES: usize = 32;
+
+/// 32 + 4 + 1 + 32 + 1,952 + 64 + 3,309.
+pub const INPUT_RECORD_BYTES: usize = TXID_BYTES
+    + 4
+    + 1
+    + ED25519_PUBLIC_KEY_BYTES
+    + ML_DSA_65_PUBLIC_KEY_BYTES
+    + ED25519_SIGNATURE_BYTES
+    + ML_DSA_65_SIGNATURE_BYTES;
+/// 1 + 32 + 8.
+pub const OUTPUT_RECORD_BYTES: usize = 1 + COMMITMENT_BYTES + 8;
+
+/// **Provisional** cap pending PQ-10 resource policy. Bounds parser allocation.
+pub const MAX_INPUTS_V3_BIN: u16 = 64;
+/// **Provisional** cap pending PQ-10 resource policy. Bounds parser allocation.
+pub const MAX_OUTPUTS_V3_BIN: u16 = 256;
+
+const HEADER_BYTES: usize = 4 + 2;
+const TRAILER_BYTES: usize = 8 + 8;
+
+const UNSIGNED_TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:unsigned-tx:v3:bin1";
+const TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:tx:v3:bin1";
+
+fn codec_error(reason: impl std::fmt::Display) -> PulseError {
+    PulseError::InvalidTransaction(format!("transaction/binary v3: {reason}"))
+}
+
+/// Exact wire size for the given counts.
+pub fn transaction_v3_bin_len(input_count: usize, output_count: usize) -> usize {
+    HEADER_BYTES
+        + input_count * INPUT_RECORD_BYTES
+        + 2
+        + output_count * OUTPUT_RECORD_BYTES
+        + TRAILER_BYTES
+}
+
+/// Largest transaction the provisional caps allow.
+pub fn max_transaction_v3_bin_len() -> usize {
+    transaction_v3_bin_len(
+        usize::from(MAX_INPUTS_V3_BIN),
+        usize::from(MAX_OUTPUTS_V3_BIN),
+    )
+}
+
+/// Validated, byte-level view of one input.
+struct InputParts {
+    prev_txid: [u8; TXID_BYTES],
+    prev_index: u32,
+    ed25519_public: Vec<u8>,
+    ml_dsa_65_public: Vec<u8>,
+}
+
+fn parse_txid_hex(txid: &str) -> Result<[u8; TXID_BYTES], PulseError> {
+    if txid.len() != TXID_BYTES * 2
+        || !txid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(codec_error(
+            "previous txid must be 64 lowercase hex characters",
+        ));
+    }
+    let bytes = hex::decode(txid).map_err(codec_error)?;
+    Ok(bytes
+        .try_into()
+        .expect("64 hex characters decode to 32 bytes"))
+}
+
+fn check_counts(inputs: usize, outputs: usize) -> Result<(), PulseError> {
+    if inputs == 0 || inputs > usize::from(MAX_INPUTS_V3_BIN) {
+        return Err(codec_error(format!(
+            "input count {inputs} outside 1..={MAX_INPUTS_V3_BIN}"
+        )));
+    }
+    if outputs == 0 || outputs > usize::from(MAX_OUTPUTS_V3_BIN) {
+        return Err(codec_error(format!(
+            "output count {outputs} outside 1..={MAX_OUTPUTS_V3_BIN}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates the parts shared by the signed wire bytes and the unsigned preimage.
+fn validated_inputs(tx: &Transaction) -> Result<Vec<InputParts>, PulseError> {
+    if tx.version != TRANSACTION_VERSION_V3 {
+        return Err(codec_error(format!(
+            "version must be {TRANSACTION_VERSION_V3}, got {}",
+            tx.version
+        )));
+    }
+    check_counts(tx.inputs.len(), tx.outputs.len())?;
+    let mut seen = HashSet::with_capacity(tx.inputs.len());
+    let mut parts = Vec::with_capacity(tx.inputs.len());
+    for input in &tx.inputs {
+        let prev_txid = parse_txid_hex(&input.previous_output.txid)?;
+        if !seen.insert((prev_txid, input.previous_output.index)) {
+            return Err(codec_error("duplicate previous outpoint"));
+        }
+        let keys = decode_hybrid_public_key_v1(&input.public_key)?;
+        parts.push(InputParts {
+            prev_txid,
+            prev_index: input.previous_output.index,
+            ed25519_public: keys.ed25519,
+            ml_dsa_65_public: keys.ml_dsa_65,
+        });
+    }
+    Ok(parts)
+}
+
+fn output_commitment(output: &TxOutput) -> Result<[u8; COMMITMENT_BYTES], PulseError> {
+    let commitment = decode_pq_address_v1(&output.address)?;
+    if commitment == [0u8; COMMITMENT_BYTES] {
+        return Err(codec_error("zero output commitment"));
+    }
+    Ok(commitment)
+}
+
+fn put_count(out: &mut Vec<u8>, count: usize) {
+    out.extend_from_slice(
+        &u16::try_from(count)
+            .expect("count checked against cap")
+            .to_le_bytes(),
+    );
+}
+
+fn put_outputs(out: &mut Vec<u8>, tx: &Transaction) -> Result<(), PulseError> {
+    put_count(out, tx.outputs.len());
+    for output in &tx.outputs {
+        out.push(ADDRESS_KIND_PULSEQ_V0);
+        out.extend_from_slice(&output_commitment(output)?);
+        out.extend_from_slice(&output.amount.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Encodes a signed v3 transaction as canonical `TxV3Bin` wire bytes.
+pub fn encode_transaction_v3_bin(tx: &Transaction) -> Result<Vec<u8>, PulseError> {
+    let parts = validated_inputs(tx)?;
+    let mut out = Vec::with_capacity(transaction_v3_bin_len(tx.inputs.len(), tx.outputs.len()));
+    out.extend_from_slice(&tx.version.to_le_bytes());
+    put_count(&mut out, parts.len());
+    for (input, part) in tx.inputs.iter().zip(&parts) {
+        let signature = decode_hybrid_signature_v1(&input.signature)?;
+        out.extend_from_slice(&part.prev_txid);
+        out.extend_from_slice(&part.prev_index.to_le_bytes());
+        out.push(AUTH_SUITE_HYBRID_ED25519_ML_DSA_65_V1);
+        out.extend_from_slice(&part.ed25519_public);
+        out.extend_from_slice(&part.ml_dsa_65_public);
+        out.extend_from_slice(&signature.ed25519);
+        out.extend_from_slice(&signature.ml_dsa_65);
+    }
+    put_outputs(&mut out, tx)?;
+    out.extend_from_slice(&tx.fee.to_le_bytes());
+    out.extend_from_slice(&tx.nonce.to_le_bytes());
+    debug_assert_eq!(
+        out.len(),
+        transaction_v3_bin_len(tx.inputs.len(), tx.outputs.len())
+    );
+    Ok(out)
+}
+
+fn put_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(
+        &u32::try_from(bytes.len())
+            .expect("length exceeds u32::MAX")
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(bytes);
+}
+
+fn put_binding(out: &mut Vec<u8>, domain: &[u8], binding: &ChainBindingV3) {
+    put_len_prefixed(out, domain);
+    put_len_prefixed(out, binding.chain_id().as_bytes());
+    out.extend_from_slice(binding.genesis_hash());
+}
+
+/// D8 signing preimage: binary fields without signatures, bound to chain and genesis.
+pub fn signing_message_v3_bin(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+) -> Result<Vec<u8>, PulseError> {
+    let parts = validated_inputs(tx)?;
+    let mut out = Vec::with_capacity(
+        64 + GENESIS_HASH_BYTES_V3
+            + parts.len()
+                * (INPUT_RECORD_BYTES - ED25519_SIGNATURE_BYTES - ML_DSA_65_SIGNATURE_BYTES)
+            + tx.outputs.len() * OUTPUT_RECORD_BYTES
+            + 32,
+    );
+    put_binding(&mut out, UNSIGNED_TX_V3_BIN_DOMAIN, binding);
+    out.extend_from_slice(&tx.version.to_le_bytes());
+    put_count(&mut out, parts.len());
+    for part in &parts {
+        out.extend_from_slice(&part.prev_txid);
+        out.extend_from_slice(&part.prev_index.to_le_bytes());
+        out.push(AUTH_SUITE_HYBRID_ED25519_ML_DSA_65_V1);
+        out.extend_from_slice(&part.ed25519_public);
+        out.extend_from_slice(&part.ml_dsa_65_public);
+    }
+    put_outputs(&mut out, tx)?;
+    out.extend_from_slice(&tx.fee.to_le_bytes());
+    out.extend_from_slice(&tx.nonce.to_le_bytes());
+    Ok(out)
+}
+
+/// D8 transaction identity: SHA-256 of [`signing_message_v3_bin`].
+pub fn compute_txid_v3_bin(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+) -> Result<String, PulseError> {
+    Ok(hex::encode(Sha256::digest(signing_message_v3_bin(
+        tx, binding,
+    )?)))
+}
+
+/// D8 witness identity: SHA-256 of the bin1 domain, chain binding and wire bytes.
+pub fn compute_wtxid_v3_bin(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+) -> Result<String, PulseError> {
+    let wire = encode_transaction_v3_bin(tx)?;
+    let mut preimage = Vec::with_capacity(64 + GENESIS_HASH_BYTES_V3 + wire.len());
+    put_binding(&mut preimage, TX_V3_BIN_DOMAIN, binding);
+    preimage.extend_from_slice(&wire);
+    Ok(hex::encode(Sha256::digest(preimage)))
+}
+
+/// Bounds-checked cursor over the wire bytes. Every read is length-checked.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], PulseError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or_else(|| codec_error("truncated"))?;
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], PulseError> {
+        Ok(self
+            .take(N)?
+            .try_into()
+            .expect("take returns exactly N bytes"))
+    }
+    fn u8(&mut self) -> Result<u8, PulseError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, PulseError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+    fn u32(&mut self) -> Result<u32, PulseError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+    fn u64(&mut self) -> Result<u64, PulseError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+}
+
+/// Decodes canonical `TxV3Bin` wire bytes.
+///
+/// Order (D8): header and counts, exact total length, then records. Unknown tags,
+/// duplicate outpoints, zero commitments and any length other than the exact one
+/// are rejected. The returned transaction's `txid` field is empty: identities depend
+/// on the chain binding and are computed by the caller.
+pub fn decode_transaction_v3_bin(bytes: &[u8]) -> Result<Transaction, PulseError> {
+    if bytes.len() > max_transaction_v3_bin_len() {
+        return Err(codec_error("exceeds maximum transaction size"));
+    }
+    let mut r = Reader { bytes, pos: 0 };
+    let version = r.u32()?;
+    if version != TRANSACTION_VERSION_V3 {
+        return Err(codec_error(format!(
+            "version must be {TRANSACTION_VERSION_V3}, got {version}"
+        )));
+    }
+    let input_count = usize::from(r.u16()?);
+    if input_count == 0 || input_count > usize::from(MAX_INPUTS_V3_BIN) {
+        return Err(codec_error(format!(
+            "input count {input_count} outside 1..={MAX_INPUTS_V3_BIN}"
+        )));
+    }
+    let output_count_at = HEADER_BYTES + input_count * INPUT_RECORD_BYTES;
+    let output_count = match bytes.get(output_count_at..output_count_at + 2) {
+        Some(b) => usize::from(u16::from_le_bytes([b[0], b[1]])),
+        None => return Err(codec_error("truncated")),
+    };
+    check_counts(input_count, output_count)?;
+    let expected = transaction_v3_bin_len(input_count, output_count);
+    if bytes.len() != expected {
+        return Err(codec_error(format!(
+            "length {} does not match exact size {expected}",
+            bytes.len()
+        )));
+    }
+
+    let mut seen = HashSet::with_capacity(input_count);
+    let mut inputs = Vec::with_capacity(input_count);
+    for _ in 0..input_count {
+        let prev_txid: [u8; TXID_BYTES] = r.array()?;
+        let prev_index = r.u32()?;
+        let suite = r.u8()?;
+        if suite != AUTH_SUITE_HYBRID_ED25519_ML_DSA_65_V1 {
+            return Err(codec_error(format!("unknown auth_suite 0x{suite:02x}")));
+        }
+        if !seen.insert((prev_txid, prev_index)) {
+            return Err(codec_error("duplicate previous outpoint"));
+        }
+        let ed_public = r.take(ED25519_PUBLIC_KEY_BYTES)?;
+        let ml_public = r.take(ML_DSA_65_PUBLIC_KEY_BYTES)?;
+        let ed_signature = r.take(ED25519_SIGNATURE_BYTES)?;
+        let ml_signature = r.take(ML_DSA_65_SIGNATURE_BYTES)?;
+        inputs.push(TxInput {
+            previous_output: OutPoint {
+                txid: hex::encode(prev_txid),
+                index: prev_index,
+            },
+            public_key: encode_hybrid_public_key_v1(ed_public, ml_public)?,
+            signature: encode_hybrid_signature_v1(ed_signature, ml_signature)?,
+        });
+    }
+
+    let _ = r.u16()?; // output_count, already validated above
+    let mut outputs = Vec::with_capacity(output_count);
+    for _ in 0..output_count {
+        let kind = r.u8()?;
+        if kind != ADDRESS_KIND_PULSEQ_V0 {
+            return Err(codec_error(format!("unknown address_kind 0x{kind:02x}")));
+        }
+        let commitment: [u8; COMMITMENT_BYTES] = r.array()?;
+        if commitment == [0u8; COMMITMENT_BYTES] {
+            return Err(codec_error("zero output commitment"));
+        }
+        outputs.push(TxOutput {
+            address: pq_address_from_commitment_v1(&commitment),
+            amount: r.u64()?,
+        });
+    }
+    let fee = r.u64()?;
+    let nonce = r.u64()?;
+    debug_assert_eq!(r.pos, bytes.len());
+
+    Ok(Transaction {
+        txid: String::new(),
+        version,
+        inputs,
+        outputs,
+        fee,
+        nonce,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address(byte: u8) -> String {
+        pq_address_from_commitment_v1(&[byte; COMMITMENT_BYTES])
+    }
+
+    fn input(txid_byte: &str, index: u32, key_byte: u8) -> TxInput {
+        TxInput {
+            previous_output: OutPoint {
+                txid: txid_byte.repeat(32),
+                index,
+            },
+            public_key: encode_hybrid_public_key_v1(
+                &[key_byte; ED25519_PUBLIC_KEY_BYTES],
+                &[key_byte.wrapping_add(1); ML_DSA_65_PUBLIC_KEY_BYTES],
+            )
+            .unwrap(),
+            signature: encode_hybrid_signature_v1(
+                &[key_byte.wrapping_add(2); ED25519_SIGNATURE_BYTES],
+                &[key_byte.wrapping_add(3); ML_DSA_65_SIGNATURE_BYTES],
+            )
+            .unwrap(),
+        }
+    }
+
+    /// 1 input, 2 outputs. Keys and signatures are placeholder bytes: the codec does
+    /// not verify signatures (that is `verify_transaction_authorization_v3`).
+    fn sample() -> Transaction {
+        Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![input("11", 2, 0x20)],
+            outputs: vec![
+                TxOutput {
+                    address: address(0x44),
+                    amount: 42,
+                },
+                TxOutput {
+                    address: address(0x55),
+                    amount: 7,
+                },
+            ],
+            fee: 3,
+            nonce: 9,
+        }
+    }
+
+    fn binding() -> ChainBindingV3 {
+        ChainBindingV3::new("pulsedag-testnet-v3", [0xab; GENESIS_HASH_BYTES_V3]).unwrap()
+    }
+
+    fn assert_codec_error(result: Result<Transaction, PulseError>, expected: &str) {
+        match result {
+            Err(PulseError::InvalidTransaction(message)) => {
+                assert!(message.contains(expected), "unexpected error: {message}")
+            }
+            other => panic!("expected error containing {expected:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_sizes_match_the_specification() {
+        assert_eq!(INPUT_RECORD_BYTES, 5_394);
+        assert_eq!(OUTPUT_RECORD_BYTES, 41);
+        assert_eq!(transaction_v3_bin_len(1, 2), 5_500);
+    }
+
+    #[test]
+    fn round_trip_is_exact_in_both_directions() {
+        let tx = sample();
+        let wire = encode_transaction_v3_bin(&tx).unwrap();
+        assert_eq!(wire.len(), transaction_v3_bin_len(1, 2));
+        let decoded = decode_transaction_v3_bin(&wire).unwrap();
+        // `Transaction` has no PartialEq; Debug covers every field.
+        assert_eq!(format!("{decoded:?}"), format!("{tx:?}"));
+        assert_eq!(encode_transaction_v3_bin(&decoded).unwrap(), wire);
+    }
+
+    #[test]
+    fn binary_is_about_half_the_textual_encoding() {
+        let tx = sample();
+        let binary = encode_transaction_v3_bin(&tx).unwrap().len();
+        let textual = crate::canonical_transaction_bytes_v3(&tx, &binding())
+            .unwrap()
+            .len();
+        assert!(
+            binary * 2 < textual + 200,
+            "binary {binary} vs textual {textual}"
+        );
+    }
+
+    #[test]
+    fn ids_are_bound_and_txid_ignores_signatures() {
+        let tx = sample();
+        let mut resigned = tx.clone();
+        resigned.inputs[0] = TxInput {
+            signature: encode_hybrid_signature_v1(
+                &[0x77; ED25519_SIGNATURE_BYTES],
+                &[0x78; ML_DSA_65_SIGNATURE_BYTES],
+            )
+            .unwrap(),
+            ..resigned.inputs[0].clone()
+        };
+        assert_eq!(
+            compute_txid_v3_bin(&tx, &binding()).unwrap(),
+            compute_txid_v3_bin(&resigned, &binding()).unwrap()
+        );
+        assert_ne!(
+            compute_wtxid_v3_bin(&tx, &binding()).unwrap(),
+            compute_wtxid_v3_bin(&resigned, &binding()).unwrap()
+        );
+        let other =
+            ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap();
+        assert_ne!(
+            compute_txid_v3_bin(&tx, &binding()).unwrap(),
+            compute_txid_v3_bin(&tx, &other).unwrap()
+        );
+        assert_ne!(
+            compute_wtxid_v3_bin(&tx, &binding()).unwrap(),
+            compute_wtxid_v3_bin(&tx, &other).unwrap()
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_every_malformed_form() {
+        let wire = encode_transaction_v3_bin(&sample()).unwrap();
+        let input_at = HEADER_BYTES;
+        let output_count_at = HEADER_BYTES + INPUT_RECORD_BYTES;
+        let output_at = output_count_at + 2;
+
+        let mut w = wire.clone();
+        w[0] = 2;
+        assert_codec_error(decode_transaction_v3_bin(&w), "version");
+
+        let mut w = wire.clone();
+        w[4..6].copy_from_slice(&0u16.to_le_bytes());
+        assert_codec_error(decode_transaction_v3_bin(&w), "input count 0");
+
+        let mut w = wire.clone();
+        w[4..6].copy_from_slice(&(MAX_INPUTS_V3_BIN + 1).to_le_bytes());
+        assert_codec_error(decode_transaction_v3_bin(&w), "input count");
+
+        let mut w = wire.clone();
+        w[output_count_at..output_count_at + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert_codec_error(decode_transaction_v3_bin(&w), "output count 0");
+
+        assert_codec_error(decode_transaction_v3_bin(&wire[..wire.len() - 1]), "length");
+        let mut longer = wire.clone();
+        longer.push(0);
+        assert_codec_error(decode_transaction_v3_bin(&longer), "length");
+
+        let mut w = wire.clone();
+        w[input_at + TXID_BYTES + 4] = 0x02;
+        assert_codec_error(decode_transaction_v3_bin(&w), "auth_suite");
+
+        let mut w = wire.clone();
+        w[output_at] = 0x00;
+        assert_codec_error(decode_transaction_v3_bin(&w), "address_kind");
+
+        let mut w = wire.clone();
+        w[output_at + 1..output_at + 1 + COMMITMENT_BYTES].fill(0);
+        assert_codec_error(decode_transaction_v3_bin(&w), "zero output commitment");
+
+        assert_codec_error(decode_transaction_v3_bin(&[]), "truncated");
+        assert_codec_error(decode_transaction_v3_bin(&wire[..5]), "truncated");
+        assert_codec_error(
+            decode_transaction_v3_bin(&vec![0u8; max_transaction_v3_bin_len() + 1]),
+            "maximum",
+        );
+    }
+
+    #[test]
+    fn duplicate_outpoints_are_rejected_on_both_sides() {
+        let mut tx = sample();
+        tx.inputs.push(input("11", 2, 0x30));
+        assert!(encode_transaction_v3_bin(&tx).is_err());
+
+        tx.inputs[1].previous_output.index = 3;
+        let mut wire = encode_transaction_v3_bin(&tx).unwrap();
+        // Rewrite the second input's prev_index to collide with the first.
+        let second = HEADER_BYTES + INPUT_RECORD_BYTES + TXID_BYTES;
+        wire[second..second + 4].copy_from_slice(&2u32.to_le_bytes());
+        assert_codec_error(decode_transaction_v3_bin(&wire), "duplicate");
+    }
+
+    #[test]
+    fn encoder_rejects_non_canonical_transactions() {
+        let mut tx = sample();
+        tx.outputs[0].address = format!("pulse1{}", "ab".repeat(20));
+        assert!(encode_transaction_v3_bin(&tx).is_err(), "classical output");
+
+        let mut tx = sample();
+        tx.outputs[0].address = tx.outputs[0].address.to_ascii_uppercase();
+        assert!(encode_transaction_v3_bin(&tx).is_err(), "uppercase address");
+
+        let mut tx = sample();
+        tx.inputs[0].previous_output.txid = "AB".repeat(32);
+        assert!(encode_transaction_v3_bin(&tx).is_err(), "uppercase txid");
+
+        let mut tx = sample();
+        tx.version = 2;
+        assert!(encode_transaction_v3_bin(&tx).is_err(), "version");
+
+        let mut tx = sample();
+        tx.outputs.clear();
+        assert!(encode_transaction_v3_bin(&tx).is_err(), "no outputs");
+
+        let mut tx = sample();
+        tx.inputs[0].signature = "pqc1:00:00".into();
+        assert!(
+            encode_transaction_v3_bin(&tx).is_err(),
+            "malformed signature"
+        );
+    }
+
+    #[test]
+    fn truncations_and_random_bytes_never_panic() {
+        let wire = encode_transaction_v3_bin(&sample()).unwrap();
+        for len in 0..wire.len() {
+            assert!(
+                decode_transaction_v3_bin(&wire[..len]).is_err(),
+                "prefix {len}"
+            );
+        }
+        let mut state: u64 = 0x1608_d8d8_c0de_0001;
+        for _ in 0..2_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state % 6_000) as usize;
+            let bytes: Vec<u8> = (0..len)
+                .map(|i| (state.rotate_left((i % 64) as u32) >> 3) as u8)
+                .collect();
+            let _ = decode_transaction_v3_bin(&bytes);
+        }
+    }
+
+    /// Regression vector. Values from an independent Python re-encoding of the D8
+    /// layout (docs/PQ04_CANONICAL_V3_AUTHORIZATION.md); same author, so this pins
+    /// the bytes but is not third-party evidence.
+    #[test]
+    fn golden_d8_vector() {
+        let tx = sample();
+        let wire = encode_transaction_v3_bin(&tx).unwrap();
+        let signing = signing_message_v3_bin(&tx, &binding()).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(&wire)), GOLDEN_WIRE_SHA256);
+        assert_eq!(signing.len(), GOLDEN_SIGNING_LEN);
+        assert_eq!(compute_txid_v3_bin(&tx, &binding()).unwrap(), GOLDEN_TXID);
+        assert_eq!(compute_wtxid_v3_bin(&tx, &binding()).unwrap(), GOLDEN_WTXID);
+    }
+
+    const GOLDEN_WIRE_SHA256: &str =
+        "f12d980c431ba413edad43bc54a32a951ba685c6296aa4e7cb457410b1c5f51a";
+    const GOLDEN_SIGNING_LEN: usize = 2_214;
+    const GOLDEN_TXID: &str = "b6d3e2cebb7218a6568eeed4d5130497e77b987daf38556d2350e84345c93bdd";
+    const GOLDEN_WTXID: &str = "c2ae95db157ca90071b799015440d7b72c7acb8373d70fb37556b4c303692513";
+}
