@@ -649,6 +649,31 @@ mod tests {
         assert_ne!(id, compute_reward_claim_id_v3_bin(&claim, &other).unwrap());
     }
 
+    // Independent golden generated with Python stdlib struct.pack and hashlib
+    // from the wire specification, without calling the Rust codec.
+    #[test]
+    fn reward_record_matches_independent_golden() {
+        let wire = concat!(
+            "030000000000010001",
+            "4444444444444444444444444444444444444444444444444444444444444444",
+            "000000000000000000000000000000000900000000000000"
+        );
+        let claim = reward_claim();
+        let record = encode_reward_claim_v3_bin(&claim).unwrap();
+        assert_eq!(hex::encode(record), wire);
+        let decoded = decode_reward_claim_v3_bin(&hex::decode(wire).unwrap()).unwrap();
+        assert_eq!(
+            compute_reward_claim_id_v3_bin(&decoded, &binding()).unwrap(),
+            "f2d255b44d14c93e10aa0cb56a610b95c43601c6656acb16bbb7beb37627e07a"
+        );
+        let other =
+            ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap();
+        assert_eq!(
+            compute_reward_claim_id_v3_bin(&decoded, &other).unwrap(),
+            "d5d8ffbb9aff64a1858bacaf577ea7796b45e8d4a2ae938df233f47b51fe0f28"
+        );
+    }
+
     #[test]
     fn spend_and_reward_parsers_never_accept_each_other() {
         let record = encode_reward_claim_v3_bin(&reward_claim()).unwrap();
