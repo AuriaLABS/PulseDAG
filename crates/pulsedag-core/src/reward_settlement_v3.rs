@@ -655,7 +655,8 @@ mod tests {
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.outputs[0].address = "pulse1legacy".into();
-        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        // PQ-04 D8: a classical output has no v3 encoding, so it has no identity.
+        assert!(compute_txid_v3(&bad, &binding).is_err());
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.nonce += 1;

@@ -1,16 +1,16 @@
-//! Canonical tagged binary v3 transaction codec (PQ-04 D8 proposal, #1601, #1608).
+//! Canonical tagged binary v3 transaction codec (PQ-04 D8, #1601, #1608).
 //!
-//! **Additive and non-activating.** This module does not change `signing_message_v3`,
-//! `compute_txid_v3` or `compute_wtxid_v3` in `tx_v3.rs`; switching consensus to these
-//! bytes is a separate, reviewed step. Nothing here is wired into mempool, blocks,
-//! relay or storage.
+//! **The only v3 encoding.** `signing_message_v3`, `compute_txid_v3`,
+//! `compute_wtxid_v3` and the mempool size in `tx_v3.rs` are defined by these bytes
+//! and `bin1` domains. The former textual `pqc1` preimages are retired, with no
+//! fallback. v3 remains dormant: nothing here activates admission, relay or storage.
 //!
 //! Wire layout (`TxV3Bin`), all integers little-endian:
 //!
 //! | field | bytes |
 //! |---|---|
 //! | version | u32 (= 3) |
-//! | input_count | u16, 1 ..= [`MAX_INPUTS_V3_BIN`] |
+//! | input_count | u16, 0 ..= [`MAX_INPUTS_V3_BIN`] |
 //! | inputs | input_count × [`INPUT_RECORD_BYTES`] |
 //! | output_count | u16, 1 ..= [`MAX_OUTPUTS_V3_BIN`] |
 //! | outputs | output_count × [`OUTPUT_RECORD_BYTES`] |
@@ -22,6 +22,13 @@
 //!
 //! Output record: address_kind (u8 = 0x01, `pulseq` v0), commitment (32), amount (u64).
 //! A classical `pulse1` output cannot be represented (PQ-07 by construction).
+//!
+//! `input_count = 0` is representable only so the dormant reward claim (zero inputs,
+//! `reward_settlement_v3`) has a D8 identity. The codec does not decide meaning: a
+//! spend needs at least one input (`verify_transaction_authorization_v3`, UTXO
+//! admission) and a claim needs exactly zero inputs, one zero-valued output and zero
+//! fee (`validate_dormant_hybrid_reward_claim_v3`). A spend always has
+//! `input_count >= 1`, so claim and spend preimages cannot coincide.
 //!
 //! Records have a fixed size per tag, so the decoder checks the exact total length
 //! before decoding any record and never allocates from untrusted counts beyond the caps.
@@ -117,9 +124,9 @@ fn parse_txid_hex(txid: &str) -> Result<[u8; TXID_BYTES], PulseError> {
 }
 
 fn check_counts(inputs: usize, outputs: usize) -> Result<(), PulseError> {
-    if inputs == 0 || inputs > usize::from(MAX_INPUTS_V3_BIN) {
+    if inputs > usize::from(MAX_INPUTS_V3_BIN) {
         return Err(codec_error(format!(
-            "input count {inputs} outside 1..={MAX_INPUTS_V3_BIN}"
+            "input count {inputs} outside 0..={MAX_INPUTS_V3_BIN}"
         )));
     }
     if outputs == 0 || outputs > usize::from(MAX_OUTPUTS_V3_BIN) {
@@ -268,11 +275,19 @@ pub fn compute_wtxid_v3_bin(
     tx: &Transaction,
     binding: &ChainBindingV3,
 ) -> Result<String, PulseError> {
-    let wire = encode_transaction_v3_bin(tx)?;
+    Ok(wtxid_from_wire_v3_bin(
+        &encode_transaction_v3_bin(tx)?,
+        binding,
+    ))
+}
+
+/// wtxid of wire bytes already produced by [`encode_transaction_v3_bin`], so callers
+/// that also need the wire (size budgets) encode once.
+pub(crate) fn wtxid_from_wire_v3_bin(wire: &[u8], binding: &ChainBindingV3) -> String {
     let mut preimage = Vec::with_capacity(64 + GENESIS_HASH_BYTES_V3 + wire.len());
     put_binding(&mut preimage, TX_V3_BIN_DOMAIN, binding);
-    preimage.extend_from_slice(&wire);
-    Ok(hex::encode(Sha256::digest(preimage)))
+    preimage.extend_from_slice(wire);
+    hex::encode(Sha256::digest(preimage))
 }
 
 /// Bounds-checked cursor over the wire bytes. Every read is length-checked.
@@ -330,9 +345,9 @@ pub fn decode_transaction_v3_bin(bytes: &[u8]) -> Result<Transaction, PulseError
         )));
     }
     let input_count = usize::from(r.u16()?);
-    if input_count == 0 || input_count > usize::from(MAX_INPUTS_V3_BIN) {
+    if input_count > usize::from(MAX_INPUTS_V3_BIN) {
         return Err(codec_error(format!(
-            "input count {input_count} outside 1..={MAX_INPUTS_V3_BIN}"
+            "input count {input_count} outside 0..={MAX_INPUTS_V3_BIN}"
         )));
     }
     let output_count_at = HEADER_BYTES + input_count * INPUT_RECORD_BYTES;
@@ -486,15 +501,17 @@ mod tests {
     }
 
     #[test]
-    fn binary_is_about_half_the_textual_encoding() {
-        let tx = sample();
-        let binary = encode_transaction_v3_bin(&tx).unwrap().len();
-        let textual = crate::canonical_transaction_bytes_v3(&tx, &binding())
-            .unwrap()
-            .len();
-        assert!(
-            binary * 2 < textual + 200,
-            "binary {binary} vs textual {textual}"
+    fn zero_input_claim_shape_round_trips_with_its_own_identity() {
+        // Reward-claim shape: the codec represents it; meaning is decided elsewhere.
+        let mut claim = sample();
+        claim.inputs.clear();
+        let wire = encode_transaction_v3_bin(&claim).unwrap();
+        assert_eq!(wire.len(), transaction_v3_bin_len(0, 2));
+        let decoded = decode_transaction_v3_bin(&wire).unwrap();
+        assert_eq!(format!("{decoded:?}"), format!("{claim:?}"));
+        assert_ne!(
+            compute_txid_v3_bin(&claim, &binding()).unwrap(),
+            compute_txid_v3_bin(&sample(), &binding()).unwrap()
         );
     }
 
@@ -541,9 +558,10 @@ mod tests {
         w[0] = 2;
         assert_codec_error(decode_transaction_v3_bin(&w), "version");
 
+        // Zero inputs with one input's bytes still present: exact length fails.
         let mut w = wire.clone();
         w[4..6].copy_from_slice(&0u16.to_le_bytes());
-        assert_codec_error(decode_transaction_v3_bin(&w), "input count 0");
+        assert!(decode_transaction_v3_bin(&w).is_err());
 
         let mut w = wire.clone();
         w[4..6].copy_from_slice(&(MAX_INPUTS_V3_BIN + 1).to_le_bytes());

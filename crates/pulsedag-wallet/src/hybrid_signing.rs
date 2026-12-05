@@ -219,7 +219,7 @@ mod tests {
                 input("bb", envelope(session, 1)),
             ],
             outputs: vec![TxOutput {
-                address: "pulseq1recipient".into(),
+                address: pulsedag_core::pq_address_from_commitment_v1(&[0x5a; 32]),
                 amount: 900,
             }],
             fee: 10,
@@ -347,6 +347,85 @@ mod tests {
                 WalletSessionError::WrongSecretKind
             ))
         ));
+        cleanup(dir, file, session);
+    }
+
+    /// PQ-04 D8 end to end: wallet signs, the transaction crosses the wire as `bin1`
+    /// bytes, and core checks authorization, UTXO ownership, value, atomic
+    /// application and replay on the **decoded** transaction.
+    #[test]
+    fn wallet_to_d8_wire_to_core_spend_and_replay() {
+        use pulsedag_core::{
+            address_from_hybrid_public_key_v1, compute_txid_v3,
+            tx_v3::{apply_dormant_hybrid_utxo_spend_v3, validate_dormant_hybrid_utxo_spend_v3},
+            tx_v3_bin::{decode_transaction_v3_bin, encode_transaction_v3_bin},
+            types::Utxo,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (dir, file, session) = unlocked_seed_session("d8-e2e");
+        let mut tx = two_input_tx(&session);
+        let owner_0 = address_from_hybrid_public_key_v1(&tx.inputs[0].public_key).unwrap();
+        let owner_1 = address_from_hybrid_public_key_v1(&tx.inputs[1].public_key).unwrap();
+        // Pay back to the wallet's own first address and keep the fee.
+        tx.outputs[0].address = owner_0.clone();
+        tx.inputs[0].signature = sign(&session, &tx, 0, 0).expect("sign input 0");
+        tx.inputs[1].signature = sign(&session, &tx, 1, 1).expect("sign input 1");
+        tx.txid = compute_txid_v3(&tx, &binding()).unwrap();
+
+        let wire = encode_transaction_v3_bin(&tx).expect("encode");
+        let mut received = decode_transaction_v3_bin(&wire).expect("decode");
+        assert!(
+            received.txid.is_empty(),
+            "identity is recomputed, never trusted"
+        );
+        received.txid = compute_txid_v3(&received, &binding()).unwrap();
+        assert_eq!(received.txid, tx.txid);
+        verify_transaction_authorization_v3(&received, &binding()).expect("authorization");
+
+        let mut view = BTreeMap::new();
+        for (input, owner, amount) in [(0, owner_0, 600), (1, owner_1, 310)] {
+            let outpoint = received.inputs[input].previous_output.clone();
+            view.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address: owner,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let eligible: BTreeSet<_> = view.keys().cloned().collect();
+        validate_dormant_hybrid_utxo_spend_v3(&received, &binding(), &view).expect("spend");
+        let fee =
+            apply_dormant_hybrid_utxo_spend_v3(&received, &binding(), &mut view, &eligible, 2)
+                .expect("apply");
+        assert_eq!(fee, 10);
+        assert_eq!(view.len(), 1, "both inputs spent, one output created");
+        let after = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&received, &binding(), &mut view, &eligible, 2)
+                .is_err(),
+            "replay"
+        );
+        assert_eq!(
+            format!("{view:?}"),
+            after,
+            "rejected replay leaves state intact"
+        );
+
+        // One flipped bit in the wire nonce still decodes but no longer authorizes.
+        let mut tampered = wire.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        let tampered = decode_transaction_v3_bin(&tampered).expect("still canonical");
+        assert!(verify_transaction_authorization_v3(&tampered, &binding()).is_err());
+
+        // The same wire under another genesis does not authorize (no cross-network replay).
+        let reset = ChainBindingV3::new(CHAIN_ID, [0xcd; 32]).unwrap();
+        assert!(verify_transaction_authorization_v3(&received, &reset).is_err());
         cleanup(dir, file, session);
     }
 }

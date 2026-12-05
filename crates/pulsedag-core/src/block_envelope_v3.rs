@@ -161,20 +161,23 @@ pub struct DormantNativeHybridBodyBudgetV3 {
 }
 
 /// Compute the proposed first-network witness commitment over ordered
-/// canonical v3 signed transaction bytes. Recompute stable transaction IDs,
+/// D8 `bin1` wtxids (PQ-04 D8). Recompute stable transaction IDs,
 /// reject repeated identities even when their signatures differ, and commit
 /// witness IDs, not the unsigned txids alone. Preserve the empty-body genesis
 /// root to avoid a circular dependence on genesis in its own commitment.
 ///
 /// This is a structural, non-activating candidate. Signature verification,
-/// reward/address rules, spent-output validation, finality and the final
-/// binary codec and consensus resource limits are separate prerequisites.
+/// reward/address rules, spent-output validation, finality and consensus
+/// resource limits (PQ-10) are separate prerequisites.
 pub fn inspect_dormant_native_hybrid_witness_root_v3(
     transactions: &[Transaction],
     binding: &crate::tx_v3::ChainBindingV3,
     budget: DormantNativeHybridBodyBudgetV3,
 ) -> Result<String, PulseError> {
-    use crate::tx_v3::{canonical_transaction_bytes_v3, compute_txid_v3};
+    use crate::tx_v3::compute_txid_v3;
+    use crate::tx_v3_bin::{
+        encode_transaction_v3_bin, transaction_v3_bin_len, wtxid_from_wire_v3_bin,
+    };
     use crate::types::compute_merkle_root_from_txids;
     use sha2::{Digest, Sha256};
 
@@ -185,17 +188,10 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
     {
         return Err(invalid("hybrid witness candidate budget exceeded"));
     }
-    // Bound counts and raw fields before invoking the allocating encoder.
-    // These are lower bounds on the signed size; exact encoded sizes are
-    // also checked below, including all framing overhead.
+    // PQ-04 D8: records have a fixed size per tag, so the exact wire size follows
+    // from the counts. Charge it before invoking the allocating encoder.
     let mut items = 0usize;
     let mut remaining = budget.max_canonical_bytes;
-    let mut charge = |len: usize| -> Result<(), PulseError> {
-        remaining = remaining
-            .checked_sub(len)
-            .ok_or_else(|| invalid("hybrid witness byte budget exceeded"))?;
-        Ok(())
-    };
     for tx in transactions {
         items = items
             .checked_add(tx.inputs.len())
@@ -204,28 +200,15 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
         if items > budget.max_inputs_and_outputs {
             return Err(invalid("hybrid witness item budget exceeded"));
         }
-        charge(32)?;
-        charge(binding.chain_id().len())?;
-        for input in &tx.inputs {
-            charge(16)?;
-            charge(input.previous_output.txid.len())?;
-            charge(input.public_key.len())?;
-            charge(input.signature.len())?;
-        }
-        for output in &tx.outputs {
-            charge(12)?;
-            charge(output.address.len())?;
-        }
+        remaining = remaining
+            .checked_sub(transaction_v3_bin_len(tx.inputs.len(), tx.outputs.len()))
+            .ok_or_else(|| invalid("hybrid witness byte budget exceeded"))?;
     }
 
     let mut seen = BTreeSet::new();
     let mut witness_ids = Vec::with_capacity(transactions.len());
-    let mut remaining = budget.max_canonical_bytes;
     for tx in transactions {
-        let signed = canonical_transaction_bytes_v3(tx, binding)?;
-        remaining = remaining
-            .checked_sub(signed.len())
-            .ok_or_else(|| invalid("hybrid witness canonical byte budget exceeded"))?;
+        let wire = encode_transaction_v3_bin(tx)?;
         let txid = compute_txid_v3(tx, binding)?;
         if tx.txid != txid {
             return Err(PulseError::InvalidTxid);
@@ -233,7 +216,7 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
         if !seen.insert(txid) {
             return Err(invalid("duplicate stable hybrid transaction identity"));
         }
-        witness_ids.push(hex::encode(Sha256::digest(&signed)));
+        witness_ids.push(wtxid_from_wire_v3_bin(&wire, binding));
     }
     let inner = compute_merkle_root_from_txids(&witness_ids);
     if witness_ids.is_empty() {
@@ -351,7 +334,8 @@ mod tests {
                 signature: encode_hybrid_signature_v1(&[0x33; 64], &[0x44; 3309]).unwrap(),
             }],
             outputs: vec![TxOutput {
-                address: "pulseq1structural-fixture".into(),
+                // D8 encodes only canonical `pulseq1` outputs.
+                address: crate::pqc::pq_address_from_commitment_v1(&[0x66; 32]),
                 amount: 42,
             }],
             fee: 1,

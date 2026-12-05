@@ -1,10 +1,11 @@
-use sha2::{Digest, Sha256};
-
 use crate::{
     decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
     errors::PulseError,
     hybrid_authorization::{verify_hybrid, HybridAuthSignature},
-    tx::{canonical_outpoint_bytes, canonical_tx_input_bytes, canonical_tx_output_bytes},
+    tx_v3_bin::{
+        compute_txid_v3_bin, compute_wtxid_v3_bin, encode_transaction_v3_bin,
+        signing_message_v3_bin,
+    },
     types::Transaction,
 };
 
@@ -13,19 +14,6 @@ use crate::{
 /// This module defines canonical bytes and the hybrid authorization check. It does
 /// not activate v3 protocol admission; mempool, block and replay wiring is separate.
 pub const TRANSACTION_VERSION_V3: u32 = 3;
-
-const UNSIGNED_TX_V3_DOMAIN: &[u8] = b"PulseDAG:unsigned-tx:v3:pqc1";
-const TX_V3_DOMAIN: &[u8] = b"PulseDAG:tx:v3:pqc1";
-
-fn encode_len_prefixed_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u32::try_from(bytes.len()).expect("canonical field length exceeds u32::MAX");
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn encode_len_prefixed_str(out: &mut Vec<u8>, value: &str) {
-    encode_len_prefixed_bytes(out, value.as_bytes());
-}
 
 /// Length of the genesis block hash bound into every v3 message (PQ-04 D2).
 pub const GENESIS_HASH_BYTES_V3: usize = 32;
@@ -70,136 +58,42 @@ impl ChainBindingV3 {
     }
 }
 
-fn validate_v3_version(tx: &Transaction) -> Result<(), PulseError> {
-    if tx.version != TRANSACTION_VERSION_V3 {
-        return Err(PulseError::InvalidTransaction(format!(
-            "transaction/signing v3 requires version {TRANSACTION_VERSION_V3}, got {}",
-            tx.version
-        )));
-    }
-    Ok(())
-}
-
-fn validate_v3_public_key_envelopes(tx: &Transaction) -> Result<(), PulseError> {
-    for input in &tx.inputs {
-        decode_hybrid_public_key_v1(&input.public_key)?;
-    }
-    Ok(())
-}
-
-fn validate_v3_signature_envelopes(tx: &Transaction) -> Result<(), PulseError> {
-    for input in &tx.inputs {
-        decode_hybrid_signature_v1(&input.signature)?;
-    }
-    Ok(())
-}
-
-/// Shared v3 encoder. `signed = false` produces the unsigned (signing) bytes,
-/// which carry each input's outpoint and hybrid public key but no signature.
-fn encode_v3(
-    tx: &Transaction,
-    chain_id: &str,
-    genesis_hash: &[u8; GENESIS_HASH_BYTES_V3],
-    signed: bool,
-) -> Result<Vec<u8>, PulseError> {
-    validate_v3_version(tx)?;
+/// Exact length of the D8 wire bytes ([`encode_transaction_v3_bin`]) for mempool
+/// size policy (PQ-04 D8). The wire carries no chain binding, so `chain_id` only
+/// fails closed when empty. The transaction must be fully canonical v3.
+pub fn canonical_transaction_len_v3(tx: &Transaction, chain_id: &str) -> Result<usize, PulseError> {
     if chain_id.is_empty() {
         return Err(PulseError::ChainIdMismatch);
     }
-    validate_v3_public_key_envelopes(tx)?;
-    if signed {
-        validate_v3_signature_envelopes(tx)?;
-    }
-
-    let mut out = Vec::with_capacity(if signed { 1024 } else { 512 });
-    encode_len_prefixed_bytes(
-        &mut out,
-        if signed {
-            TX_V3_DOMAIN
-        } else {
-            UNSIGNED_TX_V3_DOMAIN
-        },
-    );
-    encode_len_prefixed_str(&mut out, chain_id);
-    out.extend_from_slice(genesis_hash);
-    out.extend_from_slice(&tx.version.to_le_bytes());
-
-    let input_count = u32::try_from(tx.inputs.len()).expect("input count exceeds u32::MAX");
-    out.extend_from_slice(&input_count.to_le_bytes());
-    for input in &tx.inputs {
-        if signed {
-            out.extend_from_slice(&canonical_tx_input_bytes(input));
-        } else {
-            out.extend_from_slice(&canonical_outpoint_bytes(&input.previous_output));
-            encode_len_prefixed_str(&mut out, &input.public_key);
-        }
-    }
-
-    let output_count = u32::try_from(tx.outputs.len()).expect("output count exceeds u32::MAX");
-    out.extend_from_slice(&output_count.to_le_bytes());
-    for output in &tx.outputs {
-        out.extend_from_slice(&canonical_tx_output_bytes(output));
-    }
-    out.extend_from_slice(&tx.fee.to_le_bytes());
-    out.extend_from_slice(&tx.nonce.to_le_bytes());
-    Ok(out)
+    encode_transaction_v3_bin(tx).map(|wire| wire.len())
 }
 
-/// Canonical chain- and genesis-bound v3 signing bytes for the reserved hybrid
-/// Ed25519 + ML-DSA-65 authorization format.
-///
-/// Layout: domain, `chain_id`, 32-byte genesis hash, version, inputs (outpoint and
-/// hybrid public-key envelope), outputs, fee, nonce. Signatures are absent.
-pub fn canonical_unsigned_transaction_bytes_v3(
-    tx: &Transaction,
-    binding: &ChainBindingV3,
-) -> Result<Vec<u8>, PulseError> {
-    encode_v3(tx, &binding.chain_id, &binding.genesis_hash, false)
-}
-
-/// Canonical chain- and genesis-bound v3 signed transaction bytes (wtxid preimage,
-/// relay and block carriage). Cryptographic verification stays outside this
-/// non-activating foundation.
-pub fn canonical_transaction_bytes_v3(
-    tx: &Transaction,
-    binding: &ChainBindingV3,
-) -> Result<Vec<u8>, PulseError> {
-    encode_v3(tx, &binding.chain_id, &binding.genesis_hash, true)
-}
-
-/// Exact length of [`canonical_transaction_bytes_v3`] for mempool size policy.
-///
-/// The genesis hash has a fixed length, so the size does not depend on its value
-/// and callers that only know `chain_id` get the exact canonical size. The bytes
-/// built here are never hashed, signed or relayed.
-pub fn canonical_transaction_len_v3(tx: &Transaction, chain_id: &str) -> Result<usize, PulseError> {
-    encode_v3(tx, chain_id, &[0u8; GENESIS_HASH_BYTES_V3], true).map(|bytes| bytes.len())
-}
-
-/// Message both hybrid components sign (identical bytes for Ed25519 and ML-DSA-65).
+/// Message both hybrid components sign (identical bytes for Ed25519 and ML-DSA-65):
+/// the D8 `bin1` unsigned preimage, bound to chain and genesis
+/// ([`signing_message_v3_bin`]). The former textual `pqc1` preimage does not
+/// authorize anything.
 pub fn signing_message_v3(
     tx: &Transaction,
     binding: &ChainBindingV3,
 ) -> Result<Vec<u8>, PulseError> {
-    canonical_unsigned_transaction_bytes_v3(tx, binding)
+    signing_message_v3_bin(tx, binding)
 }
 
-/// Transaction identity (PQ-04 D4): SHA-256 of the **unsigned** canonical bytes.
+/// Transaction identity (PQ-04 D4, D8): SHA-256 of the **unsigned** `bin1` preimage.
 ///
 /// Re-signing the same spend (hedged ML-DSA signatures are randomized) does not
 /// change the txid.
 pub fn compute_txid_v3(tx: &Transaction, binding: &ChainBindingV3) -> Result<String, PulseError> {
-    let digest = Sha256::digest(canonical_unsigned_transaction_bytes_v3(tx, binding)?);
-    Ok(hex::encode(digest))
+    compute_txid_v3_bin(tx, binding)
 }
 
-/// Witness identity (PQ-04 D4): SHA-256 of the **signed** canonical bytes.
+/// Witness identity (PQ-04 D4, D8): SHA-256 of the `bin1` domain, chain binding and
+/// **signed** wire bytes.
 ///
 /// Used for relay de-duplication and block commitments, so authorization bytes
 /// are covered.
 pub fn compute_wtxid_v3(tx: &Transaction, binding: &ChainBindingV3) -> Result<String, PulseError> {
-    let digest = Sha256::digest(canonical_transaction_bytes_v3(tx, binding)?);
-    Ok(hex::encode(digest))
+    compute_wtxid_v3_bin(tx, binding)
 }
 
 fn authorization_error(reason: String) -> PulseError {
@@ -364,11 +258,18 @@ pub fn apply_dormant_hybrid_utxo_spend_v3(
 mod tests {
     use super::*;
     use crate::{
-        encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+        encode_hybrid_public_key_v1, encode_hybrid_signature_v1, pq_address_from_commitment_v1,
         types::{OutPoint, Transaction, TxInput, TxOutput},
         ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, ML_DSA_65_PUBLIC_KEY_BYTES,
         ML_DSA_65_SIGNATURE_BYTES,
     };
+
+    use sha2::{Digest, Sha256};
+
+    /// Canonical `pulseq1` address for test outputs (D8 rejects placeholders).
+    fn address(byte: u8) -> String {
+        pq_address_from_commitment_v1(&[byte; 32])
+    }
 
     fn sample_v3_transaction() -> Transaction {
         let public_key = encode_hybrid_public_key_v1(
@@ -394,7 +295,7 @@ mod tests {
                 signature,
             }],
             outputs: vec![TxOutput {
-                address: "pulseq1recipient".into(),
+                address: address(0x77),
                 amount: 42,
             }],
             fee: 3,
@@ -500,25 +401,25 @@ mod tests {
     fn unsigned_bytes_exclude_signatures_and_include_genesis() {
         let tx = sample_v3_transaction();
         let unsigned = signing_message_v3(&tx, &testnet()).unwrap();
-        let signature_hex = tx.inputs[0].signature.as_bytes();
+        let ml_signature = [0x44; ML_DSA_65_SIGNATURE_BYTES];
         assert!(!unsigned
-            .windows(signature_hex.len())
-            .any(|w| w == signature_hex));
+            .windows(ml_signature.len())
+            .any(|w| w == ml_signature));
         assert!(unsigned
             .windows(GENESIS_HASH_BYTES_V3)
             .any(|w| w == [0xab; GENESIS_HASH_BYTES_V3]));
     }
 
     #[test]
-    fn size_helper_matches_signed_bytes_for_any_genesis() {
+    fn mempool_size_is_the_exact_d8_wire_length() {
         let tx = sample_v3_transaction();
         let len = canonical_transaction_len_v3(&tx, "pulsedag-testnet-v3").unwrap();
-        for genesis_byte in [0x01, 0xab, 0xff] {
-            let bytes =
-                canonical_transaction_bytes_v3(&tx, &binding("pulsedag-testnet-v3", genesis_byte))
-                    .unwrap();
-            assert_eq!(len, bytes.len());
-        }
+        assert_eq!(len, encode_transaction_v3_bin(&tx).unwrap().len());
+        assert_eq!(len, crate::tx_v3_bin::transaction_v3_bin_len(1, 1));
+        assert!(matches!(
+            canonical_transaction_len_v3(&tx, ""),
+            Err(PulseError::ChainIdMismatch)
+        ));
     }
 
     #[test]
@@ -545,37 +446,79 @@ mod tests {
         ));
     }
 
-    /// Regression vector for the PQ-04 layout. Cross-checked against an independent
-    /// Python re-encoding; both are written by the same author, so this pins the bytes
-    /// but is not third-party evidence.
+    /// PQ-04 D8 convergence: the consensus names are exactly the `bin1` definitions,
+    /// so signer, verifier, witness root, reward claim and spend share one format.
     #[test]
-    fn golden_v3_layout_regression() {
+    fn v3_identities_are_the_d8_bin1_identities() {
         let tx = sample_v3_transaction();
         let message = signing_message_v3(&tx, &testnet()).unwrap();
-        let message_sha256 = hex::encode(Sha256::digest(&message));
-        let txid = compute_txid_v3(&tx, &testnet()).unwrap();
-        let wtxid = compute_wtxid_v3(&tx, &testnet()).unwrap();
-
-        assert_eq!(message.len(), GOLDEN_MESSAGE_LEN, "signing message length");
         assert_eq!(
-            message_sha256, GOLDEN_MESSAGE_SHA256,
-            "signing message digest"
+            message,
+            crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap()
         );
-        assert_eq!(txid, GOLDEN_TXID, "txid");
-        assert_eq!(wtxid, GOLDEN_WTXID, "wtxid");
+        assert!(message.starts_with(&(28u32).to_le_bytes()));
+        assert_eq!(&message[4..32], b"PulseDAG:unsigned-tx:v3:bin1");
         assert_eq!(
-            txid, message_sha256,
-            "txid is SHA-256 of the signing message"
+            compute_txid_v3(&tx, &testnet()).unwrap(),
+            hex::encode(Sha256::digest(&message))
+        );
+        assert_eq!(
+            compute_wtxid_v3(&tx, &testnet()).unwrap(),
+            crate::tx_v3_bin::compute_wtxid_v3_bin(&tx, &testnet()).unwrap()
         );
     }
 
-    // Values computed by an independent Python re-encoding of the documented layout
-    // (docs/PQ04_CANONICAL_V3_AUTHORIZATION.md), then confirmed by this implementation.
-    const GOLDEN_MESSAGE_LEN: usize = 4_193;
-    const GOLDEN_MESSAGE_SHA256: &str =
-        "f0aa673bdde58ca5ea78fcabfbd247ae0c99f5e72cf70f7cdfbafd9a56cd8abd";
-    const GOLDEN_TXID: &str = "f0aa673bdde58ca5ea78fcabfbd247ae0c99f5e72cf70f7cdfbafd9a56cd8abd";
-    const GOLDEN_WTXID: &str = "22345e6605fea8e50c7efa815f02286e0330275547e0d699ed712dd563734a05";
+    /// The retired textual preimage (domain `PulseDAG:unsigned-tx:v3:pqc1`), rebuilt
+    /// here only to prove it no longer authorizes: no dual-format fallback.
+    fn legacy_pqc1_unsigned_preimage(tx: &Transaction, binding: &ChainBindingV3) -> Vec<u8> {
+        fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        let mut out = Vec::new();
+        put(&mut out, b"PulseDAG:unsigned-tx:v3:pqc1");
+        put(&mut out, binding.chain_id().as_bytes());
+        out.extend_from_slice(binding.genesis_hash());
+        out.extend_from_slice(&tx.version.to_le_bytes());
+        out.extend_from_slice(&(tx.inputs.len() as u32).to_le_bytes());
+        for input in &tx.inputs {
+            out.extend_from_slice(&crate::tx::canonical_outpoint_bytes(&input.previous_output));
+            put(&mut out, input.public_key.as_bytes());
+        }
+        out.extend_from_slice(&(tx.outputs.len() as u32).to_le_bytes());
+        for output in &tx.outputs {
+            out.extend_from_slice(&crate::tx::canonical_tx_output_bytes(output));
+        }
+        out.extend_from_slice(&tx.fee.to_le_bytes());
+        out.extend_from_slice(&tx.nonce.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn signature_over_the_retired_textual_preimage_is_rejected() {
+        let (a, b) = (signer(0x21), signer(0x42));
+        let mut tx = unsigned_two_input_tx(&a, &b);
+        let legacy = legacy_pqc1_unsigned_preimage(&tx, &testnet());
+        assert_ne!(legacy, signing_message_v3(&tx, &testnet()).unwrap());
+        for (index, key) in [(0, &a), (1, &b)] {
+            let sig = crate::hybrid_authorization::sign_hybrid(
+                &key.ed25519_secret,
+                &key.ml_dsa_65_secret[..],
+                &legacy,
+            )
+            .unwrap();
+            tx.inputs[index].signature =
+                encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+        }
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0: hybrid signature does not verify",
+        );
+        // Same keys over the D8 message: accepted, so the failure is the domain alone.
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        verify_transaction_authorization_v3(&tx, &testnet()).unwrap();
+    }
 
     // ---- PQ-03: real hybrid signatures over signing_message_v3 ----
 
@@ -613,11 +556,11 @@ mod tests {
             inputs: vec![input("aa", 0, &a.public_key), input("bb", 1, &b.public_key)],
             outputs: vec![
                 TxOutput {
-                    address: "pulseq1recipient".into(),
+                    address: address(0x71),
                     amount: 1_000,
                 },
                 TxOutput {
-                    address: "pulseq1change".into(),
+                    address: address(0x72),
                     amount: 250,
                 },
             ],
