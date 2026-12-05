@@ -166,6 +166,12 @@ pub const PQ_ADDRESS_VERSION_V1: u8 = 0;
 /// SHA3-256 address commitment length.
 pub const PQ_ADDRESS_DIGEST_BYTES_V1: usize = 32;
 
+/// Bech32m `pulseq1` address for a 32-byte commitment (used by the binary
+/// transaction codec, which carries the commitment rather than the string).
+pub fn pq_address_from_commitment_v1(commitment: &[u8; PQ_ADDRESS_DIGEST_BYTES_V1]) -> Address {
+    encode_pq_address_v1(commitment)
+}
+
 fn encode_pq_address_v1(digest: &[u8; PQ_ADDRESS_DIGEST_BYTES_V1]) -> Address {
     let mut data = Vec::with_capacity(1 + 52);
     data.push(PQ_ADDRESS_VERSION_V1);
