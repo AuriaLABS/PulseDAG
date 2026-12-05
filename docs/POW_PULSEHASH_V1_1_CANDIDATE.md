@@ -103,9 +103,21 @@ its TurboSHAKE256 core against the RFC 9861 test vector:
 python3 scripts/pulsehash_v1_1_oracle.py --self-test docs/fixtures/pulsehash_v1_1_vectors.json
 ```
 
-These are algorithm vectors, not consensus vectors. Still missing for the POW-01 checklist: target
-boundary, mutated header/parent order and old-work rejection at consensus level, and an ARM64
-cross-check.
+These are algorithm vectors. Consensus vectors are separate:
+`docs/fixtures/pulsehash_v1_1_consensus_vectors.json` (9 cases, generated with
+`--generate-consensus`) combine the repository's independent Python v3 header encoder, the PulseHash
+digest and the big-endian target comparison: valid work, target boundary (equal accepts, minus one
+rejects), mutated nonce / merkle root / timestamp, swapped parent order, other chain, and work that is
+valid under native KHeavyHash but rejected here. The Rust test `matches_independent_consensus_vectors`
+runs them through the node's own shape gate, `canonical_mining_preimage_bytes_v3` and
+`compare_pow_hash_to_target`.
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json
+```
+
+`.github/workflows/pow-pulsehash-candidate.yml` runs both oracles, the Rust tests and the benchmark on
+x86-64 and ARM64 runners and archives the output.
 
 ## Known trade-offs and open items
 

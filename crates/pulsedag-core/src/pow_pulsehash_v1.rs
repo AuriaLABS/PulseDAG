@@ -398,6 +398,61 @@ mod tests {
         }
     }
 
+    /// Consensus-level vectors from the Python oracle: the node's own v3 shape
+    /// gate, canonical mining preimage and `compare_pow_hash_to_target` must
+    /// reach the same accept/reject decision and digest.
+    #[test]
+    fn matches_independent_consensus_vectors() {
+        use crate::{
+            header_v3::{
+                canonical_mining_preimage_bytes_v3, validate_block_header_v3_shape, BlockHeaderV3,
+            },
+            pow::compare_pow_hash_to_target,
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
+        ))
+        .expect("consensus fixture parses");
+        let vectors = fixture["vectors"].as_array().expect("vector list");
+        assert_eq!(vectors.len(), 9);
+        for v in vectors {
+            let name = v["name"].as_str().unwrap();
+            let chain = v["chain_id"].as_str().unwrap();
+            let header: BlockHeaderV3 = serde_json::from_value(v["header"].clone()).unwrap();
+            let mut target = [0_u8; 32];
+            target.copy_from_slice(&hex::decode(v["target"].as_str().unwrap()).unwrap());
+            let expect_accept = v["expect"] == "accept";
+
+            if validate_block_header_v3_shape(&header, chain).is_err() {
+                assert!(!expect_accept, "{name}: shape-invalid header must reject");
+                assert!(
+                    v.get("digest").is_none(),
+                    "{name}: oracle also rejected early"
+                );
+                continue;
+            }
+            let pre = canonical_mining_preimage_bytes_v3(&header, chain).unwrap();
+            assert_eq!(
+                hex::encode(&pre),
+                v["pre_pow_hex"].as_str().unwrap(),
+                "{name}"
+            );
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                compare_pow_hash_to_target(&digest, &target),
+                expect_accept,
+                "{name}"
+            );
+            if name == "old-kheavyhash-work" {
+                // The same work is valid under native KHeavyHash: old work is
+                // rejected because the algorithm changed, not by accident.
+                let old = native_kheavyhash_digest(&pre, header.nonce);
+                assert!(compare_pow_hash_to_target(&old, &target), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn rank_detects_singular_matrices() {
         let mut m = PulseHashV1Chain::new(CHAIN).matrix;

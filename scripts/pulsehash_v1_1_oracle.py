@@ -149,15 +149,110 @@ def self_test(path):
     return failures
 
 
+def _header_encoder():
+    """Reuse the repository's independent v3 header encoder (no Rust code)."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "native_v3_kheavyhash_oracle.py"
+    spec = importlib.util.spec_from_file_location("native_v3_kheavyhash_oracle", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def evaluate_header(enc, matrix, header, chain_id, target_hex):
+    """Consensus-style check: shape/encoding gate, then digest <= target."""
+    try:
+        pre = enc.canonical_header(header, chain_id, include_nonce=False)
+    except ValueError as exc:
+        return {"accepted": False, "reason": f"header rejected: {exc}"}
+    d = digest(matrix, pre, header["nonce"])
+    ok = meets_target(d, bytes.fromhex(target_hex))
+    return {"accepted": ok, "reason": "work meets target" if ok else "work above target",
+            "pre_pow_hex": pre.hex(), "digest": d.hex()}
+
+
+def generate_consensus(out_path):
+    """Deterministic consensus-level vectors for POW-01 review."""
+    enc = _header_encoder()
+    chain, other = "pulsedag-testnet-v3", "pulsedag-other-v3"
+    m, m_other = chain_matrix(chain), chain_matrix(other)
+    easy = "00" + "ff" * 31  # 1 in 256 nonces qualify
+    base = dict(version=3, parents=["1" * 64, "4" * 64], timestamp_ns=1800000000000000000,
+                difficulty=0x207FFFFF, nonce=0, merkle_root="2" * 64, state_root="3" * 64,
+                blue_score=12, height=5)
+
+    def ok(h, c=chain, mm=m, t=easy):
+        return evaluate_header(enc, mm, h, c, t)["accepted"]
+
+    nonce = next(n for n in range(1 << 20) if ok(dict(base, nonce=n))
+                 and not ok(dict(base, nonce=n + 1))
+                 and not ok(dict(base, nonce=n, merkle_root="5" * 64))
+                 and not ok(dict(base, nonce=n, timestamp_ns=base["timestamp_ns"] + 1))
+                 and not ok(dict(base, nonce=n), other, m_other))
+    valid = dict(base, nonce=nonce)
+    d = int(evaluate_header(enc, m, valid, chain, easy)["digest"], 16)
+    exact, below = f"{d:064x}", f"{d - 1:064x}"
+    kh = enc.kheavy_stages
+    old = next(n for n in range(1 << 20)
+               if int(kh(enc.canonical_header(dict(base, nonce=n), chain, False), n)["kheavyhash"], 16)
+               <= int(easy, 16) and not ok(dict(base, nonce=n)))
+    cases = [
+        ("valid-work", valid, chain, easy, True),
+        ("target-boundary-equal", valid, chain, exact, True),
+        ("target-boundary-minus-one", valid, chain, below, False),
+        ("mutated-nonce", dict(valid, nonce=nonce + 1), chain, easy, False),
+        ("mutated-merkle-root", dict(valid, merkle_root="5" * 64), chain, easy, False),
+        ("mutated-timestamp", dict(valid, timestamp_ns=valid["timestamp_ns"] + 1), chain, easy, False),
+        ("parent-order-swapped", dict(valid, parents=list(reversed(valid["parents"]))), chain, easy, False),
+        ("other-chain", valid, other, easy, False),
+        ("old-kheavyhash-work", dict(base, nonce=old), chain, easy, False),
+    ]
+    out = []
+    for name, header, cid, target, expect in cases:
+        mm = m if cid == chain else m_other
+        r = evaluate_header(enc, mm, header, cid, target)
+        assert r["accepted"] == expect, (name, r)
+        out.append(dict(name=name, chain_id=cid, header=header, target=target,
+                        expect="accept" if expect else "reject", **r))
+    doc = dict(algorithm="pulsehash-v1.1",
+               kind="consensus vectors: header encoding + PulseHash digest + big-endian target comparison",
+               generator="scripts/pulsehash_v1_1_oracle.py --generate-consensus",
+               note=("pre_pow is the canonical v3 header without nonce (repository Python encoder); "
+                     "old-kheavyhash-work meets the target under native KHeavyHash but not PulseHash"),
+               vectors=out)
+    Path(out_path).write_text(json.dumps(doc, indent=2) + "\n")
+    print(f"wrote {len(out)} consensus vectors to {out_path}")
+
+
+def consensus_self_test(path):
+    enc, cache, failures = _header_encoder(), {}, 0
+    for case in json.loads(Path(path).read_text())["vectors"]:
+        m = cache.setdefault(case["chain_id"], chain_matrix(case["chain_id"]))
+        r = evaluate_header(enc, m, case["header"], case["chain_id"], case["target"])
+        good = (("accept" if r["accepted"] else "reject") == case["expect"]
+                and r.get("digest") == case.get("digest"))
+        failures += not good
+        print(f"{'PASS' if good else 'FAIL'} {case['name']}: {case['expect']} ({r['reason']})")
+    return failures
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--self-test", metavar="VECTORS_JSON")
+    ap.add_argument("--consensus-self-test", metavar="CONSENSUS_JSON")
+    ap.add_argument("--generate-consensus", metavar="OUT_JSON")
     ap.add_argument("--chain-id")
     ap.add_argument("--pre-pow-hex")
     ap.add_argument("--nonce", type=int)
     args = ap.parse_args()
-    if args.self_test:
-        sys.exit(1 if self_test(args.self_test) else 0)
+    if args.generate_consensus:
+        generate_consensus(args.generate_consensus)
+        return
+    if args.self_test or args.consensus_self_test:
+        failures = self_test(args.self_test) if args.self_test else 0
+        if args.consensus_self_test:
+            failures += consensus_self_test(args.consensus_self_test)
+        sys.exit(1 if failures else 0)
     if args.chain_id is None or args.pre_pow_hex is None or args.nonce is None:
         ap.error("give --self-test, or --chain-id, --pre-pow-hex and --nonce")
     print(digest(chain_matrix(args.chain_id), bytes.fromhex(args.pre_pow_hex), args.nonce).hex())
