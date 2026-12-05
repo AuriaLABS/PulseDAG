@@ -273,6 +273,19 @@ The 65-byte record and reward domain are proposals requiring consensus-owner
 review, not frozen protocol parameters. No compatibility requirement exists
 for the never-launched public network.
 
+### Implementation status (2026-12-05)
+
+#1639 (draft, based on the #1637 train) implements the two record classes as
+specified above: the spend parser keeps `input_count` 1..=64; the reward claim is
+the 65-byte record with the `PulseDAG:reward-claim:v3:bin1` identity, which is also
+its witness id; `signing_message_v3`, `compute_txid_v3` and `compute_wtxid_v3` are
+the D8 bin1 definitions; the textual `pqc1` preimages and encoders are removed
+with no fallback. The witness root dispatches once by input count, admits a reward
+record only first and keeps its current UNAPPROVED framing (only the leaves change).
+Of the list below, #1639 covers items 1 (checked sizes, `chain_id` <= 64 bytes,
+provisional) and 2, and the wallet-to-UTXO part of 6. Items 3, 4, 5 and the rest
+of 6 stay open.
+
 ### Required convergence before selecting D8
 
 1. Bind validated local chain/genesis identity once. Bound chain_id byte length
