@@ -1,7 +1,7 @@
 name: "Native decoder fuzz smoke (ENG-02)"
 on:
   pull_request:
-    branches: [main, feat/pq04-d8-binary-codec]
+    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p]
     paths:
       - "crates/pulsedag-core/**"
       - "crates/pulsedag-p2p/**"
@@ -25,6 +25,10 @@ jobs:
             max_len: 524288
           - target: direct_getblock
             max_len: 524288
+          - target: header_v3
+            max_len: 65536
+          - target: p2p_carriers
+            max_len: 131072
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-06-15
     steps:
@@ -41,10 +45,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo +1.91.0 install cargo-fuzz --version 0.13.1 --locked 2>&1 | tee ci-evidence/fuzz/install.log
           cargo fuzz --version | tee ci-evidence/fuzz/cargo-fuzz.txt
-          if [ ! -f fuzz/Cargo.lock ]; then
-            cp Cargo.lock fuzz/Cargo.lock
-            cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
-          fi
+          test -f fuzz/Cargo.lock
           cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
       - name: Deterministic corpus and bounded campaign
         run: |
