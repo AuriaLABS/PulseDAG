@@ -5,6 +5,7 @@ on:
     paths:
       - crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
       - .github/workflows/v3-direct-getblock-noise-loopback-probe.yml
+      - .github/workflows/network-getblock-ci-pilot.yml
   workflow_dispatch:
 
 permissions:
