@@ -149,6 +149,48 @@ def self_test(path):
     return failures
 
 
+POW_LIMIT_BITS = 0x207FFFFF   # CONSENSUS_POW_LIMIT_BITS
+MIN_TARGET_BITS = 0x01010000  # CONSENSUS_MIN_TARGET_BITS
+
+
+def target_from_bits(bits):
+    """Compact bits -> 256-bit target, mirroring the node's target_from_bits."""
+    if bits >> 24 == 0:  # legacy difficulty path
+        legacy = MASK // max(bits, 1)
+        return legacy.to_bytes(8, "big") + b"\xff" * 24
+    exponent, mantissa = bits >> 24, bits & 0x7FFFFF
+    if mantissa == 0:
+        return bytes(32)
+    if exponent <= 3:
+        return (mantissa >> (8 * (3 - exponent))).to_bytes(32, "big")
+    start = max(32 - exponent, 0)
+    out = bytearray(32)
+    out[start:start + 3] = mantissa.to_bytes(3, "big")
+    return bytes(out)
+
+
+def bits_from_target(target):
+    """256-bit target -> canonical compact bits."""
+    first = next((i for i, b in enumerate(target) if b), None)
+    if first is None:
+        return 0
+    exponent = 32 - first
+    rest = target[first:first + 3] + bytes(3)
+    if target[first] > 0x7F:
+        exponent += 1
+        mantissa = (rest[0] << 8) | rest[1]
+    else:
+        mantissa = (rest[0] << 16) | (rest[1] << 8) | rest[2]
+    return (exponent << 24) | (mantissa & 0x7FFFFF)
+
+
+def bits_valid(bits):
+    """Canonical encoding and within [min target, pow limit]."""
+    t = target_from_bits(bits)
+    return (bits == bits_from_target(t)
+            and target_from_bits(MIN_TARGET_BITS) <= t <= target_from_bits(POW_LIMIT_BITS))
+
+
 def _header_encoder():
     """Reuse the repository's independent v3 header encoder (no Rust code)."""
     import importlib.util
@@ -224,6 +266,117 @@ def generate_consensus(out_path):
     print(f"wrote {len(out)} consensus vectors to {out_path}")
 
 
+def generate_bits(out_path):
+    """Header difficulty bits -> target -> validation vectors, plus chain identity."""
+    import hashlib
+    enc = _header_encoder()
+    chain, other = "pulsedag-testnet-v3", "pulsedag-other-v3"
+    m, m_other = chain_matrix(chain), chain_matrix(other)
+    base = dict(version=3, parents=["1" * 64, "4" * 64], timestamp_ns=1800000000000000000,
+                difficulty=POW_LIMIT_BITS, nonce=0, merkle_root="2" * 64, state_root="3" * 64,
+                blue_score=12, height=5)
+
+    def evaluate(header, cid, mm):
+        bits = header["difficulty"]
+        target = target_from_bits(bits)
+        row = {"bits_valid": bits_valid(bits), "target": target.hex()}
+        if not row["bits_valid"]:
+            return dict(row, accepted=False, reason="noncanonical or out-of-bounds compact bits")
+        pre = enc.canonical_header(header, cid, include_nonce=False)
+        d = digest(mm, pre, header["nonce"])
+        ok = meets_target(d, target)
+        return dict(row, accepted=ok, reason="work meets target" if ok else "work above target",
+                    pre_pow_hex=pre.hex(), digest=d.hex())
+
+    def first(pred, start=0):
+        return next(n for n in range(start, start + (1 << 20)) if pred(n))
+
+    hard = 0x1F7FFFFF  # ~1 in 512 nonces
+    ok_limit = lambda n, b=POW_LIMIT_BITS: evaluate(dict(base, difficulty=b, nonce=n), chain, m)["accepted"]
+    n_limit = first(lambda n: ok_limit(n) and not ok_limit(n + 1))
+    n_hard = first(lambda n: ok_limit(n, hard))
+    n_easy_only = first(lambda n: ok_limit(n) and not ok_limit(n, hard))
+    n_both = first(lambda n: ok_limit(n) and evaluate(dict(base, nonce=n), other, m_other)["accepted"])
+
+    cases = [
+        ("pow-limit-valid-work", dict(base, nonce=n_limit), chain, True),
+        ("pow-limit-insufficient-work", dict(base, nonce=n_limit + 1), chain, False),
+        ("harder-bits-valid-work", dict(base, difficulty=hard, nonce=n_hard), chain, True),
+        ("harder-bits-insufficient-work", dict(base, difficulty=hard, nonce=n_easy_only), chain, False),
+        ("noncanonical-mantissa-sign-bit", dict(base, difficulty=0x20800000, nonce=n_limit), chain, False),
+        ("noncanonical-exponent-alias", dict(base, difficulty=0x217FFFFF, nonce=n_limit), chain, False),
+        ("exponent-33-aliased-target", dict(base, difficulty=0x2100FFFF, nonce=n_limit), chain, False),
+        ("legacy-difficulty-path", dict(base, difficulty=0x00000001, nonce=n_limit), chain, False),
+        ("zero-target", dict(base, difficulty=0x01000000, nonce=n_limit), chain, False),
+    ]
+    out = []
+    for name, header, cid, expect in cases:
+        r = evaluate(header, cid, m)
+        assert r["accepted"] == expect, (name, r)
+        out.append(dict(name=name, chain_id=cid, header=header,
+                        expect="accept" if expect else "reject", **r))
+    both = dict(base, nonce=n_both)
+    identity = {
+        "name": "cross-chain-work-is-probabilistic-identity-is-ancestry",
+        "header": both,
+        "chains": {},
+        "note": ("PoW binds the chain only probabilistically: this work meets the pow-limit target on "
+                 "both chains. Deterministic cross-network rejection comes from ancestry: the v3 block "
+                 "hash is chain-bound, so parents and genesis never resolve on another chain."),
+    }
+    for cid, mm in ((chain, m), (other, m_other)):
+        r = evaluate(both, cid, mm)
+        assert r["accepted"], cid
+        identity["chains"][cid] = {
+            "digest": r["digest"],
+            "accepted": True,
+            "block_hash_v3": hashlib.sha256(enc.canonical_header(both, cid, include_nonce=True)).hexdigest(),
+        }
+    a, b = (identity["chains"][c]["block_hash_v3"] for c in (chain, other))
+    assert a != b
+    doc = dict(algorithm="pulsehash-v1.1",
+               kind="consensus vectors: header difficulty bits -> target -> PulseHash validation",
+               generator="scripts/pulsehash_v1_1_oracle.py --generate-bits",
+               rules={"pow_limit_bits": f"{POW_LIMIT_BITS:#010x}", "min_target_bits": f"{MIN_TARGET_BITS:#010x}",
+                      "bits_valid": "bits == bits_from_target(target_from_bits(bits)) and min <= target <= limit",
+                      "note": ("With 3-byte mantissas no canonical encoding exceeds the pow limit, and the only "
+                               "canonical-looking target below the minimum is zero; both bounds are therefore "
+                               "reached through canonicality (exponent >= 33 aliases, zero mantissa).")},
+               vectors=out, identity=identity)
+    Path(out_path).write_text(json.dumps(doc, indent=2) + "\n")
+    print(f"wrote {len(out)} bits vectors and 1 identity vector to {out_path}")
+
+
+def bits_self_test(path):
+    import hashlib
+    enc, failures = _header_encoder(), 0
+    doc = json.loads(Path(path).read_text())
+    cache = {}
+    for case in doc["vectors"]:
+        h, cid = case["header"], case["chain_id"]
+        bits = h["difficulty"]
+        target = target_from_bits(bits)
+        good = target.hex() == case["target"] and bits_valid(bits) == case["bits_valid"]
+        if case["bits_valid"]:
+            mm = cache.setdefault(cid, chain_matrix(cid))
+            d = digest(mm, enc.canonical_header(h, cid, include_nonce=False), h["nonce"])
+            good &= d.hex() == case["digest"] and meets_target(d, target) == (case["expect"] == "accept")
+        else:
+            good &= case["expect"] == "reject"
+        failures += not good
+        print(f"{'PASS' if good else 'FAIL'} {case['name']}: {case['expect']} ({case['reason']})")
+    ident = doc["identity"]
+    for cid, row in ident["chains"].items():
+        mm = cache.setdefault(cid, chain_matrix(cid))
+        d = digest(mm, enc.canonical_header(ident["header"], cid, include_nonce=False), ident["header"]["nonce"])
+        bh = hashlib.sha256(enc.canonical_header(ident["header"], cid, include_nonce=True)).hexdigest()
+        good = d.hex() == row["digest"] and meets_target(d, target_from_bits(ident["header"]["difficulty"])) \
+            and bh == row["block_hash_v3"]
+        failures += not good
+        print(f"{'PASS' if good else 'FAIL'} identity on {cid}: work accepted, block hash {bh[:16]}...")
+    return failures
+
+
 def consensus_self_test(path):
     enc, cache, failures = _header_encoder(), {}, 0
     for case in json.loads(Path(path).read_text())["vectors"]:
@@ -241,17 +394,24 @@ def main():
     ap.add_argument("--self-test", metavar="VECTORS_JSON")
     ap.add_argument("--consensus-self-test", metavar="CONSENSUS_JSON")
     ap.add_argument("--generate-consensus", metavar="OUT_JSON")
+    ap.add_argument("--bits-self-test", metavar="BITS_JSON")
+    ap.add_argument("--generate-bits", metavar="OUT_JSON")
     ap.add_argument("--chain-id")
     ap.add_argument("--pre-pow-hex")
     ap.add_argument("--nonce", type=int)
     args = ap.parse_args()
+    if args.generate_bits:
+        generate_bits(args.generate_bits)
+        return
     if args.generate_consensus:
         generate_consensus(args.generate_consensus)
         return
-    if args.self_test or args.consensus_self_test:
+    if args.self_test or args.consensus_self_test or args.bits_self_test:
         failures = self_test(args.self_test) if args.self_test else 0
         if args.consensus_self_test:
             failures += consensus_self_test(args.consensus_self_test)
+        if args.bits_self_test:
+            failures += bits_self_test(args.bits_self_test)
         sys.exit(1 if failures else 0)
     if args.chain_id is None or args.pre_pow_hex is None or args.nonce is None:
         ap.error("give --self-test, or --chain-id, --pre-pow-hex and --nonce")

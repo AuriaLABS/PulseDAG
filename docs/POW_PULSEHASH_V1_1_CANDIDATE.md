@@ -116,7 +116,28 @@ runs them through the node's own shape gate, `canonical_mining_preimage_bytes_v3
 python3 scripts/pulsehash_v1_1_oracle.py --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json
 ```
 
-`.github/workflows/pow-pulsehash-candidate.yml` runs both oracles, the Rust tests and the benchmark on
+The consensus vectors above impose an explicit target, so they test the digest and comparator in
+isolation, not difficulty encoding. `docs/fixtures/pulsehash_v1_1_bits_vectors.json`
+(`--generate-bits`) covers the real path **header difficulty bits -> target -> validation** with the
+node rules (pow limit `0x207fffff`, minimum target `0x01010000`, canonical encoding required):
+valid and insufficient work at the pow limit and at harder bits `0x1f7fffff`, and rejection before
+hashing for a sign-bit mantissa, an exponent-33 alias, the legacy-difficulty path and a zero target.
+With 3-byte mantissas no canonical encoding exceeds the pow limit, and only a zero target falls
+below the minimum, so both bounds are enforced through canonicality. The Rust test
+`matches_independent_bits_and_identity_vectors` runs them through `validate_v3_pow_target`,
+`target_from_bits` and `v3_pow_preimage_bytes`.
+
+**Chain identity.** The same fixture holds work that meets the pow-limit target on two chains. PoW
+binds the chain only probabilistically (the chain id is in the preimage and the matrix seed);
+this is also true of KHeavyHash. Deterministic cross-network rejection comes from ancestry: the v3
+block hash is chain-bound (`compute_block_hash_v3`), so parents and genesis never resolve on another
+chain. The vector pins both digests and both block hashes.
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json
+```
+
+`.github/workflows/pow-pulsehash-candidate.yml` runs all three oracles, the Rust tests and the benchmark on
 x86-64 and ARM64 runners and archives the output.
 
 ## Known trade-offs and open items

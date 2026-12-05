@@ -9,6 +9,8 @@ on:
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
       - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "crates/pulsedag-core/src/retarget.rs"
       - "docs/fixtures/pulsehash_v1_1_*.json"
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/native_v3_kheavyhash_oracle.py"
@@ -51,6 +53,7 @@ jobs:
           python3 scripts/pulsehash_v1_1_oracle.py \
             --self-test docs/fixtures/pulsehash_v1_1_vectors.json \
             --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json \
+            --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
             | tee ci-evidence/pulsehash/oracle.txt
 
       - name: Rust vector tests

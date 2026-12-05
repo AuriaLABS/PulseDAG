@@ -453,6 +453,84 @@ mod tests {
         }
     }
 
+    /// Difficulty-bits vectors from the Python oracle: header bits go through
+    /// the node's own `validate_v3_pow_target`, `target_from_bits` and
+    /// `v3_pow_preimage_bytes`; chain identity is checked via the v3 block hash.
+    #[test]
+    fn matches_independent_bits_and_identity_vectors() {
+        use crate::{
+            header_v3::{compute_block_hash_v3, BlockHeaderV3},
+            pow::{compare_pow_hash_to_target, target_from_bits},
+            pow_v3::{v3_pow_preimage_bytes, validate_v3_pow_target},
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_bits_vectors.json"
+        ))
+        .expect("bits fixture parses");
+        let vectors = fixture["vectors"].as_array().expect("vector list");
+        assert_eq!(vectors.len(), 9);
+        for v in vectors {
+            let name = v["name"].as_str().unwrap();
+            let chain = v["chain_id"].as_str().unwrap();
+            let header: BlockHeaderV3 = serde_json::from_value(v["header"].clone()).unwrap();
+            let target = target_from_bits(header.difficulty);
+            assert_eq!(hex::encode(target), v["target"].as_str().unwrap(), "{name}");
+            let bits_valid = v["bits_valid"].as_bool().unwrap();
+            assert_eq!(
+                validate_v3_pow_target(header.difficulty).is_ok(),
+                bits_valid,
+                "{name}"
+            );
+            let preimage = v3_pow_preimage_bytes(&header, chain);
+            if !bits_valid {
+                assert!(
+                    preimage.is_err(),
+                    "{name}: invalid bits must stop before hashing"
+                );
+                assert_eq!(v["expect"], "reject", "{name}");
+                continue;
+            }
+            let pre = preimage.unwrap();
+            assert_eq!(
+                hex::encode(&pre),
+                v["pre_pow_hex"].as_str().unwrap(),
+                "{name}"
+            );
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                compare_pow_hash_to_target(&digest, &target),
+                v["expect"] == "accept",
+                "{name}"
+            );
+        }
+
+        // Same work meets the target on two chains: PoW binds the chain only
+        // probabilistically; the chain-bound block hash is the deterministic part.
+        let identity = &fixture["identity"];
+        let header: BlockHeaderV3 = serde_json::from_value(identity["header"].clone()).unwrap();
+        let chains = identity["chains"].as_object().unwrap();
+        assert_eq!(chains.len(), 2);
+        let mut hashes = Vec::new();
+        for (chain, row) in chains {
+            let pre = v3_pow_preimage_bytes(&header, chain).unwrap();
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(
+                hex::encode(digest),
+                row["digest"].as_str().unwrap(),
+                "{chain}"
+            );
+            assert!(compare_pow_hash_to_target(
+                &digest,
+                &target_from_bits(header.difficulty)
+            ));
+            let hash = compute_block_hash_v3(&header, chain).unwrap();
+            assert_eq!(hash, row["block_hash_v3"].as_str().unwrap(), "{chain}");
+            hashes.push(hash);
+        }
+        assert_ne!(hashes[0], hashes[1]);
+    }
+
     #[test]
     fn rank_detects_singular_matrices() {
         let mut m = PulseHashV1Chain::new(CHAIN).matrix;
