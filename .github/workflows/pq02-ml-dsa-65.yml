@@ -1,12 +1,17 @@
-name: "PQ-02 ML-DSA-65 vectors (#1601)"
+name: "PQ-02/03 ML-DSA-65 vectors and hybrid authorization (#1601)"
 
 on:
   pull_request:
     branches:
       - main
       - feat/pq02-ml-dsa-65-fips204
+      - feat/pq03-hybrid-and-authorization-v1
     paths:
       - "crates/pulsedag-crypto/**"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/pq02-ml-dsa-65.yml"
   push:
@@ -14,6 +19,10 @@ on:
       - main
     paths:
       - "crates/pulsedag-crypto/**"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/pq02-ml-dsa-65.yml"
 
@@ -56,8 +65,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Unit tests
-        run: cargo test --locked -p pulsedag-crypto --lib
+      - name: Unit tests (wrapper, hybrid AND rule, v3 transaction authorization)
+        run: |
+          cargo test --locked -p pulsedag-crypto --lib
+          cargo test --locked -p pulsedag-core --lib -- ml_dsa_65:: hybrid_authorization:: tx_v3::
 
       - name: Require all three named ACVP tests to run and pass
         run: |
