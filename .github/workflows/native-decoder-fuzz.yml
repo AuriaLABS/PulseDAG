@@ -1,0 +1,61 @@
+name: "Native decoder fuzz smoke (ENG-02)"
+on:
+  pull_request:
+    branches: [main, feat/pq04-d8-binary-codec]
+    paths:
+      - "crates/pulsedag-core/**"
+      - "crates/pulsedag-p2p/**"
+      - "fuzz/**"
+      - "Cargo.lock"
+      - ".github/workflows/native-decoder-fuzz.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: tx_v3_bin
+            max_len: 400000
+          - target: p2p_message
+            max_len: 524288
+          - target: direct_getblock
+            max_len: 524288
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-06-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pinned nightly and initial isolated lock
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN"
+          cargo install cargo-fuzz --version 0.13.1 --locked
+          if [ ! -f fuzz/Cargo.lock ]; then
+            cp Cargo.lock fuzz/Cargo.lock
+            cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+          fi
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+      - name: Deterministic corpus and bounded campaign
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/fuzz
+          git rev-parse HEAD | tee ci-evidence/fuzz/sha.txt
+          rustc --version | tee ci-evidence/fuzz/toolchain.txt
+          python3 fuzz/seed_corpus.py
+          cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -seed=1622 -max_len=${{ matrix.max_len }} -timeout=5 -rss_limit_mb=2048 2>&1 | tee ci-evidence/fuzz/campaign.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            ci-evidence/fuzz/
+            fuzz/Cargo.lock
+            fuzz/artifacts/
+          if-no-files-found: warn
