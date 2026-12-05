@@ -4591,6 +4591,26 @@ fn protocol_block_hash(header: &BlockHeader, chain_id: &str) -> Option<String> {
     }
 }
 
+/// Stateless PoW precheck for inbound P2P blocks.
+///
+/// Core `accept_block` already enforces PoW for `AcceptSource::P2p` before any
+/// parent or state check, so a block that fails here would be rejected there too.
+/// The header is the only input, so the verdict matches that first core check.
+///
+/// This checks work only against the difficulty the header itself declares.
+/// Whether that difficulty is the expected one needs parent state and is
+/// checked later by core `validate_block`, so a block that declares a trivial
+/// difficulty still passes here. This filters malformed or mismatched work
+/// cheaply; it is not a defence against deliberate floods, which the inbound
+/// unique-block budget covers.
+fn precheck_inbound_block_pow(block: &Block) -> Result<(), &'static str> {
+    if pulsedag_core::pow_validation_result(&block.header).accepted {
+        Ok(())
+    } else {
+        Err("invalid_pow")
+    }
+}
+
 fn validate_inbound_block_shape(block: &Block, chain_id: &str) -> Result<(), &'static str> {
     if block.hash.is_empty() {
         return Err("empty_block_hash");
@@ -4673,6 +4693,28 @@ mod protocol_block_hash_tests {
             validate_inbound_block_shape(&block, "pulsedag-other-chain"),
             Err("block_hash_mismatch")
         );
+    }
+
+    #[test]
+    fn inbound_block_pow_precheck_matches_core_verdict() {
+        let mut saw_rejection = false;
+        for nonce in 0..64u64 {
+            let mut header = sample_header(BLOCK_HEADER_VERSION_V2);
+            header.nonce = nonce;
+            let block = Block {
+                hash: String::new(),
+                header,
+                transactions: vec![],
+            };
+            let core_accepted = pulsedag_core::pow_validation_result(&block.header).accepted;
+            let verdict = precheck_inbound_block_pow(&block);
+            assert_eq!(verdict.is_ok(), core_accepted, "nonce {nonce}");
+            if !core_accepted {
+                assert_eq!(verdict, Err("invalid_pow"), "nonce {nonce}");
+                saw_rejection = true;
+            }
+        }
+        assert!(saw_rejection, "fixture must exercise the rejection path");
     }
 
     #[test]
@@ -4995,7 +5037,9 @@ fn dispatch_network_message_with_transport_peer(
                 }
                 return;
             }
-            if let Err(reason) = validate_inbound_block_shape(&block, &chain_id) {
+            if let Err(reason) = validate_inbound_block_shape(&block, &chain_id)
+                .and_then(|()| precheck_inbound_block_pow(&block))
+            {
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
                     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
@@ -5692,7 +5736,9 @@ fn dispatch_network_message_with_transport_peer(
                 return;
             }
             if let Some(block) = block {
-                if let Err(reason) = validate_inbound_block_shape(&block, &chain_id) {
+                if let Err(reason) = validate_inbound_block_shape(&block, &chain_id)
+                    .and_then(|()| precheck_inbound_block_pow(&block))
+                {
                     if let Ok(mut guard) = inner.lock() {
                         guard.blocks_received = guard.blocks_received.saturating_add(1);
                         guard.invalid_blocks_received =
