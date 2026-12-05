@@ -116,7 +116,10 @@ Candidate submission checklist:
   Build with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` then
   `cmake --build build --target randomx-benchmark randomx-tests -j4`.
   Use `build/randomx-benchmark --verify --jit --secure --threads 1 --init 1 --nonces 1500 --seed 0 --noBatch`
-  as a component-level starting point. Use `--mine` for the separate mining case,
+  as a component-level starting point. Seed 0 completed 1,500 nonces, reporting
+  **23.6552 ms/hash mean** and **0.743204 s** initialization on this shared host.
+  This is a preliminary run, not a p99, dedicated-host benchmark or acceptance claim.
+  Use `--mine` for the separate mining case,
   and adapt the main harness for per-header latencies and whole-node measurement.
 - Neither candidate's versioned reference was found in the accessible PR and branch
   search. Candidate implementation, full comparative measurements, GPU/energy
