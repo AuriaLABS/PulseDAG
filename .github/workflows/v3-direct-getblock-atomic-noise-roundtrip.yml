@@ -6,6 +6,7 @@ on:
       - crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
       - .github/workflows/v3-direct-getblock-atomic-noise-roundtrip.yml
+      - .github/workflows/network-getblock-ci-pilot.yml
   workflow_dispatch:
 
 permissions:

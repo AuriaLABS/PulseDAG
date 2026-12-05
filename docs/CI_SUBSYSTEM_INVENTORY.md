@@ -184,3 +184,14 @@ Baseline: `e0e669f4e5af555a15b3a024973647942fcab79e`, 2026-12-05. Enumerated all
 - `v3-native-checkpoint-external-signature.yml`
 - `v3-prune-ghostdag-checkpoint-differential.yml`
 - `v3-signed-26header-prune-checkpoint-trial.yml`
+
+## First same-SHA parity pilot — direct GetBlock Noise
+
+The existing atomic Noise roundtrip and ephemeral Noise loopback workflows both run the same integration test target, independently building the P2P crate on Ubuntu 24.04 with Rust 1.91.0. The atomic workflow additionally runs the swarm-bindings unit tests. The pilot `network-getblock-ci-pilot.yml` combines their exact-head checks, all source/config non-activation guards, format and lock checks, and both test scopes in one runner. It requires positive executed-test counts and retains SHA/toolchain/test logs. Existing workflow job IDs, commands and triggers remain unchanged except for adding the pilot workflow path to both legacy path filters so all three run on the same candidate. No branch protection changes.
+
+| Original workflow | Required job | Preserved by pilot |
+| --- | --- | --- |
+| v3-direct-getblock-atomic-noise-roundtrip.yml | atomic-daemon-bound-noise-roundtrip | exact SHA; daemon issue/delivery markers; outbound only; contracts disabled; fmt; Noise integration and swarm bindings unit tests; unchanged lock |
+| v3-direct-getblock-noise-loopback-probe.yml | ephemeral-noise-accepted-dag-roundtrip | exact SHA; inbound test marker; outbound only; no live dispatch; P2P/contracts disabled; same Noise integration test; fmt; unchanged lock |
+
+Compare actual job/test counts, conclusions and elapsed runner minutes on the exact candidate. A positive run alone is insufficient to retire originals: deliberate failure and skipped-path/required-check behavior must be independently tested, then branch protection reviewed. Until then both legacy workflows remain. The pilot adds temporary CI cost; savings are not claimed until measured after safe retirement.
