@@ -1,7 +1,7 @@
 name: "Native decoder fuzz smoke (ENG-02)"
 on:
   pull_request:
-    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p, test/fuzz-header-v3-p2p-carriers]
+    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p, test/fuzz-header-v3-p2p-carriers, test/fuzz-authorized-tips-getblock-candidate]
     paths:
       - "crates/pulsedag-core/**"
       - "crates/pulsedag-p2p/**"
@@ -51,6 +51,11 @@ jobs:
           cargo fuzz --version | tee ci-evidence/fuzz/cargo-fuzz.txt
           test -f fuzz/Cargo.lock
           cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+      - name: Replay committed regressions
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/fuzz
+          fuzz/replay_regressions.sh ${{ matrix.target }} 2>&1 | tee ci-evidence/fuzz/regressions.log
       - name: Deterministic corpus and bounded campaign
         run: |
           set -euo pipefail
