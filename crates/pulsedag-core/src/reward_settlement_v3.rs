@@ -285,6 +285,27 @@ pub fn build_dormant_hybrid_reward_claim_v3(
     Ok(tx)
 }
 
+/// Structural reward policy for an already identified non-genesis native body.
+/// This does not classify genesis, verify spends, settle rewards or mutate state.
+/// The caller must enforce body limits and authenticate the block separately.
+pub fn validate_dormant_hybrid_non_genesis_reward_v3<'a>(
+    transactions: &'a [Transaction],
+    binding: &crate::tx_v3::ChainBindingV3,
+) -> Result<&'a Transaction, RewardSettlementV3Error> {
+    let (claim, spends) = transactions.split_first().ok_or_else(|| {
+        RewardSettlementV3Error::InvalidRewardClaim("missing first hybrid reward claim".into())
+    })?;
+    validate_dormant_hybrid_reward_claim_v3(claim, binding)?;
+    for spend in spends {
+        if spend.inputs.is_empty() || spend.version != crate::tx_v3::TRANSACTION_VERSION_V3 {
+            return Err(RewardSettlementV3Error::InvalidRewardClaim(
+                "every transaction after the first claim must be an input-bearing v3 spend".into(),
+            ));
+        }
+    }
+    Ok(claim)
+}
+
 /// Deterministic synthetic outpoint for a settled reward.
 ///
 /// It is intentionally distinct from the amountless claim transaction's own
@@ -645,6 +666,50 @@ mod tests {
         );
         let classical = build_reward_claim_transaction_v3(&address, 7, "testnet").unwrap();
         assert!(validate_dormant_hybrid_reward_claim_v3(&classical, &binding).is_err());
+    }
+
+    #[test]
+    fn dormant_hybrid_body_requires_exactly_one_first_reward_claim() {
+        let key = crate::pqc::encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap();
+        let address = crate::pqc::address_from_hybrid_public_key_v1(&key).unwrap();
+        let binding = crate::tx_v3::ChainBindingV3::new("testnet", [0x33; 32]).unwrap();
+        let claim = build_dormant_hybrid_reward_claim_v3(&address, 7, &binding).unwrap();
+        let second = build_dormant_hybrid_reward_claim_v3(&address, 8, &binding).unwrap();
+        // Deliberately structural fixture: the spend has not been authorized.
+        let mut spend = claim.clone();
+        spend.inputs.push(TxInput {
+            previous_output: OutPoint {
+                txid: "ab".repeat(32),
+                index: 0,
+            },
+            public_key: key,
+            signature: String::new(),
+        });
+
+        let body = [claim.clone(), spend.clone()];
+        let first = validate_dormant_hybrid_non_genesis_reward_v3(&body, &binding).unwrap();
+        assert_eq!(first.txid, claim.txid);
+        assert!(validate_dormant_hybrid_non_genesis_reward_v3(
+            std::slice::from_ref(&claim),
+            &binding
+        )
+        .is_ok());
+
+        let mut invalid_issuance = second.clone();
+        invalid_issuance.outputs[0].amount = 1;
+        let mut legacy_spend = spend.clone();
+        legacy_spend.version = TRANSACTION_VERSION_V2;
+        for body in [
+            vec![],
+            vec![spend.clone()],
+            vec![spend.clone(), claim.clone()],
+            vec![claim.clone(), second],
+            vec![claim.clone(), invalid_issuance],
+            vec![claim.clone(), spend, claim.clone()],
+            vec![claim.clone(), legacy_spend],
+        ] {
+            assert!(validate_dormant_hybrid_non_genesis_reward_v3(&body, &binding).is_err());
+        }
     }
 
     const ONE_SECOND: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
