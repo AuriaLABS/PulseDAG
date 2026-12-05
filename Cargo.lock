@@ -3090,6 +3090,7 @@ dependencies = [
  "bincode",
  "criterion",
  "ed25519-dalek",
+ "fips204",
  "hex",
  "keccak",
  "proptest",
@@ -3098,6 +3099,7 @@ dependencies = [
  "sha2 0.10.9",
  "sha3",
  "thiserror 1.0.69",
+ "zeroize",
 ]
 
 [[package]]
@@ -3105,7 +3107,6 @@ name = "pulsedag-crypto"
 version = "3.0.0"
 dependencies = [
  "ed25519-dalek",
- "fips204",
  "hex",
  "pulsedag-core",
  "rand 0.10.1",
