@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
+      - crates/pulsedag-core/src/block_envelope_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -36,9 +38,11 @@ on:
       - docs/fixtures/native_v3_full_history_reference_trial.json
       - docs/NATIVE_V3_FULL_HISTORY_REFERENCE_FINGERPRINT_20261103.md
   pull_request:
-    branches: [main]
+    branches: [main, feat/pq04-canonical-v3-binding]
     paths:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
+      - crates/pulsedag-core/src/block_envelope_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -168,6 +172,13 @@ jobs:
           assert consumers("inspect_dormant_native_candidate_admission_report") == {
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "derived admission report must have no runtime consumers"
+          for symbol in (
+              "inspect_dormant_native_hybrid_witness_root_v3",
+              "validate_dormant_native_hybrid_witness_envelope_v3",
+          ):
+              assert consumers(symbol) == {
+                  Path("crates/pulsedag-core/src/block_envelope_v3.rs"),
+              }, "hybrid witness candidate must have no live consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
               Path("crates/pulsedag-core/src/lib.rs"),
@@ -271,6 +282,8 @@ jobs:
           set -euo pipefail
           python3 scripts/native_v3_work_policy_candidates.py --self-test
           cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-core --lib block_envelope_v3::tests::hybrid_witness_root_binds_signatures_and_rejects_duplicate_stable_ids -- --format pretty | tee /tmp/native-hybrid-witness.log
+          grep -Fxq 'test block_envelope_v3::tests::hybrid_witness_root_binds_signatures_and_rejects_duplicate_stable_ids ... ok' /tmp/native-hybrid-witness.log
           cargo test --locked -p pulsedag-core --lib native_ghostdag_policy_candidate_v3::tests:: -- --nocapture
           cargo test --locked -p pulsedag-core --test native_v3_ghostdag_policy_bridge -- --nocapture
           cargo test --locked -p pulsedag-core --test native_v3_ghostdag_crosslang_vectors -- --nocapture

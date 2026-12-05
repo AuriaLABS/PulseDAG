@@ -103,6 +103,7 @@ pub mod tx_protocol;
 pub mod tx_rejection;
 pub mod tx_submission;
 pub mod tx_v3;
+pub mod tx_v3_bin;
 pub mod types;
 pub mod validation;
 pub mod validation_v2;
@@ -142,10 +143,10 @@ pub use monetary_audit_v3::{
 pub use pqc::{
     address_from_hybrid_public_key_v1, decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
     decode_pq_address_v1, encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
-    validate_pq_address_for_hybrid_public_key_v1, HybridPublicKeyV1, HybridSignatureV1,
-    ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, ML_DSA_65_PUBLIC_KEY_BYTES,
-    ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1, PQ_ADDRESS_DIGEST_BYTES_V1,
-    PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1,
+    pq_address_from_commitment_v1, validate_pq_address_for_hybrid_public_key_v1, HybridPublicKeyV1,
+    HybridSignatureV1, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
+    ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1,
+    PQ_ADDRESS_DIGEST_BYTES_V1, PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1,
 };
 pub use state::{
     ChainState, ConsensusMode, ContractRuntimeConfig, ContractRuntimeState, DagState, Mempool,
