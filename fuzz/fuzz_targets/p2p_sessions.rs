@@ -1,18 +1,25 @@
 #![no_main]
 
-use std::sync::OnceLock;
+use std::{collections::HashMap, sync::OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use pulsedag_core::{protocol::ProtocolActivationIdentity, GHOSTDAG_V1_ORDERING_VERSION};
+use pulsedag_core::{
+    protocol::ProtocolActivationIdentity,
+    types::{compute_block_hash, compute_merkle_root, Block, BlockHeader, Transaction, TxOutput},
+    GHOSTDAG_V1_ORDERING_VERSION,
+};
 use pulsedag_p2p::messages::{
-    decode_authorized_compact_relay_tip_v1, encode_network_message_with_compact_relay_v1,
+    build_compact_block_announcement_v1, decode_authorized_compact_relay_tip_v1,
+    encode_network_message_with_compact_relay_v1,
     fast_sync_carrier_v1::{
         encode_network_message_with_fast_sync_v1, FastSyncCapabilitiesV1, FastSyncCarrierV1,
         FastSyncWireV1, P2P_FAST_SYNC_CONTRACT_VERSION,
     },
     fast_sync_runtime_v1::{decode_authorized_fast_sync_tip_v1, FastSyncRuntimeSessionBookV1},
-    CompactRelayCapabilitiesV1, CompactRelayCarrierV1, CompactRelayRuntimeSessionBookV1,
-    CompactRelayWireV1, NetworkMessage, COMPACT_RELAY_MAX_INFLIGHT_PER_PEER_V1,
+    plan_compact_block_reconstruction_v1, CompactBlockReconstructionPlanV1,
+    CompactBlockReconstructionRequestStateV1, CompactRelayCapabilitiesV1, CompactRelayCarrierV1,
+    CompactRelayRuntimeSessionBookV1, CompactRelayRuntimeSessionErrorV1, CompactRelayWireV1,
+    NetworkMessage, COMPACT_RELAY_MAX_INFLIGHT_PER_PEER_V1, P2P_WIRE_MAX_INVENTORY_ITEMS_V1,
 };
 
 const CHAIN: &str = "pulsedag-fuzz-session-testnet";
@@ -23,7 +30,12 @@ const PEERS: [&str; 4] = [
     "peerB",
     "peer-with-a-much-longer-identifier",
 ];
-const MAX_STEPS: usize = 64;
+const MAX_STEPS: usize = 256;
+/// More small reconstruction states than the per-peer in-flight quota.
+const SMALL_STATES: usize = COMPACT_RELAY_MAX_INFLIGHT_PER_PEER_V1 + 6;
+/// Large states (maximum inventory, almost nothing known) to reach the
+/// retained-byte budgets.
+const LARGE_STATES: usize = 8;
 
 struct Fixture {
     identity: ProtocolActivationIdentity,
@@ -31,6 +43,57 @@ struct Fixture {
     compact_caps: CompactRelayCapabilitiesV1,
     compact_messages: Vec<Vec<u8>>,
     fast_messages: Vec<Vec<u8>>,
+    in_flight_states: Vec<CompactBlockReconstructionRequestStateV1>,
+}
+
+fn transaction(txid: &str) -> Transaction {
+    Transaction {
+        txid: txid.into(),
+        version: 1,
+        inputs: vec![],
+        outputs: vec![TxOutput {
+            address: "recipient".into(),
+            amount: 1,
+        }],
+        fee: 0,
+        nonce: 0,
+    }
+}
+
+/// A genuine reconstruction request: a valid compact announcement planned
+/// against a mempool that knows every transaction except the last one
+/// (large states therefore retain many known transactions).
+fn request_state(tag: &str, tx_count: usize) -> CompactBlockReconstructionRequestStateV1 {
+    let transactions: Vec<Transaction> = (0..tx_count)
+        .map(|index| transaction(&format!("{tag}-tx-{index}")))
+        .collect();
+    let header = BlockHeader {
+        version: 1,
+        parents: vec!["parent-a".into(), "parent-b".into()],
+        timestamp: 1,
+        difficulty: 1,
+        nonce: 1,
+        merkle_root: compute_merkle_root(&transactions),
+        state_root: "state".into(),
+        blue_score: 2,
+        height: 2,
+    };
+    let block = Block {
+        hash: compute_block_hash(&header),
+        header,
+        transactions,
+    };
+    let announcement = build_compact_block_announcement_v1(&block).expect("fixture announcement");
+    let known: HashMap<_, _> = block
+        .transactions
+        .iter()
+        .take(tx_count - 1)
+        .map(|tx| (tx.txid.clone(), tx.clone()))
+        .collect();
+    match plan_compact_block_reconstruction_v1(&announcement, &known).expect("fixture plan") {
+        CompactBlockReconstructionPlanV1::RequestTransactions(state) => state,
+        other => panic!("fixture must need transactions: {other:?}"),
+    }
 }
 
 fn fixture() -> &'static Fixture {
@@ -109,6 +172,14 @@ fn fixture() -> &'static Fixture {
                 }),
                 fast(FastSyncWireV1::Capabilities(fast_other)),
             ],
+            in_flight_states: (0..SMALL_STATES)
+                .map(|i| request_state(&format!("small-{i}"), 3))
+                .chain(
+                    (0..LARGE_STATES).map(|i| {
+                        request_state(&format!("large-{i}"), P2P_WIRE_MAX_INVENTORY_ITEMS_V1)
+                    }),
+                )
+                .collect(),
             identity,
             fast_caps,
             compact_caps,
@@ -161,7 +232,7 @@ fuzz_target!(|data: &[u8]| {
         let peer = PEERS[usize::from(sel & 3)];
         let source = if sel & 0x04 == 0 { Some(peer) } else { None };
         let authorized = sel & 0x08 == 0;
-        match op % 3 {
+        match op % 5 {
             0 => {
                 let before = format!("{compact:?}");
                 let bytes = message(&fx.compact_messages, *pick, patches);
@@ -203,6 +274,43 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(Some(from.as_str()), source);
                 }
             }
+            3 => {
+                // Register a genuine reconstruction request for this peer.
+                let state = &fx.in_flight_states[usize::from(*pick) % fx.in_flight_states.len()];
+                let before = compact.in_flight_count(peer);
+                let was_authorized = compact.peer_session_authorized(peer);
+                match compact.register_in_flight(peer, state.clone()) {
+                    Ok(()) => {
+                        assert!(was_authorized, "in-flight registered without a session");
+                        assert_eq!(compact.in_flight_count(peer), before + 1);
+                        assert!(matches!(
+                            compact.register_in_flight(peer, state.clone()),
+                            Err(CompactRelayRuntimeSessionErrorV1::InFlightAlreadyExists { .. })
+                        ));
+                    }
+                    Err(error) => {
+                        assert_eq!(compact.in_flight_count(peer), before);
+                        if !was_authorized {
+                            assert!(matches!(
+                                error,
+                                CompactRelayRuntimeSessionErrorV1::PeerCapabilitySessionMissing { .. }
+                            ));
+                        }
+                        if matches!(
+                            error,
+                            CompactRelayRuntimeSessionErrorV1::InFlightLimitExceeded { .. }
+                        ) {
+                            assert_eq!(before, COMPACT_RELAY_MAX_INFLIGHT_PER_PEER_V1);
+                        }
+                    }
+                }
+            }
+            4 => {
+                let state = &fx.in_flight_states[usize::from(*pick) % fx.in_flight_states.len()];
+                let before = compact.in_flight_count(peer);
+                let removed = compact.abandon_in_flight(peer, &state.request.block_hash);
+                assert_eq!(compact.in_flight_count(peer), before - usize::from(removed));
+            }
             _ => {
                 compact.peer_disconnected(peer);
                 fast.peer_disconnected(peer);
@@ -220,6 +328,12 @@ fuzz_target!(|data: &[u8]| {
                 assert!(fast.remote_capabilities(p).is_some());
             }
             assert!(compact.in_flight_count(p) <= COMPACT_RELAY_MAX_INFLIGHT_PER_PEER_V1);
+            if compact.in_flight_count(p) > 0 {
+                assert!(
+                    compact.peer_session_authorized(p),
+                    "in-flight state outlived its session"
+                );
+            }
         }
     }
 });
