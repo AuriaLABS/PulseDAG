@@ -1,0 +1,84 @@
+name: "PQ-02 ML-DSA-65 vectors (#1601)"
+
+on:
+  pull_request:
+    branches:
+      - main
+      - feat/pq02-ml-dsa-65-fips204
+    paths:
+      - "crates/pulsedag-crypto/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq02-ml-dsa-65.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-crypto/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq02-ml-dsa-65.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only first-attempt pull_request runs share a PR cancellation group. Re-runs
+  # and push/tag/workflow_dispatch evidence are isolated by run_id.
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  vectors:
+    name: ML-DSA-65 ACVP and robustness (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Unit tests
+        run: cargo test --locked -p pulsedag-crypto --lib
+
+      - name: Require all three named ACVP tests to run and pass
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-crypto --test ml_dsa_65_acvp -- --exact \
+            keygen_matches_acvp_vectors \
+            siggen_matches_acvp_vectors \
+            sigver_matches_acvp_vectors_including_negative_cases 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 3 passed; 0 failed" \
+            || { echo "::error::expected exactly 3 named ACVP tests to pass"; exit 1; }
+
+      - name: Wycheproof ML-DSA-65 (non-canonical hints, norm, lengths, context)
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-crypto --test ml_dsa_65_wycheproof -- --exact \
+            wycheproof_verify_all_210_cases \
+            wycheproof_sign_from_seed_is_byte_exact 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 2 passed; 0 failed" \
+            || { echo "::error::expected both named Wycheproof tests to pass"; exit 1; }
+
+      - name: Verifier robustness
+        run: cargo test --locked -p pulsedag-crypto --test ml_dsa_65_robustness
