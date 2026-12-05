@@ -280,10 +280,7 @@ pub fn validate_dormant_hybrid_utxo_spend_v3(
         if utxo.outpoint != input.previous_output || utxo.amount == 0 {
             return Err(authorization_error("invalid UTXO record".into()));
         }
-        crate::pqc::validate_pq_address_for_hybrid_public_key_v1(
-            &utxo.address,
-            &input.public_key,
-        )?;
+        crate::pqc::validate_pq_address_for_hybrid_public_key_v1(&utxo.address, &input.public_key)?;
         input_sum = input_sum
             .checked_add(utxo.amount)
             .ok_or_else(|| authorization_error("input sum overflow".into()))?;
