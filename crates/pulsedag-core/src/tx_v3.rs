@@ -18,6 +18,9 @@ pub const TRANSACTION_VERSION_V3: u32 = 3;
 /// Length of the genesis block hash bound into every v3 message (PQ-04 D2).
 pub const GENESIS_HASH_BYTES_V3: usize = 32;
 
+/// **Provisional** bound on `chain_id` bytes in v3 preimages, pending PQ-10.
+pub const MAX_CHAIN_ID_BYTES_V3: usize = 64;
+
 /// Network identity bound into v3 signing bytes, txid and wtxid (PQ-04 D2, #1601).
 ///
 /// `chain_id` alone is a free-form string that two networks (or a reset testnet)
@@ -29,13 +32,14 @@ pub struct ChainBindingV3 {
 }
 
 impl ChainBindingV3 {
-    /// Fails closed on an empty `chain_id` and on an all-zero (unset) genesis hash.
+    /// Fails closed on an empty or over-long `chain_id` and on an all-zero (unset)
+    /// genesis hash. Validated once, so every preimage built from it is bounded.
     pub fn new(
         chain_id: impl Into<String>,
         genesis_hash: [u8; GENESIS_HASH_BYTES_V3],
     ) -> Result<Self, PulseError> {
         let chain_id = chain_id.into();
-        if chain_id.is_empty() {
+        if chain_id.is_empty() || chain_id.len() > MAX_CHAIN_ID_BYTES_V3 {
             return Err(PulseError::ChainIdMismatch);
         }
         if genesis_hash == [0u8; GENESIS_HASH_BYTES_V3] {
@@ -62,7 +66,7 @@ impl ChainBindingV3 {
 /// size policy (PQ-04 D8). The wire carries no chain binding, so `chain_id` only
 /// fails closed when empty. The transaction must be fully canonical v3.
 pub fn canonical_transaction_len_v3(tx: &Transaction, chain_id: &str) -> Result<usize, PulseError> {
-    if chain_id.is_empty() {
+    if chain_id.is_empty() || chain_id.len() > MAX_CHAIN_ID_BYTES_V3 {
         return Err(PulseError::ChainIdMismatch);
     }
     encode_transaction_v3_bin(tx).map(|wire| wire.len())
@@ -115,10 +119,10 @@ pub fn verify_transaction_authorization_v3(
     tx: &Transaction,
     binding: &ChainBindingV3,
 ) -> Result<(), PulseError> {
-    let message = signing_message_v3(tx, binding)?;
     if tx.inputs.is_empty() {
         return Err(authorization_error("at least one input is required".into()));
     }
+    let message = signing_message_v3(tx, binding)?;
 
     let mut decoded = Vec::with_capacity(tx.inputs.len());
     for input in &tx.inputs {
@@ -356,6 +360,11 @@ mod tests {
             ChainBindingV3::new("", [1u8; GENESIS_HASH_BYTES_V3]),
             Err(PulseError::ChainIdMismatch)
         ));
+        assert!(ChainBindingV3::new("c".repeat(MAX_CHAIN_ID_BYTES_V3), [1u8; 32]).is_ok());
+        assert!(matches!(
+            ChainBindingV3::new("c".repeat(MAX_CHAIN_ID_BYTES_V3 + 1), [1u8; 32]),
+            Err(PulseError::ChainIdMismatch)
+        ));
         assert!(matches!(
             ChainBindingV3::new("pulsedag-testnet-v3", [0u8; GENESIS_HASH_BYTES_V3]),
             Err(PulseError::InvalidTransaction(message)) if message.contains("genesis")
@@ -415,7 +424,7 @@ mod tests {
         let tx = sample_v3_transaction();
         let len = canonical_transaction_len_v3(&tx, "pulsedag-testnet-v3").unwrap();
         assert_eq!(len, encode_transaction_v3_bin(&tx).unwrap().len());
-        assert_eq!(len, crate::tx_v3_bin::transaction_v3_bin_len(1, 1));
+        assert_eq!(Some(len), crate::tx_v3_bin::transaction_v3_bin_len(1, 1));
         assert!(matches!(
             canonical_transaction_len_v3(&tx, ""),
             Err(PulseError::ChainIdMismatch)

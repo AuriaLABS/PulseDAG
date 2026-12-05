@@ -176,7 +176,8 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
 ) -> Result<String, PulseError> {
     use crate::tx_v3::compute_txid_v3;
     use crate::tx_v3_bin::{
-        encode_transaction_v3_bin, transaction_v3_bin_len, wtxid_from_wire_v3_bin,
+        encode_reward_claim_v3_bin, encode_transaction_v3_bin, reward_claim_id_from_record_v3_bin,
+        transaction_v3_bin_len, wtxid_from_wire_v3_bin, REWARD_CLAIM_V3_BIN_BYTES,
     };
     use crate::types::compute_merkle_root_from_txids;
     use sha2::{Digest, Sha256};
@@ -188,11 +189,13 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
     {
         return Err(invalid("hybrid witness candidate budget exceeded"));
     }
-    // PQ-04 D8: records have a fixed size per tag, so the exact wire size follows
-    // from the counts. Charge it before invoking the allocating encoder.
+    // PQ-04 D8/§2.1: one dispatch by input count, never by fallback. A zero-input
+    // record is the reward claim (fixed 65 bytes) and may only lead the body;
+    // anything else is a D8 spend. Record sizes are fixed per tag, so the exact
+    // size is charged from the counts (checked) before any allocating encoder.
     let mut items = 0usize;
     let mut remaining = budget.max_canonical_bytes;
-    for tx in transactions {
+    for (position, tx) in transactions.iter().enumerate() {
         items = items
             .checked_add(tx.inputs.len())
             .and_then(|n| n.checked_add(tx.outputs.len()))
@@ -200,23 +203,43 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
         if items > budget.max_inputs_and_outputs {
             return Err(invalid("hybrid witness item budget exceeded"));
         }
+        let size = if tx.inputs.is_empty() {
+            if position != 0 {
+                return Err(invalid("hybrid reward record must lead the body"));
+            }
+            REWARD_CLAIM_V3_BIN_BYTES
+        } else {
+            transaction_v3_bin_len(tx.inputs.len(), tx.outputs.len())
+                .ok_or_else(|| invalid("hybrid spend counts outside D8 limits"))?
+        };
         remaining = remaining
-            .checked_sub(transaction_v3_bin_len(tx.inputs.len(), tx.outputs.len()))
+            .checked_sub(size)
             .ok_or_else(|| invalid("hybrid witness byte budget exceeded"))?;
     }
 
     let mut seen = BTreeSet::new();
     let mut witness_ids = Vec::with_capacity(transactions.len());
     for tx in transactions {
-        let wire = encode_transaction_v3_bin(tx)?;
-        let txid = compute_txid_v3(tx, binding)?;
-        if tx.txid != txid {
+        // The stable identity is recomputed from the authenticated binding and
+        // compared; a carried `txid` is never trusted.
+        let (stable_id, witness_id) = if tx.inputs.is_empty() {
+            let record = encode_reward_claim_v3_bin(tx)?;
+            let id = reward_claim_id_from_record_v3_bin(&record, binding);
+            (id.clone(), id)
+        } else {
+            let wire = encode_transaction_v3_bin(tx)?;
+            (
+                compute_txid_v3(tx, binding)?,
+                wtxid_from_wire_v3_bin(&wire, binding),
+            )
+        };
+        if tx.txid != stable_id {
             return Err(PulseError::InvalidTxid);
         }
-        if !seen.insert(txid) {
+        if !seen.insert(stable_id) {
             return Err(invalid("duplicate stable hybrid transaction identity"));
         }
-        witness_ids.push(wtxid_from_wire_v3_bin(&wire, binding));
+        witness_ids.push(witness_id);
     }
     let inner = compute_merkle_root_from_txids(&witness_ids);
     if witness_ids.is_empty() {
@@ -655,5 +678,97 @@ mod tests {
             transactions: txs,
         };
         assert!(validate_block_envelope_v3(&envelope, CHAIN).is_err());
+    }
+
+    #[test]
+    fn hybrid_witness_root_dispatches_leading_reward_record_once() {
+        use crate::{
+            encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+            reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
+            tx_v3::{compute_txid_v3, ChainBindingV3, TRANSACTION_VERSION_V3},
+            tx_v3_bin::compute_reward_claim_id_v3_bin,
+            types::{OutPoint, TxInput, TxOutput},
+        };
+        let binding = ChainBindingV3::new(CHAIN, [0x11; 32]).unwrap();
+        let budget = DormantNativeHybridBodyBudgetV3 {
+            max_transactions: 3,
+            max_inputs_and_outputs: 6,
+            max_canonical_bytes: 64 * 1024,
+        };
+        let beneficiary = crate::pqc::pq_address_from_commitment_v1(&[0x66; 32]);
+        let claim = build_dormant_hybrid_reward_claim_v3(&beneficiary, 1, &binding).unwrap();
+        let mut spend = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: OutPoint {
+                    txid: "22".repeat(32),
+                    index: 0,
+                },
+                public_key: encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap(),
+                signature: encode_hybrid_signature_v1(&[0x33; 64], &[0x44; 3309]).unwrap(),
+            }],
+            outputs: vec![TxOutput {
+                address: beneficiary.clone(),
+                amount: 42,
+            }],
+            fee: 1,
+            nonce: 7,
+        };
+        spend.txid = compute_txid_v3(&spend, &binding).unwrap();
+
+        // Reward witness id = reward id, distinct from any spend domain.
+        let root = inspect_dormant_native_hybrid_witness_root_v3(
+            &[claim.clone(), spend.clone()],
+            &binding,
+            budget,
+        )
+        .unwrap();
+        assert_eq!(
+            claim.txid,
+            compute_reward_claim_id_v3_bin(&claim, &binding).unwrap()
+        );
+        // A reward record anywhere but first is rejected before encoding.
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[spend.clone(), claim.clone()],
+            &binding,
+            budget,
+        )
+        .is_err());
+        // A carried identity is never trusted.
+        let mut forged = claim.clone();
+        forged.txid = spend.txid.clone();
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[forged, spend.clone()],
+            &binding,
+            budget,
+        )
+        .is_err());
+        // Nonzero reward amount has no reward encoding and is not retried as a spend.
+        let mut paid = claim.clone();
+        paid.outputs[0].amount = 1;
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[paid, spend.clone()],
+            &binding,
+            budget,
+        )
+        .is_err());
+        // Another genesis changes the reward identity, so the body no longer matches.
+        let reset = ChainBindingV3::new(CHAIN, [0x77; 32]).unwrap();
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[claim.clone(), spend.clone()],
+            &reset,
+            budget,
+        )
+        .is_err());
+        assert_ne!(
+            root,
+            inspect_dormant_native_hybrid_witness_root_v3(
+                std::slice::from_ref(&spend),
+                &binding,
+                budget
+            )
+            .unwrap()
+        );
     }
 }
