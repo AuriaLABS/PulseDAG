@@ -22,12 +22,17 @@ pub(super) fn parse_bootstrap(bootstrap: &[String]) -> Vec<(PeerId, Multiaddr)> 
         .collect()
 }
 
+/// True when `peer_id` is the target peer of a configured bootnode address.
+///
+/// Compares the parsed `PeerId` (the final `/p2p/` component), not a substring
+/// of the address text: in a relayed address such as
+/// `/ip4/../p2p/RELAY/p2p-circuit/p2p/TARGET` only TARGET is the bootnode.
 pub(super) fn is_configured_bootnode_peer(guard: &InnerState, peer_id: &PeerId) -> bool {
-    let peer = peer_id.to_string();
     guard
         .bootnodes_configured
         .iter()
-        .any(|addr| addr.contains(&peer))
+        .filter_map(|addr| parse_bootnode_multiaddr(addr))
+        .any(|(configured, _)| configured == *peer_id)
 }
 
 fn bootnode_generic_cooldown_active(state: &InnerState, peer_id: &PeerId, now: u64) -> bool {
@@ -154,6 +159,33 @@ mod tests {
         let state = isolated(&boot);
         assert!(is_configured_bootnode_peer(&state, &boot));
         assert!(!is_configured_bootnode_peer(&state, &other));
+    }
+
+    #[test]
+    fn relay_in_circuit_address_is_not_a_configured_bootnode() {
+        let (relay, target) = (peer(), peer());
+        let state = InnerState {
+            bootnodes_configured: vec![format!(
+                "/ip4/10.0.0.1/tcp/30333/p2p/{relay}/p2p-circuit/p2p/{target}"
+            )],
+            ..InnerState::default()
+        };
+        assert!(is_configured_bootnode_peer(&state, &target));
+        assert!(!is_configured_bootnode_peer(&state, &relay));
+    }
+
+    #[test]
+    fn malformed_or_peerless_entries_never_match() {
+        let p = peer();
+        let state = InnerState {
+            bootnodes_configured: vec![
+                format!("garbage-{p}"),
+                "/ip4/10.0.0.1/tcp/30333".into(),
+                format!("/dns4/{p}.example/tcp/30333"),
+            ],
+            ..InnerState::default()
+        };
+        assert!(!is_configured_bootnode_peer(&state, &p));
     }
 
     #[test]
