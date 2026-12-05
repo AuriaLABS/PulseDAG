@@ -235,6 +235,81 @@ even before their final values are chosen.
 
 Agree: owner, consensus owner (block body and #1613 use these bytes).
 
+## 2.1 D8 convergence contract — proposed, 2026-12-05
+
+Integration evidence: #1630 merged the additive binary codec and witness
+preflight; #1635 merged dormant reward claims and uniqueness; #1637 combines
+the verifier, wallet signer and UTXO transition. None of these merges selects
+a final transaction format or enables production monetary authority.
+
+### Two record classes, one canonical body
+
+The current D8 spend codec rejects zero inputs, whereas the reward claim is
+intentionally a zero-input, one-output, zero-amount, zero-fee v3 transaction.
+Do not globally relax the spend parser or route a failed binary decode through
+the earlier textual encoder. Proposed resolution: preserve the existing
+nonzero-input D8 spend bytes and define a separate, strictly bounded reward
+record, recognizable by zero input count at the same fixed header offset.
+
+- Spend: unchanged D8 wire, at least one input; positive outputs; checked
+  value conservation; both signature components mandatory.
+- Reward: exactly 65 bytes (u32 version=3, u16 input_count=0, u16
+  output_count=1, u8 address_kind=1, 32-byte nonzero commitment, u64
+  amount=0, u64 fee=0, u64 nonce). No signature fields or issuance encoded.
+  A distinct reward parser checks exact length and every fixed field before
+  converting to the internal Transaction representation.
+- Proposed reward identity = SHA-256(length-prefixed ASCII
+  "PulseDAG:reward-claim:v3:bin1" || length-prefixed chain_id ||
+  32-byte genesis_hash || exact reward wire). Length prefixes are u32 LE.
+  Reward witness identity equals its reward identity (no signatures).
+  Spend IDs continue to use the D8 bin1 domains above.
+- The body decoder dispatches once by input count, never by successful
+  fallback. Genesis must be empty; every non-genesis body must have exactly
+  one leading reward record and only spends thereafter. Standalone mempool
+  accepts spends only. Actual issuance and fee attribution remain exclusively
+  in authenticated consensus settlement, not in the reward record.
+
+The 65-byte record and reward domain are proposals requiring consensus-owner
+review, not frozen protocol parameters. No compatibility requirement exists
+for the never-launched public network.
+
+### Required convergence before selecting D8
+
+1. Bind validated local chain/genesis identity once. Bound chain_id byte length
+   and all counts before allocations; replace unchecked public size arithmetic
+   with checked arithmetic. Final limits depend on PQ-10 measurement.
+2. Route wallet signing and core verification through the same
+   signing_message_v3_bin, with both signatures over identical bytes. After
+   decoding, reconstruct stable txid from the authenticated binding, never
+   trust a peer-supplied identity. Reject signatures over the earlier pqc1
+   domain, even if both components are individually valid there.
+3. Use bin1 stable IDs for UTXO references, conflicts and duplicate detection;
+   witness IDs commit to all signature bytes. Do not retain the D7 wtxid-only
+   mempool key as the monetary identity: key monetary entries by stable txid,
+   bound witness variants and charge verification resources for each variant.
+4. Calculate the body commitment from the ordered canonical witness IDs,
+   including the first reward ID, with count and a versioned root domain.
+   Freeze exact root framing, empty-genesis rule and independent fixtures
+   before changing the current UNAPPROVED witness-root diagnostic.
+5. Apply the same decoder, authorization, ownership/value and resource rules
+   to mempool, block admission, accepted-DAG replay, checkpoint recovery and
+   storage reopen. Never treat a successful structural preflight as authority.
+   The current in-memory UTXO transition is not a durable monetary writer.
+6. Regenerate all golden vectors and record exact-head evidence. Require
+   real wallet-derived two-input signatures -> binary encode -> decode ->
+   stable IDs -> both-component verification -> UTXO transition and witness
+   commitment. Include valid re-signing with unchanged txid/changed wtxid,
+   old-domain signatures, wrong chain/genesis, unknown tags, truncation,
+   oversized counts, duplicate outpoints, altered fee, wrong owner, reward
+   in mempool, missing/duplicate/late reward, nonzero reward amount/fee,
+   zero commitment, invalid later spend with no state mutation, conflicting
+   multiparent spends, and checkpoint/prune/restart replay equivalence.
+
+Keep implementation dormant until reviewed and independently tested.
+No binary/text dual acceptance, no legacy network compatibility fallback,
+no public testnet or mainnet GO. Coordinate the shared wire contract with
+Claude before changing wallet signing or the consensus call sites.
+
 ## 3. Test vectors to add when implementing
 
 Golden:
