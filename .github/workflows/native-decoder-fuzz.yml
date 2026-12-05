@@ -25,6 +25,10 @@ jobs:
             max_len: 524288
           - target: direct_getblock
             max_len: 524288
+          - target: header_v3
+            max_len: 65536
+          - target: p2p_carriers
+            max_len: 131072
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-06-15
     steps:
@@ -37,10 +41,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN"
           cargo install cargo-fuzz --version 0.13.1 --locked
-          if [ ! -f fuzz/Cargo.lock ]; then
-            cp Cargo.lock fuzz/Cargo.lock
-            cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
-          fi
+          test -f fuzz/Cargo.lock
           cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
       - name: Deterministic corpus and bounded campaign
         run: |
