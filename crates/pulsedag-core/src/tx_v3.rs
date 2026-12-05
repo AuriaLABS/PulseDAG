@@ -256,6 +256,54 @@ pub fn verify_transaction_authorization_v3(
     Ok(())
 }
 
+/// Read-only, dormant spend candidate. The caller must supply an authenticated
+/// UTXO view containing only outputs eligible at the candidate's monetary score.
+/// This is not a state writer, maturity oracle, wire decoder or runtime entry.
+/// Resource bounds must be enforced before calling it.
+pub fn validate_dormant_hybrid_utxo_spend_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    eligible_utxos: &std::collections::BTreeMap<crate::types::OutPoint, crate::types::Utxo>,
+) -> Result<(), PulseError> {
+    if tx.inputs.is_empty() || tx.outputs.is_empty() {
+        return Err(authorization_error("empty spend inputs or outputs".into()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut input_sum = 0u64;
+    for input in &tx.inputs {
+        if !seen.insert(&input.previous_output) {
+            return Err(authorization_error("duplicate input outpoint".into()));
+        }
+        let utxo = eligible_utxos
+            .get(&input.previous_output)
+            .ok_or_else(|| authorization_error("missing or ineligible UTXO".into()))?;
+        if utxo.outpoint != input.previous_output || utxo.amount == 0 {
+            return Err(authorization_error("invalid UTXO record".into()));
+        }
+        crate::pqc::validate_pq_address_for_hybrid_public_key_v1(&utxo.address, &input.public_key)?;
+        input_sum = input_sum
+            .checked_add(utxo.amount)
+            .ok_or_else(|| authorization_error("input sum overflow".into()))?;
+    }
+    let mut output_sum = tx.fee;
+    for output in &tx.outputs {
+        crate::pqc::decode_pq_address_v1(&output.address)?;
+        if output.amount == 0 {
+            return Err(authorization_error("zero-valued spend output".into()));
+        }
+        output_sum = output_sum
+            .checked_add(output.amount)
+            .ok_or_else(|| authorization_error("output and fee sum overflow".into()))?;
+    }
+    if input_sum != output_sum {
+        return Err(authorization_error("input/output/fee mismatch".into()));
+    }
+    if compute_txid_v3(tx, binding)? != tx.txid {
+        return Err(authorization_error("stable txid mismatch".into()));
+    }
+    verify_transaction_authorization_v3(tx, binding)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,6 +727,67 @@ mod tests {
             verify_transaction_authorization_v3(&tx, &testnet()),
             "post-quantum",
         );
+    }
+
+    #[test]
+    fn dormant_hybrid_spend_binds_ownership_and_conserves_value() {
+        use crate::types::Utxo;
+        use std::collections::BTreeMap;
+
+        let (mut tx, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        tx.outputs[0].address = address_a.clone();
+        tx.outputs[1].address = address_b.clone();
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        tx.txid = compute_txid_v3(&tx, &testnet()).unwrap();
+        let mut utxos = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = tx.inputs[index].previous_output.clone();
+            utxos.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &utxos).unwrap();
+
+        let mut wrong_owner = utxos.clone();
+        wrong_owner
+            .get_mut(&tx.inputs[0].previous_output)
+            .unwrap()
+            .address = tx.outputs[1].address.clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &wrong_owner).is_err());
+        let mut missing = utxos.clone();
+        missing.remove(&tx.inputs[0].previous_output);
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &missing).is_err());
+
+        let mut duplicate = tx.clone();
+        duplicate.inputs[1] = duplicate.inputs[0].clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&duplicate, &testnet(), &utxos).is_err());
+        let mut inflation = tx.clone();
+        inflation.outputs[0].amount += 1;
+        sign_input(&mut inflation, 0, &a, &testnet());
+        sign_input(&mut inflation, 1, &b, &testnet());
+        inflation.txid = compute_txid_v3(&inflation, &testnet()).unwrap();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&inflation, &testnet(), &utxos).is_err());
+        let mut overflow = utxos.clone();
+        overflow
+            .get_mut(&tx.inputs[0].previous_output)
+            .unwrap()
+            .amount = u64::MAX;
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &overflow).is_err());
+
+        let mut bad_signature = tx.clone();
+        bad_signature.inputs[0].signature = tx.inputs[1].signature.clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&bad_signature, &testnet(), &utxos).is_err());
+        assert_eq!(utxos.len(), 2);
     }
 
     #[test]
