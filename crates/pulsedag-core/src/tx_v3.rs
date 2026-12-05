@@ -304,6 +304,62 @@ pub fn validate_dormant_hybrid_utxo_spend_v3(
     verify_transaction_authorization_v3(tx, binding)
 }
 
+/// In-memory trial transition; not a durable writer or a consensus admission path.
+/// The supplied full view and eligibility set must be independently authenticated
+/// at the same monetary score. Historical txid uniqueness, resource bounds,
+/// maturity, canonical DAG order and fee settlement are caller obligations.
+/// No returned error can partially modify the view.
+pub fn apply_dormant_hybrid_utxo_spend_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    view: &mut std::collections::BTreeMap<crate::types::OutPoint, crate::types::Utxo>,
+    eligible: &std::collections::BTreeSet<crate::types::OutPoint>,
+    height: u64,
+) -> Result<u64, PulseError> {
+    let mut inputs = std::collections::BTreeMap::new();
+    for input in &tx.inputs {
+        let outpoint = &input.previous_output;
+        if !eligible.contains(outpoint) {
+            return Err(authorization_error("ineligible input outpoint".into()));
+        }
+        let utxo = view
+            .get(outpoint)
+            .ok_or_else(|| authorization_error("missing input outpoint".into()))?;
+        inputs.insert(outpoint.clone(), utxo.clone());
+    }
+    validate_dormant_hybrid_utxo_spend_v3(tx, binding, &inputs)?;
+
+    let mut created = Vec::with_capacity(tx.outputs.len());
+    for (index, output) in tx.outputs.iter().enumerate() {
+        let index = u32::try_from(index)
+            .map_err(|_| authorization_error("output index overflow".into()))?;
+        let outpoint = crate::types::OutPoint {
+            txid: tx.txid.clone(),
+            index,
+        };
+        // Include immature and input records in the collision check.
+        if view.contains_key(&outpoint) {
+            return Err(authorization_error("output outpoint collision".into()));
+        }
+        created.push(crate::types::Utxo {
+            outpoint,
+            address: output.address.clone(),
+            amount: output.amount,
+            coinbase: false,
+            height,
+        });
+    }
+
+    // All fallible validation completed, no error path below this boundary.
+    for outpoint in inputs.keys() {
+        view.remove(outpoint);
+    }
+    for output in created {
+        view.insert(output.outpoint.clone(), output);
+    }
+    Ok(tx.fee)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,6 +844,80 @@ mod tests {
         bad_signature.inputs[0].signature = tx.inputs[1].signature.clone();
         assert!(validate_dormant_hybrid_utxo_spend_v3(&bad_signature, &testnet(), &utxos).is_err());
         assert_eq!(utxos.len(), 2);
+    }
+
+    #[test]
+    fn dormant_hybrid_spend_applies_atomically_and_rejects_replay() {
+        use crate::types::Utxo;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (mut tx, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        tx.outputs[0].address = address_a.clone();
+        tx.outputs[1].address = address_b.clone();
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        tx.txid = compute_txid_v3(&tx, &testnet()).unwrap();
+        let mut view = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = tx.inputs[index].previous_output.clone();
+            view.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let eligible: BTreeSet<_> = view.keys().cloned().collect();
+        let initial = format!("{view:?}");
+        let mut incomplete = eligible.clone();
+        incomplete.remove(&tx.inputs[1].previous_output);
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &incomplete, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), initial);
+
+        let mut invalid = tx.clone();
+        invalid.inputs[1].signature = tx.inputs[0].signature.clone();
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&invalid, &testnet(), &mut view, &eligible, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), initial);
+
+        let collision = OutPoint {
+            txid: tx.txid.clone(),
+            index: 1,
+        };
+        let mut record = view.values().next().unwrap().clone();
+        record.outpoint = collision.clone();
+        view.insert(collision.clone(), record);
+        let before_collision = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), before_collision);
+        view.remove(&collision);
+
+        let fee =
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).unwrap();
+        assert_eq!(fee, 7);
+        assert_eq!(view.len(), 2);
+        assert_eq!(
+            view.values().map(|utxo| utxo.amount).sum::<u64>() + fee,
+            1257
+        );
+        assert!(view.values().all(|utxo| !utxo.coinbase && utxo.height == 2));
+        assert!(eligible.iter().all(|outpoint| !view.contains_key(outpoint)));
+        let after = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), after);
     }
 
     #[test]
