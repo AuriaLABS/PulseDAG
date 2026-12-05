@@ -29,6 +29,7 @@ pub mod ghostdag;
 pub mod ghostdag_v1;
 pub mod header_v2;
 pub mod header_v3;
+pub mod hybrid_authorization;
 pub mod htlc_v1;
 pub mod live_reward_settlement_v3;
 pub mod mempool;
@@ -44,6 +45,7 @@ pub mod mining_protocol;
 pub mod mining_state_v2;
 pub mod mining_template_v2;
 pub mod mining_template_v3;
+pub mod ml_dsa_65;
 pub mod mining_v2;
 pub mod monetary_audit_v3;
 pub mod monetary_v3;
@@ -173,7 +175,8 @@ pub use validation_v3::{
 pub use tx_v3::{
     canonical_transaction_bytes_v3, canonical_transaction_len_v3,
     canonical_unsigned_transaction_bytes_v3, compute_txid_v3, compute_wtxid_v3, signing_message_v3,
-    ChainBindingV3, GENESIS_HASH_BYTES_V3, TRANSACTION_VERSION_V3,
+    verify_transaction_authorization_v3, ChainBindingV3, GENESIS_HASH_BYTES_V3,
+    TRANSACTION_VERSION_V3,
 };
 pub use types::*;
 
