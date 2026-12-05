@@ -5,6 +5,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use pulsedag_core::{address_from_public_key, errors::PulseError, types::Address};
 pub use pulsedag_core::{hybrid_authorization, ml_dsa_65};
 
+pub mod tx_signing_v3;
+
 pub fn generate_keypair() -> (String, String, Address) {
     let signing_key = SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let verifying_key = signing_key.verifying_key();

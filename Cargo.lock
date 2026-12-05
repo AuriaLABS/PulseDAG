@@ -3111,6 +3111,7 @@ dependencies = [
  "pulsedag-core",
  "rand 0.10.1",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
