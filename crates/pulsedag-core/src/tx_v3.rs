@@ -1000,10 +1000,14 @@ mod tests {
         }
         let initial_eligible: BTreeSet<_> = view.keys().cloned().collect();
         let before = format!("{view:?}");
-        assert!(
-            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &initial_eligible, 2)
-                .is_err()
-        );
+        assert!(apply_dormant_hybrid_utxo_spend_v3(
+            &child,
+            &binding,
+            &mut view,
+            &initial_eligible,
+            2
+        )
+        .is_err());
         assert_eq!(format!("{view:?}"), before);
         let parent_fee =
             apply_dormant_hybrid_utxo_spend_v3(&parent, &binding, &mut view, &initial_eligible, 2)
@@ -1013,10 +1017,14 @@ mod tests {
 
         // Eligibility is supplied by the isolated fixture, not derived from
         // a consensus maturity or DAG policy. Stale eligibility must fail.
-        assert!(
-            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &initial_eligible, 3)
-                .is_err()
-        );
+        assert!(apply_dormant_hybrid_utxo_spend_v3(
+            &child,
+            &binding,
+            &mut view,
+            &initial_eligible,
+            3
+        )
+        .is_err());
         assert_eq!(format!("{view:?}"), after_parent);
         let child_eligible: BTreeSet<_> = view.keys().cloned().collect();
         let child_fee =
@@ -1031,10 +1039,14 @@ mod tests {
         );
 
         let final_state = format!("{view:?}");
-        assert!(
-            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &child_eligible, 3)
-                .is_err()
-        );
+        assert!(apply_dormant_hybrid_utxo_spend_v3(
+            &child,
+            &binding,
+            &mut view,
+            &child_eligible,
+            3
+        )
+        .is_err());
         assert_eq!(format!("{view:?}"), final_state);
     }
 
