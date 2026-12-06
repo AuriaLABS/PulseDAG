@@ -191,7 +191,7 @@ mod tests {
             version: TRANSACTION_VERSION_V3,
             inputs: vec![input("aa", &a.public), input("bb", &b.public)],
             outputs: vec![TxOutput {
-                address: "pulseq1recipient".into(),
+                address: pulsedag_core::pq_address_from_commitment_v1(&[0x5a; 32]),
                 amount: 500,
             }],
             fee: 5,
