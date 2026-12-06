@@ -196,7 +196,6 @@ pub fn verify_dormant_native_v3_checkpoint_signature(
     })
 }
 
-
 const HYBRID_SIGNATURE_DOMAIN: &[u8] = b"PulseDAG:checkpoint:native-v3:hybrid:v1";
 
 /// Exact offline commitments, including position. Not a consensus proof.
@@ -249,7 +248,9 @@ pub fn dormant_native_v3_hybrid_checkpoint_preimage(
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
     {
-        return Err(reject("hybrid checkpoint requires bounded ASCII chain identity"));
+        return Err(reject(
+            "hybrid checkpoint requires bounded ASCII chain identity",
+        ));
     }
     let position = payload.position;
     if position.height == 0 || position.blue_score == 0 || position.sequence == 0 {
@@ -267,7 +268,9 @@ pub fn dormant_native_v3_hybrid_checkpoint_preimage(
         return Err(reject("hybrid checkpoint commitment must not be zero"));
     }
     if signer.ml_dsa_65.len() != crate::ml_dsa_65::PUBLIC_KEY_BYTES {
-        return Err(reject("hybrid checkpoint ML-DSA-65 public key length mismatch"));
+        return Err(reject(
+            "hybrid checkpoint ML-DSA-65 public key length mismatch",
+        ));
     }
     let mut message = Vec::with_capacity(2560);
     append_field(&mut message, HYBRID_SIGNATURE_DOMAIN);
@@ -294,7 +297,9 @@ pub fn verify_dormant_native_v3_hybrid_checkpoint_signature(
     previous: Option<NativeV3PreviousAuthenticatedPosition>,
 ) -> Result<NativeV3DormantSignatureVerdict, PulseError> {
     if claim.signature.ml_dsa_65.len() != crate::ml_dsa_65::SIGNATURE_BYTES {
-        return Err(reject("hybrid checkpoint ML-DSA-65 signature length mismatch"));
+        return Err(reject(
+            "hybrid checkpoint ML-DSA-65 signature length mismatch",
+        ));
     }
     let preimage = dormant_native_v3_hybrid_checkpoint_preimage(&claim.payload, &claim.signer)?;
     if claim.payload != pin.expected_payload || claim.signer != pin.signer {
@@ -328,7 +333,6 @@ pub fn verify_dormant_native_v3_hybrid_checkpoint_signature(
         testnet_or_mainnet_launch_authorized: false,
     })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -506,7 +510,9 @@ mod tests {
             },
         };
         let signer = NativeV3HybridCheckpointSigner {
-            ed25519: SigningKey::from_bytes(&ed_secret).verifying_key().to_bytes(),
+            ed25519: SigningKey::from_bytes(&ed_secret)
+                .verifying_key()
+                .to_bytes(),
             ml_dsa_65: pq_public.to_vec(),
         };
         let preimage = dormant_native_v3_hybrid_checkpoint_preimage(&payload, &signer).unwrap();
@@ -530,8 +536,8 @@ mod tests {
     #[test]
     fn hybrid_checkpoint_accepts_both_components_without_restore_authority() {
         let (claim, pin) = hybrid_fixture();
-        let result = verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &pin, None)
-            .unwrap();
+        let result =
+            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &pin, None).unwrap();
         assert_eq!(result.checkpoint_hash, [2; 32]);
         assert_eq!(result.sequence, 9);
         assert!(result.signature_matches_pinned_key);
@@ -557,21 +563,19 @@ mod tests {
         let mut wrong_pin = pin.clone();
         wrong_pin.signer.ml_dsa_65[0] ^= 1;
         assert!(
-            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &wrong_pin, None)
-                .is_err()
+            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &wrong_pin, None).is_err()
         );
         let mut wrong_pin = pin.clone();
         wrong_pin.signer.ed25519[0] ^= 1;
         assert!(
-            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &wrong_pin, None)
-                .is_err()
+            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &wrong_pin, None).is_err()
         );
     }
 
     #[test]
     fn hybrid_checkpoint_rejects_tampering_even_if_untrusted_pin_is_changed() {
         let (claim, pin) = hybrid_fixture();
-        for change in [
+        let changes: [fn(&mut NativeV3HybridCheckpointPayload); 8] = [
             |p: &mut NativeV3HybridCheckpointPayload| p.genesis_hash[0] ^= 1,
             |p: &mut NativeV3HybridCheckpointPayload| p.checkpoint_hash[0] ^= 1,
             |p: &mut NativeV3HybridCheckpointPayload| p.selected_tip_hash[0] ^= 1,
@@ -580,8 +584,8 @@ mod tests {
             |p: &mut NativeV3HybridCheckpointPayload| p.monetary_digest[0] ^= 1,
             |p: &mut NativeV3HybridCheckpointPayload| p.position.sequence += 1,
             |p: &mut NativeV3HybridCheckpointPayload| p.chain_id.push('x'),
-        ] as [fn(&mut NativeV3HybridCheckpointPayload); 8]
-        {
+        ];
+        for change in changes {
             let mut bad = claim.clone();
             change(&mut bad.payload);
             assert!(
@@ -605,8 +609,7 @@ mod tests {
             sequence: 8,
         };
         assert!(
-            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &pin, Some(last))
-                .is_ok()
+            verify_dormant_native_v3_hybrid_checkpoint_signature(&claim, &pin, Some(last)).is_ok()
         );
         for last in [
             claim.payload.position,

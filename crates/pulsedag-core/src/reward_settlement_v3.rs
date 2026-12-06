@@ -249,7 +249,8 @@ pub fn validate_dormant_hybrid_reward_claim_v3(
     }
     crate::pqc::decode_pq_address_v1(&tx.outputs[0].address)
         .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
-    let expected = crate::tx_v3::compute_txid_v3(tx, binding)
+    // PQ-04 §2.1: the claim has its own 65-byte record and reward-claim domain.
+    let expected = crate::tx_v3_bin::compute_reward_claim_id_v3_bin(tx, binding)
         .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
     if tx.txid != expected {
         return Err(RewardSettlementV3Error::RewardClaimTxidMismatch {
@@ -279,7 +280,7 @@ pub fn build_dormant_hybrid_reward_claim_v3(
         fee: 0,
         nonce,
     };
-    tx.txid = crate::tx_v3::compute_txid_v3(&tx, binding)
+    tx.txid = crate::tx_v3_bin::compute_reward_claim_id_v3_bin(&tx, binding)
         .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
     validate_dormant_hybrid_reward_claim_v3(&tx, binding)?;
     Ok(tx)
@@ -625,7 +626,8 @@ mod tests {
 
     #[test]
     fn dormant_hybrid_reward_claim_rejects_issuance_and_network_replay() {
-        use crate::tx_v3::{compute_txid_v3, ChainBindingV3};
+        use crate::tx_v3::ChainBindingV3;
+        use crate::tx_v3_bin::compute_reward_claim_id_v3_bin;
 
         let key = crate::pqc::encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap();
         let address = crate::pqc::address_from_hybrid_public_key_v1(&key).unwrap();
@@ -643,19 +645,20 @@ mod tests {
         }
         let mut bad = claim.clone();
         bad.outputs[0].amount = 1;
-        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(compute_reward_claim_id_v3_bin(&bad, &binding).is_err());
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.fee = 1;
-        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(compute_reward_claim_id_v3_bin(&bad, &binding).is_err());
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.outputs.push(claim.outputs[0].clone());
-        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(compute_reward_claim_id_v3_bin(&bad, &binding).is_err());
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.outputs[0].address = "pulse1legacy".into();
-        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        // PQ-04 D8: a classical output has no v3 encoding, so it has no identity.
+        assert!(compute_reward_claim_id_v3_bin(&bad, &binding).is_err());
         assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
         let mut bad = claim.clone();
         bad.nonce += 1;
