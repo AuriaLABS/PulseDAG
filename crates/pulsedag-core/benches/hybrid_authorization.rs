@@ -7,8 +7,10 @@
 //! - primitives: Ed25519 `verify_strict`, ML-DSA-65 verify, hybrid AND;
 //! - invalid signatures: a bad Ed25519 component exits before ML-DSA (PQ-04 D6),
 //!   while a valid Ed25519 component with a bad ML-DSA component pays both;
-//! - whole transactions at 1 and 64 inputs (the provisional D8 cap): D8 decode
-//!   and `verify_transaction_authorization_v3`, valid and worst-case invalid.
+//! - whole transactions at 1, 16 and 64 inputs (the provisional D8 cap): D8
+//!   decode and `verify_transaction_authorization_v3`, valid and worst-case invalid;
+//! - hybrid verification against message length: the PQ-04 D9 100-byte signature
+//!   message versus the pre-D9 direct identity preimages (which grew with inputs).
 //!
 //! Spend admission checks UTXO ownership (address commitment of the input key)
 //! and value before any signature, so forcing the expensive invalid path needs
@@ -22,7 +24,10 @@ use pulsedag_core::{
     compute_txid_v3, encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
     hybrid_authorization::{verify_hybrid, HybridAuthSignature, HYBRID_AUTH_FIPS_CONTEXT},
     ml_dsa_65, pq_address_from_commitment_v1, signing_message_v3,
-    tx_v3_bin::{decode_transaction_v3_bin, encode_transaction_v3_bin, MAX_INPUTS_V3_BIN},
+    tx_v3_bin::{
+        decode_transaction_v3_bin, encode_transaction_v3_bin, signing_message_v3_bin,
+        MAX_INPUTS_V3_BIN,
+    },
     types::{OutPoint, Transaction, TxInput, TxOutput},
     verify_transaction_authorization_v3, ChainBindingV3, TRANSACTION_VERSION_V3,
 };
@@ -167,7 +172,7 @@ fn bench_transactions(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("pq10_hybrid_transaction");
     group.sample_size(20);
-    for inputs in [1usize, max_inputs] {
+    for inputs in [1usize, 16, max_inputs] {
         let valid = transaction(&keys[..inputs], false);
         let invalid = transaction(&keys[..inputs], true);
         verify_transaction_authorization_v3(&valid, &binding).expect("valid tx");
@@ -221,10 +226,11 @@ fn bench_transactions(c: &mut Criterion) {
 }
 
 /// Hybrid verification cost against message length. Both components hash the whole
-/// message (Ed25519: SHA-512; ML-DSA-65: SHAKE256 into mu), and in a v3 transaction
-/// every input signs the same full unsigned preimage, which carries every input's
-/// ML-DSA public key (~2 KiB per input). Per-input cost therefore grows with the
-/// input count, and the transaction total grows quadratically.
+/// message (Ed25519: SHA-512; ML-DSA-65: SHAKE256 into mu). Before PQ-04 D9 every
+/// input signed the full identity preimage, which carries every input's ML-DSA
+/// public key (~2 KiB per input), so per-input cost grew with the input count and
+/// the transaction total was quadratic. D9 signs a fixed 100-byte message; the
+/// `pre_d9_preimage_*` cases keep the old cost visible for comparison.
 fn bench_message_length(c: &mut Criterion) {
     let binding = binding();
     let max_inputs = usize::from(MAX_INPUTS_V3_BIN);
@@ -233,17 +239,23 @@ fn bench_message_length(c: &mut Criterion) {
     let ed_public = k.ed.verifying_key().to_bytes();
 
     let mut group = c.benchmark_group("pq10_hybrid_message_length");
-    // Fixed-size sizes plus the real unsigned preimages at 1, 16 and 64 inputs.
-    let mut messages: Vec<(String, Vec<u8>)> = [32usize, 2_048]
-        .iter()
-        .map(|&n| (format!("bytes_{n}"), vec![0x42; n]))
-        .collect();
-    for inputs in [1usize, 16, max_inputs] {
+    // The D9 message at 1 and 64 inputs (always 100 bytes) and the pre-D9 direct
+    // identity preimages at 1, 16 and 64 inputs.
+    let mut messages: Vec<(String, Vec<u8>)> = vec![("bytes_32".to_string(), vec![0x42; 32])];
+    for inputs in [1usize, max_inputs] {
         let tx = transaction(&keys[..inputs], false);
         let message = signing_message_v3(&tx, &binding).expect("message");
         messages.push((
-            format!("tx_{inputs}_inputs_{}_bytes", message.len()),
+            format!("d9_message_{inputs}_inputs_{}_bytes", message.len()),
             message,
+        ));
+    }
+    for inputs in [1usize, 16, max_inputs] {
+        let tx = transaction(&keys[..inputs], false);
+        let preimage = signing_message_v3_bin(&tx, &binding).expect("preimage");
+        messages.push((
+            format!("pre_d9_preimage_{inputs}_inputs_{}_bytes", preimage.len()),
+            preimage,
         ));
     }
     for (label, message) in &messages {
