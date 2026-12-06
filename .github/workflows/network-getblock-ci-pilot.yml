@@ -1,0 +1,66 @@
+name: Network GetBlock consolidated parity pilot (NO GO)
+
+on:
+  pull_request:
+    paths:
+      - crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+      - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
+      - scripts/check_getblock_no_activation.py
+      - configs/public-testnet/node.env.template
+      - Cargo.lock
+      - .github/workflows/v3-direct-getblock-atomic-noise-roundtrip.yml
+      - .github/workflows/v3-direct-getblock-noise-loopback-probe.yml
+      - .github/workflows/network-getblock-ci-pilot.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consolidated-noise-getblock-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Preserve all exact-head and non-activation guards
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test_file=crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+          grep -Fq 'issue_daemon_request_with(' "$test_file"
+          grep -Fq 'deliver_bound_response_to_daemon(' "$test_file"
+          grep -Fq 'ProtocolSupport::Inbound' "$test_file"
+          python3 scripts/check_getblock_no_activation.py --self-test
+          python3 scripts/check_getblock_no_activation.py
+      - name: Pin Rust 1.91.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.91.0'
+          components: rustfmt
+      - name: Run both original test scopes once with exact lock
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/getblock-parity
+          git rev-parse HEAD | tee ci-evidence/getblock-parity/sha.txt
+          rustc --version | tee ci-evidence/getblock-parity/rustc.txt
+          cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-p2p --test direct_getblock_noise_roundtrip_v1 -- --nocapture 2>&1 | tee ci-evidence/getblock-parity/noise.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed;' ci-evidence/getblock-parity/noise.log
+          cargo test --locked -p pulsedag-p2p --lib direct_getblock_swarm_bindings_v1 -- --nocapture 2>&1 | tee ci-evidence/getblock-parity/bindings.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed;' ci-evidence/getblock-parity/bindings.log
+          git diff --exit-code -- Cargo.lock
+      - name: Retain pilot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: getblock-parity-${{ github.run_id }}
+          path: ci-evidence/getblock-parity/
+          if-no-files-found: warn

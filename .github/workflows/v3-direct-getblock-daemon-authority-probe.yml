@@ -32,11 +32,11 @@ jobs:
           grep -Fq 'DirectGetBlockAuthorityDecisionV1::RejectChainDomain' apps/pulsedagd/src/direct_getblock_authority.rs
           grep -Fq 'DirectGetBlockAuthorityDecisionV1::RejectNoncanonicalHash' apps/pulsedagd/src/direct_getblock_authority.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed direct GetBlock inbound activation"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed production direct GetBlock send activation"
             exit 1
           fi

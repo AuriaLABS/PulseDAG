@@ -36,11 +36,11 @@ jobs:
           grep -Fq 'InboundEvent::BlockDataMissing' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
           grep -Fq 'InboundEvent::Block {' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unapproved direct GetBlock inbound protocol"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unapproved direct GetBlock live sender"
             exit 1
           fi

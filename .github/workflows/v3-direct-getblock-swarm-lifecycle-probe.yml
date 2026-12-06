@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
       - .github/workflows/v3-direct-getblock-swarm-lifecycle-probe.yml
   workflow_dispatch:
@@ -34,11 +35,11 @@ jobs:
           grep -Fq 'direct_getblock_bindings.accept_response(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'summarize_unapproved_direct_getblock_event_v1(&event)' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed inbound GetBlock service"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed direct GetBlock production send"
             exit 1
           fi
