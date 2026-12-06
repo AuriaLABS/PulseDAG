@@ -50,3 +50,17 @@ path = "fuzz_targets/p2p_carriers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "p2p_sessions"
+path = "fuzz_targets/p2p_sessions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "getblock_candidate"
+path = "fuzz_targets/getblock_candidate.rs"
+test = false
+doc = false
+bench = false
