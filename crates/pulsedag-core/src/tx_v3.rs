@@ -1151,8 +1151,7 @@ mod tests {
 
         let binding = testnet();
         let owner = signer(0x21);
-        let beneficiary =
-            crate::pqc::address_from_hybrid_public_key_v1(&owner.public_key).unwrap();
+        let beneficiary = crate::pqc::address_from_hybrid_public_key_v1(&owner.public_key).unwrap();
         let claim = build_dormant_hybrid_reward_claim_v3(&beneficiary, 9, &binding).unwrap();
         validate_dormant_hybrid_reward_claim_v3(&claim, &binding).unwrap();
         assert_eq!(claim.outputs[0].amount, 0);
@@ -1166,8 +1165,7 @@ mod tests {
         // block identity and finality; this is not a DAG finality verifier.
         let reward_score = 1;
         let subsidy = subsidy_atoms_for_score(reward_score, &PRODUCTION_CADENCE_V3).unwrap();
-        let reward =
-            settlement_outpoint_v3("pulsedag-testnet-v3", &"ab".repeat(32), &claim.txid);
+        let reward = settlement_outpoint_v3("pulsedag-testnet-v3", &"ab".repeat(32), &claim.txid);
         assert_ne!(reward.txid, claim.txid);
         assert_ne!(
             reward,
@@ -1206,12 +1204,8 @@ mod tests {
         // from the preceding score and an explicit fixture finality flag.
         let eligibility = |previous_score, finalized| {
             if finalized
-                && economic_maturity_reached(
-                    reward_score,
-                    previous_score,
-                    &PRODUCTION_CADENCE_V3,
-                )
-                .unwrap()
+                && economic_maturity_reached(reward_score, previous_score, &PRODUCTION_CADENCE_V3)
+                    .unwrap()
             {
                 BTreeSet::from([reward.clone()])
             } else {
@@ -1248,9 +1242,8 @@ mod tests {
         .is_err());
         assert_eq!(format!("{view:?}"), before);
 
-        let fee =
-            apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
-                .unwrap();
+        let fee = apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
+            .unwrap();
         assert_eq!(fee, 7);
         assert!(!view.contains_key(&reward));
         assert_eq!(view.len(), 1);
@@ -1260,7 +1253,8 @@ mod tests {
         assert_eq!(output.amount + fee, subsidy);
         let after = format!("{view:?}");
         assert!(
-            apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202).is_err()
+            apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
+                .is_err()
         );
         assert_eq!(format!("{view:?}"), after);
     }
