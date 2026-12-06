@@ -27,3 +27,13 @@ the replay checks them on every run:
   one is accepted (independent re-checks run on it).
 - `p2p_sessions/in-flight-quota-abandon-disconnect`: drives one peer past the
   64-entry in-flight quota, abandons, re-registers and disconnects.
+
+## Replay self-test
+
+The `replay-selftest` job in `native-decoder-fuzz.yml` runs `replay_regressions.sh`
+with the pinned toolchain against the test-only `replay_selftest` target. Each input
+declares its own length, so any truncation panics. Complete empty, small and
+1,500,000-byte inputs must replay cleanly; a 1,500,000-byte input whose crash marker
+is its final byte must make the replay exit nonzero, and no temporary directory may
+remain. `replay_selftest` is not part of the smoke matrix or the scheduled campaigns,
+and its inputs are generated in CI, not committed.
