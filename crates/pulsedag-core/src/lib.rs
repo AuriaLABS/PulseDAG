@@ -30,6 +30,7 @@ pub mod ghostdag_v1;
 pub mod header_v2;
 pub mod header_v3;
 pub mod htlc_v1;
+pub mod hybrid_authorization;
 pub mod live_reward_settlement_v3;
 pub mod mempool;
 pub mod mempool_admission_v3;
@@ -45,6 +46,7 @@ pub mod mining_state_v2;
 pub mod mining_template_v2;
 pub mod mining_template_v3;
 pub mod mining_v2;
+pub mod ml_dsa_65;
 pub mod monetary_audit_v3;
 pub mod monetary_v3;
 pub mod multisig_v1;
@@ -102,6 +104,7 @@ pub mod tx_protocol;
 pub mod tx_rejection;
 pub mod tx_submission;
 pub mod tx_v3;
+pub mod tx_v3_bin;
 pub mod types;
 pub mod validation;
 pub mod validation_v2;
@@ -141,10 +144,10 @@ pub use monetary_audit_v3::{
 pub use pqc::{
     address_from_hybrid_public_key_v1, decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
     decode_pq_address_v1, encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
-    validate_pq_address_for_hybrid_public_key_v1, HybridPublicKeyV1, HybridSignatureV1,
-    ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, ML_DSA_65_PUBLIC_KEY_BYTES,
-    ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1, PQ_ADDRESS_DIGEST_BYTES_V1,
-    PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1,
+    pq_address_from_commitment_v1, validate_pq_address_for_hybrid_public_key_v1, HybridPublicKeyV1,
+    HybridSignatureV1, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
+    ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PQC_ENVELOPE_VERSION_V1,
+    PQ_ADDRESS_DIGEST_BYTES_V1, PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1,
 };
 pub use state::{
     ChainState, ConsensusMode, ContractRuntimeConfig, ContractRuntimeState, DagState, Mempool,
@@ -172,7 +175,8 @@ pub use validation_v3::{
 pub use tx_v3::{
     canonical_transaction_bytes_v3, canonical_transaction_len_v3,
     canonical_unsigned_transaction_bytes_v3, compute_txid_v3, compute_wtxid_v3, signing_message_v3,
-    ChainBindingV3, GENESIS_HASH_BYTES_V3, TRANSACTION_VERSION_V3,
+    verify_transaction_authorization_v3, ChainBindingV3, GENESIS_HASH_BYTES_V3,
+    TRANSACTION_VERSION_V3,
 };
 pub use types::*;
 

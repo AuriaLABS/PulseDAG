@@ -3,14 +3,15 @@ use sha2::{Digest, Sha256};
 use crate::{
     decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
     errors::PulseError,
+    hybrid_authorization::{verify_hybrid, HybridAuthSignature},
     tx::{canonical_outpoint_bytes, canonical_tx_input_bytes, canonical_tx_output_bytes},
     types::Transaction,
 };
 
 /// Reserved transaction version for the post-quantum hybrid authorization path.
 ///
-/// This module defines canonical bytes only. It does not activate v3 protocol
-/// admission and it does not provide ML-DSA verification.
+/// This module defines canonical bytes and the hybrid authorization check. It does
+/// not activate v3 protocol admission; mempool, block and replay wiring is separate.
 pub const TRANSACTION_VERSION_V3: u32 = 3;
 
 const UNSIGNED_TX_V3_DOMAIN: &[u8] = b"PulseDAG:unsigned-tx:v3:pqc1";
@@ -199,6 +200,164 @@ pub fn compute_txid_v3(tx: &Transaction, binding: &ChainBindingV3) -> Result<Str
 pub fn compute_wtxid_v3(tx: &Transaction, binding: &ChainBindingV3) -> Result<String, PulseError> {
     let digest = Sha256::digest(canonical_transaction_bytes_v3(tx, binding)?);
     Ok(hex::encode(digest))
+}
+
+fn authorization_error(reason: String) -> PulseError {
+    PulseError::InvalidTransaction(format!("transaction/authorization v3: {reason}"))
+}
+
+/// Verifies hybrid Ed25519 **AND** ML-DSA-65 authorization of every input of a v3
+/// transaction over the genesis-bound `signing_message_v3` (PQ-03, #1601).
+///
+/// - Structural checks run for **all** inputs before any signature verification:
+///   version, chain binding, at least one input, and every public-key and signature
+///   envelope with exact component sizes.
+/// - Each input must carry Ed25519 (`verify_strict`) and ML-DSA-65 (empty FIPS
+///   context) signatures over the same message; Ed25519 is checked first and a
+///   failure skips ML-DSA (PQ-04 D6).
+/// - Spent-output ownership (the UTXO's `pulseq1` address equals the address of
+///   `input.public_key`) needs the UTXO set and is checked by admission, not here.
+pub fn verify_transaction_authorization_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+) -> Result<(), PulseError> {
+    let message = signing_message_v3(tx, binding)?;
+    if tx.inputs.is_empty() {
+        return Err(authorization_error("at least one input is required".into()));
+    }
+
+    let mut decoded = Vec::with_capacity(tx.inputs.len());
+    for input in &tx.inputs {
+        let keys = decode_hybrid_public_key_v1(&input.public_key)?;
+        let signature = decode_hybrid_signature_v1(&input.signature)?;
+        decoded.push((keys, signature));
+    }
+
+    for (index, (keys, signature)) in decoded.into_iter().enumerate() {
+        let ed25519_public: [u8; 32] = keys
+            .ed25519
+            .as_slice()
+            .try_into()
+            .map_err(|_| authorization_error(format!("input {index}: Ed25519 key length")))?;
+        let ed25519_signature: [u8; 64] =
+            signature.ed25519.as_slice().try_into().map_err(|_| {
+                authorization_error(format!("input {index}: Ed25519 signature length"))
+            })?;
+        let hybrid = HybridAuthSignature {
+            ed25519: ed25519_signature,
+            ml_dsa_65: signature.ml_dsa_65,
+        };
+        if !verify_hybrid(&ed25519_public, &keys.ml_dsa_65, &message, &hybrid) {
+            return Err(authorization_error(format!(
+                "input {index}: hybrid signature does not verify"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Read-only, dormant spend candidate. The caller must supply an authenticated
+/// UTXO view containing only outputs eligible at the candidate's monetary score.
+/// This is not a state writer, maturity oracle, wire decoder or runtime entry.
+/// Resource bounds must be enforced before calling it.
+pub fn validate_dormant_hybrid_utxo_spend_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    eligible_utxos: &std::collections::BTreeMap<crate::types::OutPoint, crate::types::Utxo>,
+) -> Result<(), PulseError> {
+    if tx.inputs.is_empty() || tx.outputs.is_empty() {
+        return Err(authorization_error("empty spend inputs or outputs".into()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut input_sum = 0u64;
+    for input in &tx.inputs {
+        if !seen.insert(&input.previous_output) {
+            return Err(authorization_error("duplicate input outpoint".into()));
+        }
+        let utxo = eligible_utxos
+            .get(&input.previous_output)
+            .ok_or_else(|| authorization_error("missing or ineligible UTXO".into()))?;
+        if utxo.outpoint != input.previous_output || utxo.amount == 0 {
+            return Err(authorization_error("invalid UTXO record".into()));
+        }
+        crate::pqc::validate_pq_address_for_hybrid_public_key_v1(&utxo.address, &input.public_key)?;
+        input_sum = input_sum
+            .checked_add(utxo.amount)
+            .ok_or_else(|| authorization_error("input sum overflow".into()))?;
+    }
+    let mut output_sum = tx.fee;
+    for output in &tx.outputs {
+        crate::pqc::decode_pq_address_v1(&output.address)?;
+        if output.amount == 0 {
+            return Err(authorization_error("zero-valued spend output".into()));
+        }
+        output_sum = output_sum
+            .checked_add(output.amount)
+            .ok_or_else(|| authorization_error("output and fee sum overflow".into()))?;
+    }
+    if input_sum != output_sum {
+        return Err(authorization_error("input/output/fee mismatch".into()));
+    }
+    if compute_txid_v3(tx, binding)? != tx.txid {
+        return Err(authorization_error("stable txid mismatch".into()));
+    }
+    verify_transaction_authorization_v3(tx, binding)
+}
+
+/// In-memory trial transition; not a durable writer or a consensus admission path.
+/// The supplied full view and eligibility set must be independently authenticated
+/// at the same monetary score. Historical txid uniqueness, resource bounds,
+/// maturity, canonical DAG order and fee settlement are caller obligations.
+/// No returned error can partially modify the view.
+pub fn apply_dormant_hybrid_utxo_spend_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    view: &mut std::collections::BTreeMap<crate::types::OutPoint, crate::types::Utxo>,
+    eligible: &std::collections::BTreeSet<crate::types::OutPoint>,
+    height: u64,
+) -> Result<u64, PulseError> {
+    let mut inputs = std::collections::BTreeMap::new();
+    for input in &tx.inputs {
+        let outpoint = &input.previous_output;
+        if !eligible.contains(outpoint) {
+            return Err(authorization_error("ineligible input outpoint".into()));
+        }
+        let utxo = view
+            .get(outpoint)
+            .ok_or_else(|| authorization_error("missing input outpoint".into()))?;
+        inputs.insert(outpoint.clone(), utxo.clone());
+    }
+    validate_dormant_hybrid_utxo_spend_v3(tx, binding, &inputs)?;
+
+    let mut created = Vec::with_capacity(tx.outputs.len());
+    for (index, output) in tx.outputs.iter().enumerate() {
+        let index = u32::try_from(index)
+            .map_err(|_| authorization_error("output index overflow".into()))?;
+        let outpoint = crate::types::OutPoint {
+            txid: tx.txid.clone(),
+            index,
+        };
+        // Include immature and input records in the collision check.
+        if view.contains_key(&outpoint) {
+            return Err(authorization_error("output outpoint collision".into()));
+        }
+        created.push(crate::types::Utxo {
+            outpoint,
+            address: output.address.clone(),
+            amount: output.amount,
+            coinbase: false,
+            height,
+        });
+    }
+
+    // All fallible validation completed, no error path below this boundary.
+    for outpoint in inputs.keys() {
+        view.remove(outpoint);
+    }
+    for output in created {
+        view.insert(output.outpoint.clone(), output);
+    }
+    Ok(tx.fee)
 }
 
 #[cfg(test)]
@@ -417,4 +576,358 @@ mod tests {
         "f0aa673bdde58ca5ea78fcabfbd247ae0c99f5e72cf70f7cdfbafd9a56cd8abd";
     const GOLDEN_TXID: &str = "f0aa673bdde58ca5ea78fcabfbd247ae0c99f5e72cf70f7cdfbafd9a56cd8abd";
     const GOLDEN_WTXID: &str = "22345e6605fea8e50c7efa815f02286e0330275547e0d699ed712dd563734a05";
+
+    // ---- PQ-03: real hybrid signatures over signing_message_v3 ----
+
+    struct TestSigner {
+        ed25519_secret: [u8; 32],
+        ml_dsa_65_secret: Box<[u8; crate::ml_dsa_65::SECRET_KEY_BYTES]>,
+        public_key: String,
+    }
+
+    fn signer(seed: u8) -> TestSigner {
+        let ed25519_secret = [seed; 32];
+        let ed_public = ed25519_dalek::SigningKey::from_bytes(&ed25519_secret)
+            .verifying_key()
+            .to_bytes();
+        let (ml_public, ml_secret) = crate::ml_dsa_65::keygen_from_seed(&[seed ^ 0x5a; 32]);
+        TestSigner {
+            ed25519_secret,
+            ml_dsa_65_secret: Box::new(ml_secret),
+            public_key: encode_hybrid_public_key_v1(&ed_public, &ml_public).unwrap(),
+        }
+    }
+
+    fn unsigned_two_input_tx(a: &TestSigner, b: &TestSigner) -> Transaction {
+        let input = |txid_byte: &str, index: u32, public_key: &str| TxInput {
+            previous_output: OutPoint {
+                txid: txid_byte.repeat(32),
+                index,
+            },
+            public_key: public_key.to_string(),
+            signature: String::new(),
+        };
+        Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![input("aa", 0, &a.public_key), input("bb", 1, &b.public_key)],
+            outputs: vec![
+                TxOutput {
+                    address: "pulseq1recipient".into(),
+                    amount: 1_000,
+                },
+                TxOutput {
+                    address: "pulseq1change".into(),
+                    amount: 250,
+                },
+            ],
+            fee: 7,
+            nonce: 11,
+        }
+    }
+
+    fn sign_input(
+        tx: &mut Transaction,
+        index: usize,
+        signer: &TestSigner,
+        binding: &ChainBindingV3,
+    ) {
+        let message = signing_message_v3(tx, binding).unwrap();
+        let sig = crate::hybrid_authorization::sign_hybrid(
+            &signer.ed25519_secret,
+            &signer.ml_dsa_65_secret[..],
+            &message,
+        )
+        .unwrap();
+        tx.inputs[index].signature =
+            encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+    }
+
+    fn signed_tx() -> (Transaction, TestSigner, TestSigner) {
+        let (a, b) = (signer(0x21), signer(0x42));
+        let mut tx = unsigned_two_input_tx(&a, &b);
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        (tx, a, b)
+    }
+
+    fn assert_auth_failure(result: Result<(), PulseError>, expected: &str) {
+        match result {
+            Err(PulseError::InvalidTransaction(message)) => {
+                assert!(message.contains(expected), "unexpected error: {message}")
+            }
+            other => panic!("expected failure containing {expected:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn real_hybrid_two_input_transaction_verifies() {
+        let (tx, _, _) = signed_tx();
+        verify_transaction_authorization_v3(&tx, &testnet()).unwrap();
+    }
+
+    #[test]
+    fn wrong_chain_or_genesis_binding_fails() {
+        let (tx, _, _) = signed_tx();
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &binding("pulsedag-mainnet-v3", 0xab)),
+            "input 0: hybrid signature does not verify",
+        );
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &binding("pulsedag-testnet-v3", 0xcd)),
+            "input 0: hybrid signature does not verify",
+        );
+    }
+
+    #[test]
+    fn tampering_after_signing_fails() {
+        let (mut tx, _, _) = signed_tx();
+        tx.outputs[0].amount += 1;
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0",
+        );
+        let (mut tx, _, _) = signed_tx();
+        tx.fee -= 1;
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0",
+        );
+    }
+
+    #[test]
+    fn signatures_swapped_between_inputs_fail() {
+        let (mut tx, _, _) = signed_tx();
+        let first = tx.inputs[0].signature.clone();
+        tx.inputs[0].signature = tx.inputs[1].signature.clone();
+        tx.inputs[1].signature = first;
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0",
+        );
+    }
+
+    #[test]
+    fn ml_dsa_component_from_another_key_fails() {
+        // Valid Ed25519 for input 0, but its ML-DSA part is input 1's valid signature.
+        let (mut tx, _, _) = signed_tx();
+        let ed_a = tx.inputs[0]
+            .signature
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .to_string();
+        let ml_b = tx.inputs[1]
+            .signature
+            .split(':')
+            .nth(2)
+            .unwrap()
+            .to_string();
+        tx.inputs[0].signature = format!("pqc1:{ed_a}:{ml_b}");
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0",
+        );
+    }
+
+    #[test]
+    fn zeroed_ed25519_component_fails() {
+        let (mut tx, _, _) = signed_tx();
+        let ml = tx.inputs[1]
+            .signature
+            .split(':')
+            .nth(2)
+            .unwrap()
+            .to_string();
+        tx.inputs[1].signature = format!("pqc1:{}:{ml}", "00".repeat(ED25519_SIGNATURE_BYTES));
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 1",
+        );
+    }
+
+    #[test]
+    fn weak_ed25519_key_with_valid_ml_dsa_fails() {
+        // Identity Ed25519 key with R = identity, S = 0 passes non-strict verify for any
+        // message; with a genuine ML-DSA signature it must still be rejected.
+        let real = signer(0x21);
+        let ml_public = real.public_key.split(':').nth(2).unwrap().to_string();
+        let mut weak_ed = [0u8; ED25519_PUBLIC_KEY_BYTES];
+        weak_ed[0] = 1;
+        let weak_public = format!("pqc1:{}:{ml_public}", hex::encode(weak_ed));
+        let b = signer(0x42);
+        let mut tx = unsigned_two_input_tx(&real, &b);
+        tx.inputs[0].public_key = weak_public;
+        sign_input(&mut tx, 1, &b, &testnet());
+        let message = signing_message_v3(&tx, &testnet()).unwrap();
+        let ml_sig =
+            crate::ml_dsa_65::sign_with_rnd(&real.ml_dsa_65_secret[..], &[0u8; 32], &message, b"")
+                .unwrap();
+        let mut forged_ed = [0u8; ED25519_SIGNATURE_BYTES];
+        forged_ed[0] = 1;
+        tx.inputs[0].signature = encode_hybrid_signature_v1(&forged_ed, &ml_sig).unwrap();
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0",
+        );
+    }
+
+    #[test]
+    fn structural_errors_are_reported_before_any_signature_check() {
+        // Input 0 has a well-formed but invalid signature; input 1 is malformed. The
+        // structural error for input 1 must win, proving no crypto ran first.
+        let (mut tx, _, _) = signed_tx();
+        tx.outputs[0].amount += 1;
+        tx.inputs[1].signature = "pqc1:00:00".into();
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "post-quantum",
+        );
+    }
+
+    #[test]
+    fn dormant_hybrid_spend_binds_ownership_and_conserves_value() {
+        use crate::types::Utxo;
+        use std::collections::BTreeMap;
+
+        let (mut tx, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        tx.outputs[0].address = address_a.clone();
+        tx.outputs[1].address = address_b.clone();
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        tx.txid = compute_txid_v3(&tx, &testnet()).unwrap();
+        let mut utxos = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = tx.inputs[index].previous_output.clone();
+            utxos.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &utxos).unwrap();
+
+        let mut wrong_owner = utxos.clone();
+        wrong_owner
+            .get_mut(&tx.inputs[0].previous_output)
+            .unwrap()
+            .address = tx.outputs[1].address.clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &wrong_owner).is_err());
+        let mut missing = utxos.clone();
+        missing.remove(&tx.inputs[0].previous_output);
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &missing).is_err());
+
+        let mut duplicate = tx.clone();
+        duplicate.inputs[1] = duplicate.inputs[0].clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&duplicate, &testnet(), &utxos).is_err());
+        let mut inflation = tx.clone();
+        inflation.outputs[0].amount += 1;
+        sign_input(&mut inflation, 0, &a, &testnet());
+        sign_input(&mut inflation, 1, &b, &testnet());
+        inflation.txid = compute_txid_v3(&inflation, &testnet()).unwrap();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&inflation, &testnet(), &utxos).is_err());
+        let mut overflow = utxos.clone();
+        overflow
+            .get_mut(&tx.inputs[0].previous_output)
+            .unwrap()
+            .amount = u64::MAX;
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &overflow).is_err());
+
+        let mut bad_signature = tx.clone();
+        bad_signature.inputs[0].signature = tx.inputs[1].signature.clone();
+        assert!(validate_dormant_hybrid_utxo_spend_v3(&bad_signature, &testnet(), &utxos).is_err());
+        assert_eq!(utxos.len(), 2);
+    }
+
+    #[test]
+    fn dormant_hybrid_spend_applies_atomically_and_rejects_replay() {
+        use crate::types::Utxo;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (mut tx, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        tx.outputs[0].address = address_a.clone();
+        tx.outputs[1].address = address_b.clone();
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        tx.txid = compute_txid_v3(&tx, &testnet()).unwrap();
+        let mut view = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = tx.inputs[index].previous_output.clone();
+            view.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let eligible: BTreeSet<_> = view.keys().cloned().collect();
+        let initial = format!("{view:?}");
+        let mut incomplete = eligible.clone();
+        incomplete.remove(&tx.inputs[1].previous_output);
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &incomplete, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), initial);
+
+        let mut invalid = tx.clone();
+        invalid.inputs[1].signature = tx.inputs[0].signature.clone();
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&invalid, &testnet(), &mut view, &eligible, 2)
+                .is_err()
+        );
+        assert_eq!(format!("{view:?}"), initial);
+
+        let collision = OutPoint {
+            txid: tx.txid.clone(),
+            index: 1,
+        };
+        let mut record = view.values().next().unwrap().clone();
+        record.outpoint = collision.clone();
+        view.insert(collision.clone(), record);
+        let before_collision = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), before_collision);
+        view.remove(&collision);
+
+        let fee =
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).unwrap();
+        assert_eq!(fee, 7);
+        assert_eq!(view.len(), 2);
+        assert_eq!(
+            view.values().map(|utxo| utxo.amount).sum::<u64>() + fee,
+            1257
+        );
+        assert!(view.values().all(|utxo| !utxo.coinbase && utxo.height == 2));
+        assert!(eligible.iter().all(|outpoint| !view.contains_key(outpoint)));
+        let after = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &mut view, &eligible, 2).is_err()
+        );
+        assert_eq!(format!("{view:?}"), after);
+    }
+
+    #[test]
+    fn transaction_without_inputs_is_refused() {
+        let (mut tx, _, _) = signed_tx();
+        tx.inputs.clear();
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "at least one input",
+        );
+    }
 }

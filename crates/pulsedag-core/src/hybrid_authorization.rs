@@ -61,17 +61,23 @@ pub fn verify_hybrid(
     // `verify_strict` rejects weak (small-order) public keys and small-order R. Plain
     // `verify` accepts a trivial forgery under the identity key, which would reduce
     // this AND rule to ML-DSA-only authorization.
-    let ed_ok = vk
+    //
+    // Order (PQ-04 D6): the cheap Ed25519 check runs first and a failure skips the
+    // ~10x costlier ML-DSA-65 verification, bounding work on invalid signatures.
+    // All inputs are public, so early exit leaks nothing secret. No constant-time
+    // guarantee is made.
+    if vk
         .verify_strict(message, &Ed25519Signature::from_bytes(&signature.ed25519))
-        .is_ok();
-    // No constant-time guarantee: malformed inputs fail on early, distinguishable paths.
-    let pq_ok = ml_dsa_65::verify(
+        .is_err()
+    {
+        return false;
+    }
+    ml_dsa_65::verify(
         ml_dsa_65_public,
         message,
         HYBRID_AUTH_FIPS_CONTEXT,
         &signature.ml_dsa_65,
-    );
-    ed_ok & pq_ok
+    )
 }
 
 #[cfg(test)]

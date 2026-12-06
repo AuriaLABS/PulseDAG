@@ -229,6 +229,83 @@ pub fn validate_reward_claim_transaction_v3(
     Ok(())
 }
 
+/// Dormant first-network hybrid reward claim. The claim has no signature or
+/// spendable amount: consensus settlement, not the miner, authorizes issuance.
+/// Its canonical v3 identity binds the genesis, beneficiary and nonce. This
+/// candidate is not wired into mining, admission or monetary replay.
+pub fn validate_dormant_hybrid_reward_claim_v3(
+    tx: &Transaction,
+    binding: &crate::tx_v3::ChainBindingV3,
+) -> Result<(), RewardSettlementV3Error> {
+    if tx.version != crate::tx_v3::TRANSACTION_VERSION_V3
+        || !tx.inputs.is_empty()
+        || tx.outputs.len() != 1
+        || tx.outputs[0].amount != 0
+        || tx.fee != 0
+    {
+        return Err(RewardSettlementV3Error::InvalidRewardClaim(
+            "hybrid claim requires v3, zero inputs, one zero-valued output and zero fee".into(),
+        ));
+    }
+    crate::pqc::decode_pq_address_v1(&tx.outputs[0].address)
+        .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
+    let expected = crate::tx_v3::compute_txid_v3(tx, binding)
+        .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
+    if tx.txid != expected {
+        return Err(RewardSettlementV3Error::RewardClaimTxidMismatch {
+            expected,
+            observed: tx.txid.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Construct a zero-valued, genesis-bound claim for offline trials only.
+pub fn build_dormant_hybrid_reward_claim_v3(
+    beneficiary: &str,
+    nonce: u64,
+    binding: &crate::tx_v3::ChainBindingV3,
+) -> Result<Transaction, RewardSettlementV3Error> {
+    crate::pqc::decode_pq_address_v1(beneficiary)
+        .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
+    let mut tx = Transaction {
+        txid: String::new(),
+        version: crate::tx_v3::TRANSACTION_VERSION_V3,
+        inputs: Vec::new(),
+        outputs: vec![TxOutput {
+            address: beneficiary.to_owned(),
+            amount: 0,
+        }],
+        fee: 0,
+        nonce,
+    };
+    tx.txid = crate::tx_v3::compute_txid_v3(&tx, binding)
+        .map_err(|error| RewardSettlementV3Error::InvalidRewardClaim(error.to_string()))?;
+    validate_dormant_hybrid_reward_claim_v3(&tx, binding)?;
+    Ok(tx)
+}
+
+/// Structural reward policy for an already identified non-genesis native body.
+/// This does not classify genesis, verify spends, settle rewards or mutate state.
+/// The caller must enforce body limits and authenticate the block separately.
+pub fn validate_dormant_hybrid_non_genesis_reward_v3<'a>(
+    transactions: &'a [Transaction],
+    binding: &crate::tx_v3::ChainBindingV3,
+) -> Result<&'a Transaction, RewardSettlementV3Error> {
+    let (claim, spends) = transactions.split_first().ok_or_else(|| {
+        RewardSettlementV3Error::InvalidRewardClaim("missing first hybrid reward claim".into())
+    })?;
+    validate_dormant_hybrid_reward_claim_v3(claim, binding)?;
+    for spend in spends {
+        if spend.inputs.is_empty() || spend.version != crate::tx_v3::TRANSACTION_VERSION_V3 {
+            return Err(RewardSettlementV3Error::InvalidRewardClaim(
+                "every transaction after the first claim must be an input-bearing v3 spend".into(),
+            ));
+        }
+    }
+    Ok(claim)
+}
+
 /// Deterministic synthetic outpoint for a settled reward.
 ///
 /// It is intentionally distinct from the amountless claim transaction's own
@@ -545,6 +622,95 @@ mod tests {
         genesis::init_chain_state,
         types::{Block, BlockHeader, OutPoint, Transaction, TxInput, TxOutput},
     };
+
+    #[test]
+    fn dormant_hybrid_reward_claim_rejects_issuance_and_network_replay() {
+        use crate::tx_v3::{compute_txid_v3, ChainBindingV3};
+
+        let key = crate::pqc::encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap();
+        let address = crate::pqc::address_from_hybrid_public_key_v1(&key).unwrap();
+        let binding = ChainBindingV3::new("testnet", [0x33; 32]).unwrap();
+        let claim = build_dormant_hybrid_reward_claim_v3(&address, 7, &binding).unwrap();
+        validate_dormant_hybrid_reward_claim_v3(&claim, &binding).unwrap();
+        assert_eq!(claim.outputs[0].amount, 0);
+        assert!(validate_reward_claim_transaction_v3(&claim, "testnet").is_err());
+
+        for other in [
+            ChainBindingV3::new("mainnet", [0x33; 32]).unwrap(),
+            ChainBindingV3::new("testnet", [0x44; 32]).unwrap(),
+        ] {
+            assert!(validate_dormant_hybrid_reward_claim_v3(&claim, &other).is_err());
+        }
+        let mut bad = claim.clone();
+        bad.outputs[0].amount = 1;
+        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
+        let mut bad = claim.clone();
+        bad.fee = 1;
+        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
+        let mut bad = claim.clone();
+        bad.outputs.push(claim.outputs[0].clone());
+        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
+        let mut bad = claim.clone();
+        bad.outputs[0].address = "pulse1legacy".into();
+        bad.txid = compute_txid_v3(&bad, &binding).unwrap();
+        assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
+        let mut bad = claim.clone();
+        bad.nonce += 1;
+        assert!(validate_dormant_hybrid_reward_claim_v3(&bad, &binding).is_err());
+        assert!(build_dormant_hybrid_reward_claim_v3("pulse1legacy", 7, &binding).is_err());
+        assert!(
+            build_dormant_hybrid_reward_claim_v3(&address.to_uppercase(), 7, &binding).is_err()
+        );
+        let classical = build_reward_claim_transaction_v3(&address, 7, "testnet").unwrap();
+        assert!(validate_dormant_hybrid_reward_claim_v3(&classical, &binding).is_err());
+    }
+
+    #[test]
+    fn dormant_hybrid_body_requires_exactly_one_first_reward_claim() {
+        let key = crate::pqc::encode_hybrid_public_key_v1(&[0x11; 32], &[0x22; 1952]).unwrap();
+        let address = crate::pqc::address_from_hybrid_public_key_v1(&key).unwrap();
+        let binding = crate::tx_v3::ChainBindingV3::new("testnet", [0x33; 32]).unwrap();
+        let claim = build_dormant_hybrid_reward_claim_v3(&address, 7, &binding).unwrap();
+        let second = build_dormant_hybrid_reward_claim_v3(&address, 8, &binding).unwrap();
+        // Deliberately structural fixture: the spend has not been authorized.
+        let mut spend = claim.clone();
+        spend.inputs.push(TxInput {
+            previous_output: OutPoint {
+                txid: "ab".repeat(32),
+                index: 0,
+            },
+            public_key: key,
+            signature: String::new(),
+        });
+
+        let body = [claim.clone(), spend.clone()];
+        let first = validate_dormant_hybrid_non_genesis_reward_v3(&body, &binding).unwrap();
+        assert_eq!(first.txid, claim.txid);
+        assert!(validate_dormant_hybrid_non_genesis_reward_v3(
+            std::slice::from_ref(&claim),
+            &binding
+        )
+        .is_ok());
+
+        let mut invalid_issuance = second.clone();
+        invalid_issuance.outputs[0].amount = 1;
+        let mut legacy_spend = spend.clone();
+        legacy_spend.version = TRANSACTION_VERSION_V2;
+        for body in [
+            vec![],
+            vec![spend.clone()],
+            vec![spend.clone(), claim.clone()],
+            vec![claim.clone(), second],
+            vec![claim.clone(), invalid_issuance],
+            vec![claim.clone(), spend, claim.clone()],
+            vec![claim.clone(), legacy_spend],
+        ] {
+            assert!(validate_dormant_hybrid_non_genesis_reward_v3(&body, &binding).is_err());
+        }
+    }
 
     const ONE_SECOND: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
         activation_score: 0,
