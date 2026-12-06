@@ -1,7 +1,13 @@
 # PQ-10 hybrid authorization resource budget — proposal (#1601)
 
-**Status:** proposal with candidate numbers for owner approval. Nothing here changes
-consensus, mempool, P2P or any live path. All public networks remain NO-GO, monetary
+**Status:** provisional T0 values **decided on 2026-12-06** by Claude under explicit
+owner delegation ("decide tú"), recorded in #1601. Not frozen: the conditions in
+section 6 must hold first, and any contradicting measurement revises them downward.
+Provisional minimum reference hardware: x86-64 VM with 2 vCPU at about 2.1 GHz,
+Linux and Windows, 4 GiB RAM as an assumption to verify. The offline budget
+`DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS` carries these values and
+bounds authorizations and outputs separately; nothing here changes consensus,
+mempool, P2P or any live path. All public networks remain NO-GO, monetary
 mining OFF and contracts INACTIVE. Numbers come from one author-run benchmark host and
 are inputs to a decision, not capacity guarantees or TPS claims.
 
@@ -63,7 +69,7 @@ bandwidth counts input bytes only for full blocks at that rate.
 DAG width multiplies both columns: with w parallel blocks per interval a node verifies
 w bodies. Invalid bodies from peers add to that.
 
-## 4. Proposal (candidate values, owner approval required)
+## 4. Provisional T0 values (decided 2026-12-06, not frozen)
 
 | Parameter | Candidate | Rationale |
 |---|---|---|
@@ -103,4 +109,4 @@ bandwidth envelope.
 - invalid-work accounting tests at the P2P layer;
 - the selected cadence and DAG width from #1039.
 
-No parameter here is adopted until the owner approves it in #1601.
+These values are provisional; freezing them requires the evidence above and a recorded decision in #1601.

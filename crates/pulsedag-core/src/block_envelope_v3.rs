@@ -153,11 +153,31 @@ pub fn build_block_envelope_v3(
 }
 
 /// Explicit offline resource bounds, not frozen network parameters.
+///
+/// PQ-10 (#1601, #1655): hybrid authorizations (one per spend input) are bounded
+/// separately from outputs, because their CPU cost is orders of magnitude higher
+/// and does not depend on how inputs are spread over transactions.
 #[derive(Debug, Clone, Copy)]
 pub struct DormantNativeHybridBodyBudgetV3 {
     pub max_transactions: usize,
     pub max_inputs_and_outputs: usize,
     pub max_canonical_bytes: usize,
+    /// Spend inputs in the body; the reward claim has none.
+    pub max_hybrid_authorizations: usize,
+    pub max_outputs: usize,
+}
+
+impl DormantNativeHybridBodyBudgetV3 {
+    /// **Provisional** T0 values at a 500 ms cadence (PQ-10 decision recorded in
+    /// #1601 on 2026-12-06 under owner delegation; not frozen). Halve the
+    /// authorization and byte caps for 250 ms. Not wired into any live path.
+    pub const PQ10_PROVISIONAL_T0_500MS: Self = Self {
+        max_transactions: 129,
+        max_inputs_and_outputs: 128 + 1_024,
+        max_canonical_bytes: 786_432,
+        max_hybrid_authorizations: 128,
+        max_outputs: 1_024,
+    };
 }
 
 /// Compute the proposed first-network witness commitment over ordered
@@ -186,6 +206,8 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
         || u32::try_from(budget.max_transactions).is_err()
         || u32::try_from(budget.max_inputs_and_outputs).is_err()
         || u32::try_from(budget.max_canonical_bytes).is_err()
+        || u32::try_from(budget.max_hybrid_authorizations).is_err()
+        || u32::try_from(budget.max_outputs).is_err()
     {
         return Err(invalid("hybrid witness candidate budget exceeded"));
     }
@@ -193,7 +215,11 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
     // record is the reward claim (fixed 65 bytes) and may only lead the body;
     // anything else is a D8 spend. Record sizes are fixed per tag, so the exact
     // size is charged from the counts (checked) before any allocating encoder.
+    // PQ-10: authorizations and outputs are counted separately, before any
+    // decoding, allocation or signature work.
     let mut items = 0usize;
+    let mut authorizations = 0usize;
+    let mut outputs = 0usize;
     let mut remaining = budget.max_canonical_bytes;
     for (position, tx) in transactions.iter().enumerate() {
         items = items
@@ -202,6 +228,18 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
             .ok_or_else(|| invalid("hybrid witness item count overflow"))?;
         if items > budget.max_inputs_and_outputs {
             return Err(invalid("hybrid witness item budget exceeded"));
+        }
+        authorizations = authorizations
+            .checked_add(tx.inputs.len())
+            .ok_or_else(|| invalid("hybrid authorization count overflow"))?;
+        if authorizations > budget.max_hybrid_authorizations {
+            return Err(invalid("hybrid authorization budget exceeded"));
+        }
+        outputs = outputs
+            .checked_add(tx.outputs.len())
+            .ok_or_else(|| invalid("hybrid output count overflow"))?;
+        if outputs > budget.max_outputs {
+            return Err(invalid("hybrid output budget exceeded"));
         }
         let size = if tx.inputs.is_empty() {
             if position != 0 {
@@ -344,6 +382,8 @@ mod tests {
             max_transactions: 3,
             max_inputs_and_outputs: 6,
             max_canonical_bytes: 64 * 1024,
+            max_hybrid_authorizations: 6,
+            max_outputs: 6,
         };
         let mut tx = Transaction {
             txid: String::new(),
@@ -693,6 +733,8 @@ mod tests {
             max_transactions: 3,
             max_inputs_and_outputs: 6,
             max_canonical_bytes: 64 * 1024,
+            max_hybrid_authorizations: 6,
+            max_outputs: 6,
         };
         let beneficiary = crate::pqc::pq_address_from_commitment_v1(&[0x66; 32]);
         // Built by hand: the reward builders stay referenced only from their own
@@ -859,6 +901,8 @@ mod tests {
             max_transactions: 4,
             max_inputs_and_outputs: 16,
             max_canonical_bytes: 64 * 1024,
+            max_hybrid_authorizations: 16,
+            max_outputs: 16,
         };
         let binding = ChainBindingV3::new("pulsedag-testnet-v3", [0xab; 32]).unwrap();
         let root = |body: &[Transaction], binding: &ChainBindingV3| {
@@ -950,5 +994,92 @@ mod tests {
             root(&[reward(&other), spend(9, &other)], &other),
             "d3b2c0d2b7204365042b40af2835e4e0321c5ea8f85c642a75825c5530aaf768"
         );
+    }
+
+    /// PQ-10: authorization and output caps are separate from the item cap and
+    /// are enforced from counts alone, before decoding or any signature work
+    /// (garbage envelopes never reach the decoder when a cap is exceeded).
+    #[test]
+    fn hybrid_witness_budget_bounds_authorizations_and_outputs_before_decoding() {
+        use crate::{
+            pqc::pq_address_from_commitment_v1,
+            tx_v3::{ChainBindingV3, TRANSACTION_VERSION_V3},
+            tx_v3_bin::{transaction_v3_bin_len, REWARD_CLAIM_V3_BIN_BYTES},
+            types::{OutPoint, TxInput, TxOutput},
+        };
+        let binding = ChainBindingV3::new(CHAIN, [0x11; 32]).unwrap();
+        let garbage_spend = |inputs: usize, outputs: usize| Transaction {
+            txid: "00".repeat(32),
+            version: TRANSACTION_VERSION_V3,
+            inputs: (0..inputs)
+                .map(|i| TxInput {
+                    previous_output: OutPoint {
+                        txid: format!("{:064x}", i + 1),
+                        index: 0,
+                    },
+                    public_key: "not-an-envelope".into(),
+                    signature: "not-a-signature".into(),
+                })
+                .collect(),
+            outputs: (0..outputs)
+                .map(|_| TxOutput {
+                    address: pq_address_from_commitment_v1(&[0x66; 32]),
+                    amount: 1,
+                })
+                .collect(),
+            fee: 0,
+            nonce: 0,
+        };
+        let budget = DormantNativeHybridBodyBudgetV3 {
+            max_transactions: 8,
+            max_inputs_and_outputs: 1_000,
+            max_canonical_bytes: 4 * 1024 * 1024,
+            max_hybrid_authorizations: 3,
+            max_outputs: 4,
+        };
+        let message = |body: &[Transaction]| match inspect_dormant_native_hybrid_witness_root_v3(
+            body, &binding, budget,
+        ) {
+            Err(PulseError::InvalidBlock(message)) => message,
+            other => panic!("expected a budget rejection, got {other:?}"),
+        };
+        // Four authorizations spread over two transactions: rejected by count.
+        assert!(message(&[garbage_spend(2, 1), garbage_spend(2, 1)])
+            .contains("hybrid authorization budget exceeded"));
+        // Five outputs: rejected by count, with few authorizations.
+        assert!(message(&[garbage_spend(1, 3), garbage_spend(1, 2)])
+            .contains("hybrid output budget exceeded"));
+        // Within both caps the same garbage reaches the decoder and fails there.
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[garbage_spend(1, 1), garbage_spend(2, 3)],
+            &binding,
+            budget
+        )
+        .is_err());
+
+        // Provisional T0 values: a full 128-authorization body (2 x 64 inputs,
+        // one output each, plus the reward record) fits the byte cap; one more
+        // authorization does not fit the authorization cap.
+        let t0 = DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
+        assert_eq!(t0.max_hybrid_authorizations, 128);
+        assert_eq!(t0.max_canonical_bytes, 786_432);
+        assert_eq!(t0.max_outputs, 1_024);
+        assert_eq!(t0.max_transactions, 129);
+        let full = 2 * transaction_v3_bin_len(64, 1).unwrap() + REWARD_CLAIM_V3_BIN_BYTES;
+        assert!(full <= t0.max_canonical_bytes, "{full}");
+        let over = [
+            garbage_spend(64, 1),
+            garbage_spend(64, 1),
+            garbage_spend(1, 1),
+        ];
+        match inspect_dormant_native_hybrid_witness_root_v3(&over, &binding, t0) {
+            Err(PulseError::InvalidBlock(message)) => {
+                assert!(
+                    message.contains("hybrid authorization budget exceeded"),
+                    "{message}"
+                )
+            }
+            other => panic!("expected authorization budget rejection, got {other:?}"),
+        }
     }
 }

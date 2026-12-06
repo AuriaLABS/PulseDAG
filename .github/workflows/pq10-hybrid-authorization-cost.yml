@@ -15,6 +15,7 @@ on:
       - "crates/pulsedag-core/src/hybrid_authorization.rs"
       - "crates/pulsedag-core/src/ml_dsa_65.rs"
       - "crates/pulsedag-core/benches/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/block_envelope_v3.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "scripts/pq04_d9_signature_message_golden.py"
       - "Cargo.lock"
@@ -28,6 +29,7 @@ on:
       - "crates/pulsedag-core/src/hybrid_authorization.rs"
       - "crates/pulsedag-core/src/ml_dsa_65.rs"
       - "crates/pulsedag-core/benches/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/block_envelope_v3.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "scripts/pq04_d9_signature_message_golden.py"
       - "Cargo.lock"
@@ -92,6 +94,15 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "test result: ok. 6 passed; 0 failed" \
             || { echo "::error::expected exactly 6 named D9 tests to pass"; exit 1; }
+
+      - name: Require the PQ-10 body budget test to run and pass
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-core --lib -- --exact \
+            block_envelope_v3::tests::hybrid_witness_budget_bounds_authorizations_and_outputs_before_decoding 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 1 passed; 0 failed" \
+            || { echo "::error::expected the named PQ-10 budget test to pass"; exit 1; }
 
       - name: Measure hybrid authorization cost
         run: |
