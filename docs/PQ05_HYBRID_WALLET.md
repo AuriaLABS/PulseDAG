@@ -87,6 +87,40 @@ keys, ML-DSA-65 public keys and `pulseq1` addresses for several
 - Watch-only manifests carry the hybrid public-key envelope. The wallet checks
   that `address_from_hybrid_public_key_v1(envelope)` equals the stated address.
 
+#### W5 detail: hybrid backup verification receipt v2 (proposed, 2026-12-06)
+
+The v1 receipt stays as it is: Ed25519 over `PulseDAG:wallet-backup-verification:v1`,
+still verified, never upgraded in place. The v2 receipt is a separate record, file and
+domain.
+
+- **Signer:** the hybrid anchor, i.e. account 0, receive branch, index 0 of the
+  version 2' tree. Its `pqc1` envelope and `pulseq1` address appear in the receipt.
+  Keystore v1 wallets cannot produce v2 receipts (`WrongSecretKind`).
+- **Fields:** `format`, `version = 2`, `network_profile`, `chain_id`,
+  `hybrid_anchor_public_key` (the `pqc1` envelope), `hybrid_anchor_address`
+  (`pulseq1`), `manifest_checksum_hex` (watch-only v2 manifest), `manifest_account`,
+  `recovery_proof_version`, `signature` (`pqc1` hybrid signature envelope).
+  `deny_unknown_fields`.
+- **Message:** u32 BE length-prefixed domain `PulseDAG:wallet-backup-verification:v2`,
+  then `version`, `network_profile`, `chain_id`, `hybrid_anchor_public_key`,
+  `hybrid_anchor_address`, checksum, account and proof version, with the same
+  framing as v1. Transaction preimages start with u32 LE `28` followed by
+  `PulseDAG:unsigned-tx:v3:bin1`, whose first four bytes differ, so no receipt
+  message is a transaction message (and vice versa).
+- **Signing API (crypto):** `sign_domain_message_hybrid_v1(domain, payload, ...)`
+  where `domain` is a **closed enum** whose only variant today is
+  `WalletBackupVerificationV2`. The function builds `lp(domain) || payload` itself, so
+  it cannot sign transaction or reward bytes. It reuses the transaction signer core:
+  hedged ML-DSA-65 with 32 fresh OS-RNG bytes (refused if the RNG fails), RFC 8032
+  Ed25519, empty FIPS context (D1), and sign-then-verify against the stated envelope.
+- **Verification (no secrets):** the envelope must decode; the address must equal
+  `address_from_hybrid_public_key_v1(envelope)` and the expected wallet identity's
+  hybrid anchor; and `verify_hybrid` (Ed25519 `verify_strict` AND ML-DSA-65) must
+  pass over the rebuilt message. Any failure rejects the receipt. Nothing falls back
+  to v1.
+- **Storage:** its own file next to the v1 receipt, with the same atomic,
+  non-overwriting write and the same 16 KiB read cap (a v2 receipt is about 7.5 KiB).
+
 ### W6. Address validation
 
 The wallet accepts a `pulseq1` address only if it is exactly `pulseq1` followed by
