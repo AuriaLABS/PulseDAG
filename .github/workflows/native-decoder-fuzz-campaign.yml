@@ -57,7 +57,10 @@ jobs:
           mkdir -p ci-evidence/fuzz
           git rev-parse HEAD | tee ci-evidence/fuzz/sha.txt
           case "$MINUTES" in ''|*[!0-9]*) echo "minutes must be a positive integer" >&2; exit 2 ;; esac
-          test "$MINUTES" -ge 1 && test "$MINUTES" -le 100
+          if [[ ! "$MINUTES" =~ ^([1-9][0-9]?|100)$ ]]; then
+            echo "minutes must be an integer from 1 to 100 without leading zeroes" >&2
+            exit 2
+          fi
           rustup toolchain install 1.91.0 --profile minimal
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo +1.91.0 install cargo-fuzz --version 0.13.1 --locked
@@ -72,7 +75,9 @@ jobs:
           restore-keys: fuzz-corpus-v1-${{ matrix.target }}-
 
       - name: Replay committed regressions
-        run: fuzz/replay_regressions.sh ${{ matrix.target }} 2>&1 | tee ci-evidence/fuzz/regressions.log
+        run: |
+          set -euo pipefail
+          fuzz/replay_regressions.sh ${{ matrix.target }} 2>&1 | tee ci-evidence/fuzz/regressions.log
 
       - name: Seed and run campaign
         run: |
