@@ -884,6 +884,75 @@ mod tests {
     }
 
     #[test]
+    fn dormant_hybrid_conflict_replay_charges_only_the_ordered_winner() {
+        use crate::types::Utxo;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let binding = testnet();
+        let (mut first, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        first.outputs[0].address = address_a.clone();
+        first.outputs[1].address = address_b.clone();
+        let mut second = first.clone();
+        second.nonce += 1;
+        second.fee += 4;
+        second.outputs[0].amount -= 4;
+
+        for tx in [&mut first, &mut second] {
+            sign_input(tx, 0, &a, &binding);
+            sign_input(tx, 1, &b, &binding);
+            tx.txid = compute_txid_v3(tx, &binding).unwrap();
+        }
+        assert_ne!(first.txid, second.txid);
+
+        let mut initial = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = first.inputs[index].previous_output.clone();
+            initial.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let eligible: BTreeSet<_> = initial.keys().cloned().collect();
+        // Both independently signed candidates are valid against the same
+        // prestate. Neither is invalid merely because it loses a conflict.
+        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &initial).unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &initial).unwrap();
+
+        // The ordering is supplied by the fixture, not derived from arrival
+        // or a production DAG policy. Test each possible canonical winner.
+        for (winner, loser, expected_fee) in [(&first, &second, 7), (&second, &first, 11)] {
+            let mut view = initial.clone();
+            let fee =
+                apply_dormant_hybrid_utxo_spend_v3(winner, &binding, &mut view, &eligible, 2)
+                    .unwrap();
+            assert_eq!(fee, expected_fee);
+            let accepted = format!("{view:?}");
+            assert!(
+                apply_dormant_hybrid_utxo_spend_v3(loser, &binding, &mut view, &eligible, 2)
+                    .is_err()
+            );
+            assert_eq!(format!("{view:?}"), accepted);
+            assert!(
+                apply_dormant_hybrid_utxo_spend_v3(winner, &binding, &mut view, &eligible, 2)
+                    .is_err()
+            );
+            assert_eq!(format!("{view:?}"), accepted);
+
+            assert_eq!(view.len(), 2);
+            assert!(view.keys().all(|outpoint| outpoint.txid == winner.txid));
+            assert_eq!(view.values().map(|utxo| utxo.amount).sum::<u64>() + fee, 1257);
+        }
+    }
+
+    #[test]
     fn transaction_without_inputs_is_refused() {
         let (mut tx, _, _) = signed_tx();
         tx.inputs.clear();
