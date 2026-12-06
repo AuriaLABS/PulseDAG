@@ -3,6 +3,7 @@
 mod backup_verification;
 mod deterministic;
 mod hybrid;
+mod hybrid_backup_verification;
 mod hybrid_signing;
 mod keystore;
 mod keystore_crypto;
@@ -30,6 +31,14 @@ pub use backup_verification::{
     WALLET_BACKUP_VERIFICATION_DOMAIN_V1, WALLET_BACKUP_VERIFICATION_FORMAT,
     WALLET_BACKUP_VERIFICATION_MAX_BYTES, WALLET_BACKUP_VERIFICATION_VERSION,
     WALLET_RECOVERY_MATERIAL_PROOF_VERSION,
+};
+pub use hybrid_backup_verification::{
+    create_wallet_hybrid_backup_verification_receipt,
+    load_wallet_hybrid_backup_verification_receipt,
+    persist_wallet_hybrid_backup_verification_receipt,
+    verify_wallet_hybrid_backup_verification_receipt,
+    wallet_hybrid_backup_verification_receipt_path, WalletHybridBackupVerificationReceipt,
+    WALLET_HYBRID_BACKUP_VERIFICATION_VERSION,
 };
 pub use pulsedag_core::{
     format_pdg_atoms_v3, parse_pdg_decimal_v3, DenominationV3Error, PdgAmountV3, PDG_DECIMALS_V3,

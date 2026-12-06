@@ -2,8 +2,10 @@
 //!
 //! Signs one input of a v3 transaction with the hybrid key derived from the unlocked
 //! seed session (PQ-05 W2) through the hedged signer in `pulsedag-crypto`. The wallet
-//! only signs v3 transaction messages: there is no API to sign arbitrary bytes with a
-//! hybrid key (PQ-04 D1 key-usage rule).
+//! only signs v3 transaction messages here: there is no API to sign arbitrary bytes
+//! with a hybrid key (PQ-04 D1 key-usage rule). The only other hybrid signature is
+//! the backup receipt v2, under a closed, non-transaction domain
+//! (`hybrid_backup_verification`).
 //!
 //! Checks before any signing:
 //! - the binding's `chain_id` equals the unlocked wallet's `chain_id`;

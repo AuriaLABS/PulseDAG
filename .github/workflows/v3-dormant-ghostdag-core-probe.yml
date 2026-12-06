@@ -8,6 +8,10 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/tx_v3.rs
+      # Frozen witness-root framing (PQ-04 §2.1 item 4) depends on these.
+      - crates/pulsedag-core/src/tx_v3_bin.rs
+      - crates/pulsedag-core/src/types.rs
+      - scripts/pq04_witness_root_golden.py
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -43,6 +47,10 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/tx_v3.rs
+      # Frozen witness-root framing (PQ-04 §2.1 item 4) depends on these.
+      - crates/pulsedag-core/src/tx_v3_bin.rs
+      - crates/pulsedag-core/src/types.rs
+      - scripts/pq04_witness_root_golden.py
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -284,6 +292,9 @@ jobs:
           cargo fmt --all -- --check
           cargo test --locked -p pulsedag-core --lib block_envelope_v3::tests::hybrid_witness_root_binds_signatures_and_rejects_duplicate_stable_ids -- --format pretty | tee /tmp/native-hybrid-witness.log
           grep -Fxq 'test block_envelope_v3::tests::hybrid_witness_root_binds_signatures_and_rejects_duplicate_stable_ids ... ok' /tmp/native-hybrid-witness.log
+          python3 -I scripts/pq04_witness_root_golden.py
+          cargo test --locked -p pulsedag-core --lib block_envelope_v3::tests::hybrid_witness_root_matches_independent_golden -- --format pretty | tee /tmp/native-hybrid-witness-golden.log
+          grep -Fxq 'test block_envelope_v3::tests::hybrid_witness_root_matches_independent_golden ... ok' /tmp/native-hybrid-witness-golden.log
           cargo test --locked -p pulsedag-core --lib native_ghostdag_policy_candidate_v3::tests:: -- --nocapture
           cargo test --locked -p pulsedag-core --test native_v3_ghostdag_policy_bridge -- --nocapture
           cargo test --locked -p pulsedag-core --test native_v3_ghostdag_crosslang_vectors -- --nocapture
