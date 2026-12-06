@@ -31,6 +31,13 @@ pub struct WalletRecoveryMaterialProof {
     identity: WalletSessionIdentity,
 }
 
+impl WalletRecoveryMaterialProof {
+    /// Identity whose anchor the recovery material re-derived.
+    pub(crate) fn identity(&self) -> &WalletSessionIdentity {
+        &self.identity
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WalletBackupVerificationReceipt {
@@ -64,6 +71,8 @@ pub enum WalletBackupVerificationError {
         actual: u64,
     },
     RandomnessUnavailable,
+    /// Hybrid (receipt v2) signing failed; nothing was produced.
+    HybridSigning(pulsedag_crypto::tx_signing_v3::TxSigningV3Error),
     WatchOnly(WalletWatchOnlyOperationError),
     Session(WalletSessionError),
     Deterministic(WalletDeterministicError),
@@ -113,6 +122,12 @@ impl fmt::Display for WalletBackupVerificationError {
             }
             Self::RandomnessUnavailable => {
                 f.write_str("operating-system randomness is unavailable")
+            }
+            Self::HybridSigning(error) => {
+                write!(
+                    f,
+                    "wallet backup verification hybrid signing failed: {error}"
+                )
             }
             Self::WatchOnly(error) => write!(f, "wallet backup verification failed: {error}"),
             Self::Session(error) => write!(f, "wallet backup verification session failed: {error}"),
@@ -294,8 +309,17 @@ pub fn wallet_backup_verification_receipt_path(
 pub fn load_wallet_backup_verification_receipt(
     keystore_path: &Path,
 ) -> Result<WalletBackupVerificationReceipt, WalletBackupVerificationError> {
-    let path = wallet_backup_verification_receipt_path(keystore_path)?;
-    let mut file = open_receipt_readonly(&path)?;
+    let bytes = read_receipt_file(&wallet_backup_verification_receipt_path(keystore_path)?)?;
+    let receipt = serde_json::from_slice::<WalletBackupVerificationReceipt>(&bytes)
+        .map_err(WalletBackupVerificationError::Json)?;
+    validate_receipt_structure(&receipt)?;
+    Ok(receipt)
+}
+
+/// Reads a receipt file without following symlinks, capped at
+/// [`WALLET_BACKUP_VERIFICATION_MAX_BYTES`]. Shared by receipt v1 and v2.
+pub(crate) fn read_receipt_file(path: &Path) -> Result<Vec<u8>, WalletBackupVerificationError> {
+    let mut file = open_receipt_readonly(path)?;
     let metadata = file
         .metadata()
         .map_err(|error| ioerr("inspect receipt", error))?;
@@ -311,10 +335,7 @@ pub fn load_wallet_backup_verification_receipt(
         .read_to_end(&mut bytes)
         .map_err(|error| ioerr("read receipt", error))?;
     ensure_size(bytes.len() as u64)?;
-    let receipt = serde_json::from_slice::<WalletBackupVerificationReceipt>(&bytes)
-        .map_err(WalletBackupVerificationError::Json)?;
-    validate_receipt_structure(&receipt)?;
-    Ok(receipt)
+    Ok(bytes)
 }
 
 pub fn persist_wallet_backup_verification_receipt(
@@ -322,7 +343,22 @@ pub fn persist_wallet_backup_verification_receipt(
     receipt: &WalletBackupVerificationReceipt,
 ) -> Result<PathBuf, WalletBackupVerificationError> {
     validate_receipt_structure(receipt)?;
-    let path = wallet_backup_verification_receipt_path(keystore_path)?;
+    let mut payload =
+        serde_json::to_vec_pretty(receipt).map_err(WalletBackupVerificationError::Json)?;
+    payload.push(b'\n');
+    publish_receipt_file(
+        &wallet_backup_verification_receipt_path(keystore_path)?,
+        &payload,
+    )
+}
+
+/// Atomically publishes `payload` at `path` without replacing an existing file
+/// (temporary file, fsync, hard link, directory fsync). Shared by receipt v1 and v2.
+pub(crate) fn publish_receipt_file(
+    path: &Path,
+    payload: &[u8],
+) -> Result<PathBuf, WalletBackupVerificationError> {
+    let path = path.to_path_buf();
     reject_symlink(&path)?;
     match fs::metadata(&path) {
         Ok(_) => return Err(WalletBackupVerificationError::AlreadyExists),
@@ -343,9 +379,6 @@ pub fn persist_wallet_backup_verification_receipt(
         ));
     }
 
-    let mut payload =
-        serde_json::to_vec_pretty(receipt).map_err(WalletBackupVerificationError::Json)?;
-    payload.push(b'\n');
     ensure_size(payload.len() as u64)?;
 
     for _ in 0..TEMP_ATTEMPTS {
@@ -373,7 +406,7 @@ pub fn persist_wallet_backup_verification_receipt(
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(ioerr("create temporary receipt", error)),
         };
-        if let Err(error) = file.write_all(&payload) {
+        if let Err(error) = file.write_all(payload) {
             let _ = fs::remove_file(&temp_path);
             return Err(ioerr("write temporary receipt", error));
         }
@@ -477,7 +510,7 @@ fn receipt_identity(receipt: &WalletBackupVerificationReceipt) -> WalletSessionI
     }
 }
 
-fn encode_len_prefixed(
+pub(crate) fn encode_len_prefixed(
     out: &mut Vec<u8>,
     value: &[u8],
 ) -> Result<(), WalletBackupVerificationError> {
@@ -488,14 +521,17 @@ fn encode_len_prefixed(
     Ok(())
 }
 
-fn validate_text(field: &'static str, value: &str) -> Result<(), WalletBackupVerificationError> {
+pub(crate) fn validate_text(
+    field: &'static str,
+    value: &str,
+) -> Result<(), WalletBackupVerificationError> {
     if value.is_empty() || value.trim() != value {
         return Err(invalid(field, "must be non-empty canonical text"));
     }
     Ok(())
 }
 
-fn validate_hex_len(
+pub(crate) fn validate_hex_len(
     field: &'static str,
     value: &str,
     expected_bytes: usize,
@@ -559,7 +595,7 @@ fn ensure_size(actual: u64) -> Result<(), WalletBackupVerificationError> {
     Ok(())
 }
 
-fn invalid(field: &'static str, reason: &'static str) -> WalletBackupVerificationError {
+pub(crate) fn invalid(field: &'static str, reason: &'static str) -> WalletBackupVerificationError {
     WalletBackupVerificationError::InvalidReceipt { field, reason }
 }
 

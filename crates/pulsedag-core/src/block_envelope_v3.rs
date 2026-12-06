@@ -783,4 +783,172 @@ mod tests {
             .unwrap()
         );
     }
+
+    /// PQ-04 §2.1 item 4: freezes the witness-root framing. Values come from an
+    /// independent Python stdlib re-computation from the framing and record layouts
+    /// (not from this code). Same author as the D8 golden, so this pins the bytes but
+    /// is not third-party evidence. The script reproduces the D8 spend golden
+    /// (`tx_v3_bin::golden_d8_vector`) and the independent reward golden.
+    ///
+    /// Frozen framing:
+    /// - leaf = SHA-256(`PulseDAG:merkle-leaf:v1` || 32-byte witness id);
+    /// - node = SHA-256(`PulseDAG:merkle-node:v1` || left || right), odd last node paired
+    ///   with itself;
+    /// - root = SHA-256(`PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1` ||
+    ///   u64 LE count || 64 ASCII hex bytes of the inner root);
+    /// - empty body = SHA-256(`PulseDAG:merkle-empty:v1`) with no outer framing;
+    /// - leaves: spend = D8 wtxid, reward = 65-byte record id (also its stable id).
+    ///
+    /// Structural fixture only: signatures are placeholders and nothing here
+    /// authorizes a transaction or grants consensus authority.
+    #[test]
+    fn hybrid_witness_root_matches_independent_golden() {
+        use crate::{
+            encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+            pqc::pq_address_from_commitment_v1,
+            tx_v3::{compute_txid_v3, ChainBindingV3, TRANSACTION_VERSION_V3},
+            tx_v3_bin::{compute_reward_claim_id_v3_bin, compute_wtxid_v3_bin},
+            types::{OutPoint, TxInput, TxOutput},
+        };
+
+        let spend = |nonce: u64, binding: &ChainBindingV3| {
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: TRANSACTION_VERSION_V3,
+                inputs: vec![TxInput {
+                    previous_output: OutPoint {
+                        txid: "11".repeat(32),
+                        index: 2,
+                    },
+                    public_key: encode_hybrid_public_key_v1(&[0x20; 32], &[0x21; 1952]).unwrap(),
+                    signature: encode_hybrid_signature_v1(&[0x22; 64], &[0x23; 3309]).unwrap(),
+                }],
+                outputs: vec![
+                    TxOutput {
+                        address: pq_address_from_commitment_v1(&[0x44; 32]),
+                        amount: 42,
+                    },
+                    TxOutput {
+                        address: pq_address_from_commitment_v1(&[0x55; 32]),
+                        amount: 7,
+                    },
+                ],
+                fee: 3,
+                nonce,
+            };
+            tx.txid = compute_txid_v3(&tx, binding).unwrap();
+            tx
+        };
+        // Built by hand: reward builders stay inside their module (containment guard).
+        let reward = |binding: &ChainBindingV3| {
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: TRANSACTION_VERSION_V3,
+                inputs: Vec::new(),
+                outputs: vec![TxOutput {
+                    address: pq_address_from_commitment_v1(&[0x44; 32]),
+                    amount: 0,
+                }],
+                fee: 0,
+                nonce: 9,
+            };
+            tx.txid = compute_reward_claim_id_v3_bin(&tx, binding).unwrap();
+            tx
+        };
+        let budget = DormantNativeHybridBodyBudgetV3 {
+            max_transactions: 4,
+            max_inputs_and_outputs: 16,
+            max_canonical_bytes: 64 * 1024,
+        };
+        let binding = ChainBindingV3::new("pulsedag-testnet-v3", [0xab; 32]).unwrap();
+        let root = |body: &[Transaction], binding: &ChainBindingV3| {
+            inspect_dormant_native_hybrid_witness_root_v3(body, binding, budget).unwrap()
+        };
+        let (s, s2, r) = (spend(9, &binding), spend(10, &binding), reward(&binding));
+
+        // Leaf inputs agree with the independent script.
+        assert_eq!(
+            s.txid,
+            "b6d3e2cebb7218a6568eeed4d5130497e77b987daf38556d2350e84345c93bdd"
+        );
+        assert_eq!(
+            compute_wtxid_v3_bin(&s, &binding).unwrap(),
+            "c2ae95db157ca90071b799015440d7b72c7acb8373d70fb37556b4c303692513"
+        );
+        assert_eq!(
+            compute_wtxid_v3_bin(&s2, &binding).unwrap(),
+            "13cac2407477b6a0a0aa59a97c0cb31c5ee4380cd7251f56c84d5c0642e1d6e2"
+        );
+        assert_eq!(
+            r.txid,
+            "f2d255b44d14c93e10aa0cb56a610b95c43601c6656acb16bbb7beb37627e07a"
+        );
+
+        assert_eq!(
+            root(&[], &binding),
+            "45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14"
+        );
+        assert_eq!(
+            root(std::slice::from_ref(&s), &binding),
+            "19b8a5bdbcc0e7f43acab9324a6172fc19dbaee8766a447dbfd102fd3cde858a"
+        );
+        assert_eq!(
+            root(&[r.clone(), s.clone()], &binding),
+            "89bb2dabad5fe2994eef477a6a7443bd2e277b68c699db339574304ff8d5b805"
+        );
+        // Odd count: exercises self-pairing of the last node.
+        assert_eq!(
+            root(&[r.clone(), s.clone(), s2.clone()], &binding),
+            "0304f5386daf1578877e7cddef2346ca13e664ea8266131761345d10ff921860"
+        );
+        // Order is committed: swapping the two spends changes the root.
+        assert_eq!(
+            root(&[r.clone(), s2.clone(), s.clone()], &binding),
+            "2197b6aa450d60b53e8c196ec1c5ffa66275bde171b592251853e39040816098"
+        );
+        // Duplicated last leaf: the inner Merkle root cannot tell [r,s,t] from
+        // [r,s,t,t]; the outer u64 count does, and the duplicate stable id is
+        // rejected before any root is produced. Values cross-checked by both
+        // independent Python encoders (#1644).
+        let ids = [
+            r.txid.clone(),
+            compute_wtxid_v3_bin(&s, &binding).unwrap(),
+            compute_wtxid_v3_bin(&s2, &binding).unwrap(),
+        ];
+        let mut duplicated = ids.to_vec();
+        duplicated.push(ids[2].clone());
+        let inner = crate::types::compute_merkle_root_from_txids(&ids);
+        assert_eq!(
+            inner,
+            crate::types::compute_merkle_root_from_txids(&duplicated)
+        );
+        let outer = |count: u64, inner: &str| {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1");
+            hash.update(count.to_le_bytes());
+            hash.update(inner.as_bytes());
+            hex::encode(hash.finalize())
+        };
+        assert_eq!(
+            outer(3, &inner),
+            "0304f5386daf1578877e7cddef2346ca13e664ea8266131761345d10ff921860"
+        );
+        assert_eq!(
+            outer(4, &inner),
+            "fdeb3fc06b92e3e9faa286dbc042c57d2af5c9d8da69451fddfb8264b7e81b03"
+        );
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[r, s, s2.clone(), s2],
+            &binding,
+            budget
+        )
+        .is_err());
+        // Same body shape under another genesis: every leaf and the root change.
+        let other = ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; 32]).unwrap();
+        assert_eq!(
+            root(&[reward(&other), spend(9, &other)], &other),
+            "d3b2c0d2b7204365042b40af2835e4e0321c5ea8f85c642a75825c5530aaf768"
+        );
+    }
 }
