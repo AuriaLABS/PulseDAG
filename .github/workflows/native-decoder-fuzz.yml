@@ -1,7 +1,7 @@
 name: "Native decoder fuzz smoke (ENG-02)"
 on:
   pull_request:
-    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p, test/fuzz-header-v3-p2p-carriers]
+    branches: [main, feat/pq04-d8-binary-codec, test/fuzz-native-codec-p2p, test/fuzz-header-v3-p2p-carriers, test/fuzz-authorized-tips-getblock-candidate]
     paths:
       - "crates/pulsedag-core/**"
       - "crates/pulsedag-p2p/**"
@@ -51,6 +51,11 @@ jobs:
           cargo fuzz --version | tee ci-evidence/fuzz/cargo-fuzz.txt
           test -f fuzz/Cargo.lock
           cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+      - name: Replay committed regressions
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/fuzz
+          fuzz/replay_regressions.sh ${{ matrix.target }} 2>&1 | tee ci-evidence/fuzz/regressions.log
       - name: Deterministic corpus and bounded campaign
         run: |
           set -euo pipefail
@@ -67,4 +72,84 @@ jobs:
             ci-evidence/fuzz/
             fuzz/Cargo.lock
             fuzz/artifacts/
+          if-no-files-found: warn
+
+  replay-selftest:
+    # Evidence for fuzz/replay_regressions.sh with the pinned toolchain and a
+    # test-only target: complete large inputs are replayed without truncation,
+    # a crash reachable only through the full large input fails the replay with
+    # a nonzero status, and no temporary directory is left behind.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-06-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pinned nightly and cargo-fuzz
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/replay-selftest
+          git rev-parse HEAD | tee ci-evidence/replay-selftest/sha.txt
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo +1.91.0 install cargo-fuzz --version 0.13.1 --locked
+          { cargo fuzz --version; rustc --version; } | tee ci-evidence/replay-selftest/toolchain.txt
+          test -f fuzz/Cargo.lock
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+          cargo fuzz build replay_selftest
+      - name: Replay complete inputs, then propagate a large-input crash
+        run: |
+          set -euo pipefail
+          out=ci-evidence/replay-selftest
+          dir=fuzz/regressions/replay_selftest
+          mkdir -p "$dir"
+          write() {
+            python3 -c 'import struct, sys
+          name, total, last = sys.argv[1], int(sys.argv[2]), int(sys.argv[3], 0)
+          body = bytearray(total)
+          body[:8] = struct.pack("<Q", total)
+          body[-1] = last
+          open(name, "wb").write(bytes(body))' "$dir/$1" "$2" "$3"
+          }
+          : > "$dir/empty"
+          write small-valid 64 0x00
+          write large-valid-1500000 1500000 0x00
+          tmp_before=$(find /tmp -maxdepth 1 -name 'tmp.*' | wc -l)
+
+          fuzz/replay_regressions.sh replay_selftest 2>&1 | tee "$out/valid.log"
+          grep -F '(1500000 bytes)' "$out/valid.log"
+
+          write large-crash-1500000 1500000 0xA5
+          set +e
+          fuzz/replay_regressions.sh replay_selftest > "$out/crash.log" 2>&1
+          rc=$?
+          set -e
+          tail -40 "$out/crash.log"
+          echo "crash replay exit status: $rc" | tee "$out/crash-status.txt"
+          test "$rc" -ne 0
+          grep -Fq 'replay self-test crash marker reached' "$out/crash.log"
+
+          tmp_after=$(find /tmp -maxdepth 1 -name 'tmp.*' | wc -l)
+          echo "temporary directories before=$tmp_before after=$tmp_after" | tee "$out/tmp.txt"
+          test "$tmp_after" -eq "$tmp_before"
+      - name: "Informational: corpus-mode replay of the same large file"
+        # Not an assertion: records what directory (corpus) mode does with a
+        # 1.5 MB input, i.e. why the script replays files individually.
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          corpus=$(mktemp -d)
+          cp fuzz/regressions/replay_selftest/large-valid-1500000 "$corpus/"
+          cargo fuzz run replay_selftest "$corpus" -- -runs=0 > ci-evidence/replay-selftest/corpus-mode.log 2>&1
+          echo "corpus-mode exit status: $?" | tee -a ci-evidence/replay-selftest/corpus-mode.log
+          grep -E 'truncated|INITED|DONE|max_len' ci-evidence/replay-selftest/corpus-mode.log | head -10
+          rm -rf "$corpus"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-replay-selftest-${{ github.run_id }}
+          path: ci-evidence/replay-selftest/
           if-no-files-found: warn

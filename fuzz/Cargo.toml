@@ -64,3 +64,10 @@ path = "fuzz_targets/getblock_candidate.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "replay_selftest"
+path = "fuzz_targets/replay_selftest.rs"
+test = false
+doc = false
+bench = false

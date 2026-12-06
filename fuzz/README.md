@@ -20,3 +20,14 @@ cargo +nightly-2026-06-15 fuzz run getblock_candidate -- -max_total_time=60 -see
 ```
 
 Generated seeds are structural, not signed or consensus-authorized. Preserve the exact crashing input and SHA; reproduce with the same target, minimize using cargo fuzz tmin, fix and add a deterministic regression. PR smoke is not evidence of exhaustive safety. P2P smoke cap is 512 KiB, not the full response limit; longer campaigns, raw transport framing, full size boundary coverage, block bodies and resource/mutation invariants remain outstanding. `header_v3` covers native v3 header JSON (round-trip, shape gate, canonical bytes, chain binding, hash and PoW evaluation); `p2p_carriers` covers the compact-relay, protocol-sync and fast-sync carrier decoders, including announcement validation and reconstruction planning. `p2p_sessions` drives sequences of inbound carriers from several peers, route authorization, disconnects, and registration/abandonment of genuine compact-block reconstruction states (more than the per-peer quota, including large states that approach retained-byte budgets) against the real compact-relay and fast-sync session books. It checks that gated routes never mutate sessions, registration requires an authorized session and moves the per-peer count by exactly one, quota errors happen only at the quota, abandon accounting is exact, in-flight state never outlives its session, and disconnects clear it. `getblock_candidate` covers the native-v3 GetBlock candidate decoder in three modes: raw bytes, byte patches over a valid candidate, and structured field mutations (reward claim, extra and duplicate transactions, header bits, nonce, height, state root, parents) with txids, Merkle root, block hash and the correlated request recomputed so mutated bodies reach the envelope, reward-claim and PoW gates; accepted candidates are re-checked independently. Not yet covered: block bodies outside the GetBlock candidate path. Keep all existing tests. No network activity or launch activation.
+
+## Regressions and scheduled campaigns
+
+- `fuzz/regressions/<target>/` holds inputs replayed on every smoke run and before every
+  campaign (`fuzz/replay_regressions.sh [target...]`). See `fuzz/regressions/README.md` for
+  the crash-to-regression procedure (`fuzz/promote_crash.sh`).
+- `.github/workflows/native-decoder-fuzz-campaign.yml` runs a daily coverage-guided campaign
+  per target (30 minutes by default, configurable on manual dispatch). The corpus persists
+  between runs through the Actions cache and is minimized with `cargo fuzz cmin` after each
+  successful run. Crashes fail the job and are uploaded as artifacts for 30 days. Scheduled
+  runs only start once the workflow is on the default branch.
