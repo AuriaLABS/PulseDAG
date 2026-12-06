@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
       - .github/workflows/v3-direct-getblock-local-identity-probe.yml
   workflow_dispatch:
 
@@ -28,17 +29,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           grep -Fq 'peer_addressed_getblock_local_sequence' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'reserve_peer_addressed_getblock_local_request_id(' crates/pulsedag-p2p/src/lib.rs
-          grep -Fq '.checked_add(1)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.checked_add(1)' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'peer_addressed_getblock_local_request_id(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq '.outstanding_getblock_requests' crates/pulsedag-p2p/src/lib.rs
-          grep -Fq '.contains_key(&request_id)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.contains_key(&request_id)' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'pub mod direct_getblock_swarm_bindings_v1;' crates/pulsedag-p2p/src/messages.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed live inbound GetBlock protocol"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unreviewed live outbound GetBlock activation"
             exit 1
           fi

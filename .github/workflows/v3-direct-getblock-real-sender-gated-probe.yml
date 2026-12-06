@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
       - .github/workflows/v3-direct-getblock-real-sender-gated-probe.yml
   workflow_dispatch:
@@ -27,14 +28,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'if DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED =>' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'direct_getblock_bindings.issue_daemon_request_with(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'live_direct_behaviour.send_request(target, wire)' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'direct_getblock_bindings.deliver_bound_response_to_daemon(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'direct_getblock_live_request_gate_regressions' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unapproved full-duplex protocol activation"
             exit 1
           fi

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
       - .github/workflows/v3-getblock-gossipsub-failure-local-ticket.yml
   workflow_dispatch:
 
@@ -26,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::production inbound GetBlock not approved"
             exit 1
           fi

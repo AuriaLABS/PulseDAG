@@ -33,12 +33,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'PULSEDAG_CONTRACTS_ENABLED=false' configs/public-testnet/node.env.template
-          ! grep -Fq 'native_v3_getblock_correlation_v1::' crates/pulsedag-p2p/src/lib.rs
-          ! grep -Fq 'native_v3_sync_recovery_v1::' crates/pulsedag-p2p/src/lib.rs
-          ! grep -Fq 'native_v3_noise_pull_controller_v1::' crates/pulsedag-p2p/src/lib.rs
+          ! grep -Fq 'native_v3_getblock_correlation_v1::' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs
+          ! grep -Fq 'native_v3_sync_recovery_v1::' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs
+          ! grep -Fq 'native_v3_noise_pull_controller_v1::' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.91.0 --profile minimal --component rustfmt,clippy
       - name: Exact-head Rustfmt

@@ -27,6 +27,7 @@ on:
       - 'crates/pulsedag-storage/tests/task789_pruned_v2_restart.rs'
       - 'crates/pulsedag-storage/tests/v3_fast_sync_restore_rejoin.rs'
       - 'crates/pulsedag-p2p/src/lib.rs'
+      - 'crates/pulsedag-p2p/src/getblock.rs'
       - 'crates/pulsedag-p2p/src/live_compact_relay_v1.rs'
       - 'crates/pulsedag-p2p/src/live_fast_sync_v1.rs'
       - 'crates/pulsedag-p2p/src/messages.rs'
