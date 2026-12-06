@@ -58,3 +58,23 @@ put("p2p_carriers", "announce", wire(announce))
 put("p2p_carriers", "probe", wire(probe))
 put("p2p_carriers", "legacy-tips", wire(tips))
 put("p2p_carriers", "foreign-carrier", wire(dict(probe, pulsedag_compact_relay_v1=dict(probe["pulsedag_compact_relay_v1"], chain_id="foreign"))))
+
+# Stateful sessions (p2p_sessions): 4-byte steps [op, peer|flags, menu pick, patch count].
+# Compact capabilities then probe from peerA, fast-sync capabilities, a gated route, disconnect.
+put("p2p_sessions", "handshake-then-disconnect",
+    bytes([0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]))
+put("p2p_sessions", "foreign-chain-and-unauthenticated",
+    bytes([0, 1, 2, 0, 0, 4, 0, 0, 1, 1, 3, 0, 1, 1, 2, 0]))
+# GetBlock candidate: the harness builds a valid candidate; empty input checks it unmodified,
+# a short patch list starts mutation from it.
+put("getblock_candidate", "unmodified-valid", b"")
+put("getblock_candidate", "one-byte-patch", bytes([16, 0, 2, 0x30]))
+
+# p2p_sessions ops: 0 compact inbound, 1 fast inbound, 2 disconnect, 3 register in-flight, 4 abandon.
+# Handshake peerA, register 70 genuine reconstruction states (quota is 64), abandon two,
+# register again, then disconnect: exercises quota, abandon accounting and disconnect cleanup.
+quota = [0, 0, 0, 0] + [b for i in range(70) for b in (3, 0, i, 0)] + [4, 0, 1, 0, 4, 0, 2, 0, 3, 0, 65, 0, 2, 0, 0, 0]
+put("p2p_sessions", "in-flight-quota-abandon-disconnect", bytes(quota))
+# Two peers with in-flight state; peerC is never authorized, so its registrations must fail.
+put("p2p_sessions", "two-peers-one-unauthorized",
+    bytes([0, 0, 0, 0, 3, 0, 5, 0, 3, 1, 6, 0, 0, 1, 0, 0, 3, 1, 7, 0, 2, 1, 0, 0, 3, 0, 72, 0]))
