@@ -273,9 +273,9 @@ The 65-byte record and reward domain are proposals requiring consensus-owner
 review, not frozen protocol parameters. No compatibility requirement exists
 for the never-launched public network.
 
-### Implementation status (2026-12-05)
+### Implementation status (updated 2026-12-06)
 
-#1639 (draft, based on the #1637 train) implements the two record classes as
+#1639, merged into `main` at `2cd0522` (exact head `c265353`, full CI green), implements the two record classes as
 specified above: the spend parser keeps `input_count` 1..=64; the reward claim is
 the 65-byte record with the `PulseDAG:reward-claim:v3:bin1` identity, which is also
 its witness id; `signing_message_v3`, `compute_txid_v3` and `compute_wtxid_v3` are
