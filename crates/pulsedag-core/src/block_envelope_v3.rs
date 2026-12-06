@@ -684,7 +684,6 @@ mod tests {
     fn hybrid_witness_root_dispatches_leading_reward_record_once() {
         use crate::{
             encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
-            reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
             tx_v3::{compute_txid_v3, ChainBindingV3, TRANSACTION_VERSION_V3},
             tx_v3_bin::compute_reward_claim_id_v3_bin,
             types::{OutPoint, TxInput, TxOutput},
@@ -696,7 +695,20 @@ mod tests {
             max_canonical_bytes: 64 * 1024,
         };
         let beneficiary = crate::pqc::pq_address_from_commitment_v1(&[0x66; 32]);
-        let claim = build_dormant_hybrid_reward_claim_v3(&beneficiary, 1, &binding).unwrap();
+        // Built by hand: the reward builders stay referenced only from their own
+        // module (CI containment guard).
+        let mut claim = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: Vec::new(),
+            outputs: vec![TxOutput {
+                address: beneficiary.clone(),
+                amount: 0,
+            }],
+            fee: 0,
+            nonce: 1,
+        };
+        claim.txid = compute_reward_claim_id_v3_bin(&claim, &binding).unwrap();
         let mut spend = Transaction {
             txid: String::new(),
             version: TRANSACTION_VERSION_V3,

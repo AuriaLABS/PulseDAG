@@ -811,6 +811,16 @@ mod tests {
         sign_input(&mut tx, 0, &a, &testnet());
         sign_input(&mut tx, 1, &b, &testnet());
         tx.txid = compute_txid_v3(&tx, &testnet()).unwrap();
+        // PQ-04 D8: the spend reaches the transition as wire bytes; the stable
+        // identity is recomputed after decoding, never carried.
+        let tx = {
+            let wire = encode_transaction_v3_bin(&tx).unwrap();
+            let mut received = crate::tx_v3_bin::decode_transaction_v3_bin(&wire).unwrap();
+            assert!(received.txid.is_empty());
+            received.txid = compute_txid_v3(&received, &testnet()).unwrap();
+            assert_eq!(received.txid, tx.txid);
+            received
+        };
         let mut view = BTreeMap::new();
         for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
             let outpoint = tx.inputs[index].previous_output.clone();
