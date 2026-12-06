@@ -7,8 +7,9 @@ use std::{
 };
 
 use crate::{
-    decrypt_private_key, decrypt_wallet_seed, derive_wallet_key_from_seed, SecretString,
-    WalletDerivationBranch, WalletDerivedKey, WalletDeterministicError, WalletKeystoreCryptoError,
+    decrypt_private_key, decrypt_wallet_seed, derive_wallet_hybrid_key_from_seed,
+    derive_wallet_key_from_seed, SecretString, WalletDerivationBranch, WalletDerivedKey,
+    WalletDeterministicError, WalletHybridDerivedKey, WalletKeystoreCryptoError,
     WalletKeystoreFile, WalletKeystorePersistenceError, WalletNetworkContext, WalletSecretKey,
     WalletSeed, KEYSTORE_SEED_VERSION, KEYSTORE_VERSION,
 };
@@ -357,6 +358,38 @@ impl WalletSession {
                 unlocked.identity.chain_id.clone(),
             )?;
             let derived = derive_wallet_key_from_seed(seed, &network, account, branch, index)?;
+            action(&derived)
+        };
+        expire_if_needed(&mut state, Instant::now());
+        Ok(result)
+    }
+
+    /// Derive one hybrid Ed25519 + ML-DSA-65 child (PQ-05) from an unlocked
+    /// deterministic seed and run a bounded local operation with it. Raw-key
+    /// (keystore v1) sessions return `WrongSecretKind`: hybrid keys come only from
+    /// a seed. The derived key, including its ML-DSA secret, is not retained.
+    pub fn with_derived_hybrid_key<R>(
+        &self,
+        account: u32,
+        branch: WalletDerivationBranch,
+        index: u32,
+        action: impl FnOnce(&WalletHybridDerivedKey) -> R,
+    ) -> Result<R, WalletSessionError> {
+        let now = Instant::now();
+        let mut state = lock_state(&self.shared);
+        expire_if_needed(&mut state, now);
+        let result = {
+            let unlocked = state.unlocked.as_ref().ok_or(WalletSessionError::Locked)?;
+            let seed = match &unlocked.secret {
+                UnlockedSecret::Seed(seed) => seed,
+                UnlockedSecret::PrivateKey(_) => return Err(WalletSessionError::WrongSecretKind),
+            };
+            let network = WalletNetworkContext::new(
+                unlocked.identity.network_profile.clone(),
+                unlocked.identity.chain_id.clone(),
+            )?;
+            let derived =
+                derive_wallet_hybrid_key_from_seed(seed, &network, account, branch, index)?;
             action(&derived)
         };
         expire_if_needed(&mut state, Instant::now());

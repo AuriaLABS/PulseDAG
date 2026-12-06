@@ -6,6 +6,8 @@ on:
       - crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/getblock.rs
+      - scripts/check_getblock_no_activation.py
       - configs/public-testnet/node.env.template
       - Cargo.lock
       - .github/workflows/v3-direct-getblock-atomic-noise-roundtrip.yml
@@ -36,17 +38,8 @@ jobs:
           grep -Fq 'issue_daemon_request_with(' "$test_file"
           grep -Fq 'deliver_bound_response_to_daemon(' "$test_file"
           grep -Fq 'ProtocolSupport::Inbound' "$test_file"
-          grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
-            echo "::error::unexpected production inbound GetBlock enablement"
-            exit 1
-          fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
-            echo "::error::unexpected production direct GetBlock sends"
-            exit 1
-          fi
-          grep -Fq 'PULSEDAG_P2P_ENABLED=false' configs/public-testnet/node.env.template
-          grep -Fq 'PULSEDAG_CONTRACTS_ENABLED=false' configs/public-testnet/node.env.template
+          python3 scripts/check_getblock_no_activation.py --self-test
+          python3 scripts/check_getblock_no_activation.py
       - name: Pin Rust 1.91.0
         uses: dtolnay/rust-toolchain@stable
         with:

@@ -195,3 +195,16 @@ The existing atomic Noise roundtrip and ephemeral Noise loopback workflows both 
 | v3-direct-getblock-noise-loopback-probe.yml | ephemeral-noise-accepted-dag-roundtrip | exact SHA; inbound test marker; outbound only; no live dispatch; P2P/contracts disabled; same Noise integration test; fmt; unchanged lock |
 
 Compare actual job/test counts, conclusions and elapsed runner minutes on the exact candidate. A positive run alone is insufficient to retire originals: deliberate failure and skipped-path/required-check behavior must be independently tested, then branch protection reviewed. Until then both legacy workflows remain. The pilot adds temporary CI cost; savings are not claimed until measured after safe retirement.
+
+## Guard consolidation follow-up — 2026-12-06
+
+The pilot now calls `scripts/check_getblock_no_activation.py` and runs its two
+positive and thirteen negative source/config fixtures before the real tests.
+It supports both the existing monolithic source and #1640's proposed module,
+requires a single exact hard-OFF declaration in the owner, an outbound-only
+protocol entry, no Full or direct send marker in either production file, and
+one false assignment for each launch config flag. This supplements source
+checks; it does not prove runtime reachability or replace tests. Original
+workflows retain their gates, job names and commands. No workflow retirement
+or branch-protection change is authorized by this pilot. Compare fresh
+same-head evidence and skipped/required-check behavior after #1640 lands.

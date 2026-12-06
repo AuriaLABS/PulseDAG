@@ -2,6 +2,8 @@
 
 mod backup_verification;
 mod deterministic;
+mod hybrid;
+mod hybrid_signing;
 mod keystore;
 mod keystore_crypto;
 mod keystore_persistence;
@@ -41,6 +43,11 @@ pub use deterministic::{
     WALLET_DERIVATION_MAX_INDEX, WALLET_DERIVATION_VERSION, WALLET_MNEMONIC_WORDS,
     WALLET_NETWORK_COMPONENTS,
 };
+pub use hybrid::{
+    derive_wallet_hybrid_key, derive_wallet_hybrid_key_from_seed, WalletHybridDerivedKey,
+    WALLET_HYBRID_DERIVATION_VERSION,
+};
+pub use hybrid_signing::{sign_transaction_input_v3_with_session, WalletHybridSigningError};
 pub use keystore::{
     WalletCipherMetadata, WalletKdfMetadata, WalletKeystoreEnvelope, WalletKeystoreFormatError,
     KEYSTORE_CIPHER_XCHACHA20_POLY1305, KEYSTORE_DERIVED_KEY_BYTES, KEYSTORE_FORMAT,
@@ -99,10 +106,11 @@ pub use signing::{
     WALLET_PROTOCOL_AUTHORIZATION_DOMAIN_V1,
 };
 pub use watch_only::{
-    export_watch_only_manifest, verify_watch_only_manifest, WalletWatchOnly, WalletWatchOnlyBranch,
-    WalletWatchOnlyEntry, WalletWatchOnlyError, WalletWatchOnlyManifest,
-    WalletWatchOnlyOperationError, WalletWatchOnlyScope, WalletWatchOnlySessionExt,
-    WALLET_WATCH_ONLY_FORMAT, WALLET_WATCH_ONLY_MAX_ENTRIES, WALLET_WATCH_ONLY_VERSION,
+    export_watch_only_manifest, export_watch_only_manifest_hybrid, verify_watch_only_manifest,
+    WalletWatchOnly, WalletWatchOnlyBranch, WalletWatchOnlyEntry, WalletWatchOnlyError,
+    WalletWatchOnlyManifest, WalletWatchOnlyOperationError, WalletWatchOnlyScope,
+    WalletWatchOnlySessionExt, WALLET_WATCH_ONLY_FORMAT, WALLET_WATCH_ONLY_MAX_ENTRIES,
+    WALLET_WATCH_ONLY_VERSION, WALLET_WATCH_ONLY_VERSION_HYBRID,
 };
 
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,44 @@
+name: "Native v3 hybrid UTXO spend (DORMANT)"
+on:
+  pull_request:
+    branches: [main, feat/pq03-core-owned-hybrid-verifier, feat/native-hybrid-utxo-spend-v3]
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - ".github/workflows/native-v3-hybrid-utxo-spend.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - ".github/workflows/native-v3-hybrid-utxo-spend.yml"
+permissions:
+  contents: read
+jobs:
+  dormant-hybrid-utxo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: No external consumers
+        run: |
+          set -euo pipefail
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
+          test "$(git grep -l apply_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
+      - name: Exact candidate regression
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_spend_binds_ownership_and_conserves_value -- --exact --format pretty | tee /tmp/hybrid-utxo.log
+          grep -Fxq 'test tx_v3::tests::dormant_hybrid_spend_binds_ownership_and_conserves_value ... ok' /tmp/hybrid-utxo.log
+          cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_spend_applies_atomically_and_rejects_replay -- --exact --format pretty | tee /tmp/hybrid-atomic.log
+          grep -Fxq 'test tx_v3::tests::dormant_hybrid_spend_applies_atomically_and_rejects_replay ... ok' /tmp/hybrid-atomic.log
+          cargo clippy --locked -p pulsedag-core --lib -- -D warnings

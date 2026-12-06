@@ -1,0 +1,52 @@
+[package]
+name = "pulsedag-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+pulsedag-core = { path = "../crates/pulsedag-core" }
+pulsedag-p2p = { path = "../crates/pulsedag-p2p" }
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "tx_v3_bin"
+path = "fuzz_targets/tx_v3_bin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p2p_message"
+path = "fuzz_targets/p2p_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "direct_getblock"
+path = "fuzz_targets/direct_getblock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header_v3"
+path = "fuzz_targets/header_v3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p2p_carriers"
+path = "fuzz_targets/p2p_carriers.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,47 @@
+name: "Native v3 hybrid reward claim (DORMANT)"
+on:
+  pull_request:
+    branches: [main, feat/pq-w6-pulseq1-bech32m, feat/native-hybrid-reward-claim-v3]
+    paths:
+      - "crates/pulsedag-core/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/native-v3-hybrid-reward-claim.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/pulsedag-core/src/**"
+      - "Cargo.lock"
+      - ".github/workflows/native-v3-hybrid-reward-claim.yml"
+permissions:
+  contents: read
+jobs:
+  dormant-reward-claim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: No external runtime consumers
+        run: |
+          set -euo pipefail
+          for symbol in validate_dormant_hybrid_reward_claim_v3 build_dormant_hybrid_reward_claim_v3 validate_dormant_hybrid_non_genesis_reward_v3; do
+            paths=$(git grep -l "$symbol" -- '*.rs')
+            test "$paths" = "crates/pulsedag-core/src/reward_settlement_v3.rs"
+          done
+      - name: Exact candidate regression
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-core --lib reward_settlement_v3::tests::dormant_hybrid_reward_claim_rejects_issuance_and_network_replay -- --exact --format pretty | tee /tmp/hybrid-reward.log
+          grep -Fxq 'test reward_settlement_v3::tests::dormant_hybrid_reward_claim_rejects_issuance_and_network_replay ... ok' /tmp/hybrid-reward.log
+          cargo test --locked -p pulsedag-core --lib reward_settlement_v3::tests::dormant_hybrid_body_requires_exactly_one_first_reward_claim -- --exact --format pretty | tee /tmp/hybrid-reward-unique.log
+          grep -Fxq 'test reward_settlement_v3::tests::dormant_hybrid_body_requires_exactly_one_first_reward_claim ... ok' /tmp/hybrid-reward-unique.log
+          cargo test --locked -p pulsedag-core --lib reward_settlement_v3::tests::
+          cargo clippy --locked -p pulsedag-core --lib -- -D warnings

@@ -1,7 +1,11 @@
-pub mod hybrid_authorization;
-pub mod ml_dsa_65;
+// ML-DSA-65 and the hybrid AND rule live in pulsedag-core, which owns consensus
+// verification (no core -> crypto dependency cycle). Re-exported so existing paths
+// such as `pulsedag_crypto::ml_dsa_65` keep working.
 use ed25519_dalek::{Signer, SigningKey};
 use pulsedag_core::{address_from_public_key, errors::PulseError, types::Address};
+pub use pulsedag_core::{hybrid_authorization, ml_dsa_65};
+
+pub mod tx_signing_v3;
 
 pub fn generate_keypair() -> (String, String, Address) {
     let signing_key = SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
