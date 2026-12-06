@@ -955,6 +955,90 @@ mod tests {
     }
 
     #[test]
+    fn dormant_hybrid_dependent_spend_requires_parent_and_conserves_value() {
+        use crate::types::Utxo;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let binding = testnet();
+        let (mut parent, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        parent.outputs[0].address = address_a.clone();
+        parent.outputs[1].address = address_b.clone();
+        sign_input(&mut parent, 0, &a, &binding);
+        sign_input(&mut parent, 1, &b, &binding);
+        parent.txid = compute_txid_v3(&parent, &binding).unwrap();
+
+        let mut child = parent.clone();
+        child.nonce += 1;
+        child.fee = 11;
+        child.outputs[0].amount -= 11;
+        for (index, input) in child.inputs.iter_mut().enumerate() {
+            input.previous_output = OutPoint {
+                txid: parent.txid.clone(),
+                index: u32::try_from(index).unwrap(),
+            };
+        }
+        sign_input(&mut child, 0, &a, &binding);
+        sign_input(&mut child, 1, &b, &binding);
+        child.txid = compute_txid_v3(&child, &binding).unwrap();
+        assert_ne!(parent.txid, child.txid);
+
+        let mut view = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = parent.inputs[index].previous_output.clone();
+            view.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let initial_eligible: BTreeSet<_> = view.keys().cloned().collect();
+        let before = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &initial_eligible, 2)
+                .is_err()
+        );
+        assert_eq!(format!("{view:?}"), before);
+        let parent_fee =
+            apply_dormant_hybrid_utxo_spend_v3(&parent, &binding, &mut view, &initial_eligible, 2)
+                .unwrap();
+        assert_eq!(parent_fee, 7);
+        let after_parent = format!("{view:?}");
+
+        // Eligibility is supplied by the isolated fixture, not derived from
+        // a consensus maturity or DAG policy. Stale eligibility must fail.
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &initial_eligible, 3)
+                .is_err()
+        );
+        assert_eq!(format!("{view:?}"), after_parent);
+        let child_eligible: BTreeSet<_> = view.keys().cloned().collect();
+        let child_fee =
+            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &child_eligible, 3)
+                .unwrap();
+        assert_eq!(child_fee, 11);
+        assert_eq!(view.len(), 2);
+        assert!(view.keys().all(|outpoint| outpoint.txid == child.txid));
+        assert_eq!(
+            view.values().map(|utxo| utxo.amount).sum::<u64>() + parent_fee + child_fee,
+            1257
+        );
+
+        let final_state = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&child, &binding, &mut view, &child_eligible, 3)
+                .is_err()
+        );
+        assert_eq!(format!("{view:?}"), final_state);
+    }
+
+    #[test]
     fn transaction_without_inputs_is_refused() {
         let (mut tx, _, _) = signed_tx();
         tx.inputs.clear();

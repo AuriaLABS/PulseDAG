@@ -1,7 +1,7 @@
 name: "Native v3 hybrid UTXO spend (DORMANT)"
 on:
   pull_request:
-    branches: [main, feat/pq03-core-owned-hybrid-verifier, feat/native-hybrid-utxo-spend-v3]
+    branches: [main, feat/pq03-core-owned-hybrid-verifier, feat/native-hybrid-utxo-spend-v3, test/pq06-hybrid-conflict-fee-replay]
     paths:
       - "crates/pulsedag-core/**"
       - "Cargo.lock"
@@ -43,4 +43,6 @@ jobs:
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_spend_applies_atomically_and_rejects_replay ... ok' /tmp/hybrid-atomic.log
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_charges_only_the_ordered_winner -- --exact --format pretty | tee /tmp/hybrid-conflict.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_charges_only_the_ordered_winner ... ok' /tmp/hybrid-conflict.log
+          cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_dependent_spend_requires_parent_and_conserves_value -- --exact --format pretty | tee /tmp/hybrid-dependent.log
+          grep -Fxq 'test tx_v3::tests::dormant_hybrid_dependent_spend_requires_parent_and_conserves_value ... ok' /tmp/hybrid-dependent.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings
