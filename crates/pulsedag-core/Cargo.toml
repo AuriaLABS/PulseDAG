@@ -34,3 +34,7 @@ proptest = "1"
 [[bench]]
 name = "pow_core"
 harness = false
+
+[[bench]]
+name = "hybrid_authorization"
+harness = false

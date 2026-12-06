@@ -4,7 +4,7 @@ use crate::{
     hybrid_authorization::{verify_hybrid, HybridAuthSignature},
     tx_v3_bin::{
         compute_txid_v3_bin, compute_wtxid_v3_bin, encode_transaction_v3_bin,
-        signing_message_v3_bin,
+        signature_message_v3_bin,
     },
     types::Transaction,
 };
@@ -73,14 +73,15 @@ pub fn canonical_transaction_len_v3(tx: &Transaction, chain_id: &str) -> Result<
 }
 
 /// Message both hybrid components sign (identical bytes for Ed25519 and ML-DSA-65):
-/// the D8 `bin1` unsigned preimage, bound to chain and genesis
-/// ([`signing_message_v3_bin`]). The former textual `pqc1` preimage does not
-/// authorize anything.
+/// the fixed-length PQ-04 D9 signature message ([`signature_message_v3_bin`]),
+/// 100 bytes over a SHA3-512 digest of the chain- and genesis-bound `bin1`
+/// identity preimage. Neither the identity preimage itself nor the former textual
+/// `pqc1` preimage authorizes anything. The txid is unchanged by D9.
 pub fn signing_message_v3(
     tx: &Transaction,
     binding: &ChainBindingV3,
 ) -> Result<Vec<u8>, PulseError> {
-    signing_message_v3_bin(tx, binding)
+    signature_message_v3_bin(tx, binding).map(|message| message.to_vec())
 }
 
 /// Transaction identity (PQ-04 D4, D8): SHA-256 of the **unsigned** `bin1` preimage.
@@ -409,7 +410,8 @@ mod tests {
     #[test]
     fn unsigned_bytes_exclude_signatures_and_include_genesis() {
         let tx = sample_v3_transaction();
-        let unsigned = signing_message_v3(&tx, &testnet()).unwrap();
+        // The identity preimage carries the binding; D9 signs a digest of it.
+        let unsigned = crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap();
         let ml_signature = [0x44; ML_DSA_65_SIGNATURE_BYTES];
         assert!(!unsigned
             .windows(ml_signature.len())
@@ -455,21 +457,32 @@ mod tests {
         ));
     }
 
-    /// PQ-04 D8 convergence: the consensus names are exactly the `bin1` definitions,
-    /// so signer, verifier, witness root, reward claim and spend share one format.
+    /// PQ-04 D8 + D9: identities are the `bin1` definitions (txid = SHA-256 of the
+    /// identity preimage, unchanged by D9), and both components sign the fixed
+    /// 100-byte D9 message over a SHA3-512 digest of that same preimage.
     #[test]
     fn v3_identities_are_the_d8_bin1_identities() {
+        use sha3::Sha3_512;
         let tx = sample_v3_transaction();
+        let preimage = crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap();
         let message = signing_message_v3(&tx, &testnet()).unwrap();
         assert_eq!(
             message,
-            crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap()
+            crate::tx_v3_bin::signature_message_v3_bin(&tx, &testnet())
+                .unwrap()
+                .to_vec()
         );
-        assert!(message.starts_with(&(28u32).to_le_bytes()));
-        assert_eq!(&message[4..32], b"PulseDAG:unsigned-tx:v3:bin1");
+        assert_eq!(message.len(), crate::tx_v3_bin::SIGNATURE_MESSAGE_V3_BYTES);
+        assert_eq!(message.len(), 100);
+        assert_eq!(&message[..4], &32u32.to_le_bytes());
+        assert_eq!(&message[4..36], b"PulseDAG:tx-sig:v3:bin1:sha3-512");
+        assert_eq!(&message[36..], Sha3_512::digest(&preimage).as_slice());
+        // The retired direct message started with u32 LE 28 and the bin1 tag.
+        assert_eq!(&preimage[..4], &28u32.to_le_bytes());
+        assert_ne!(&message[..4], &preimage[..4]);
         assert_eq!(
             compute_txid_v3(&tx, &testnet()).unwrap(),
-            hex::encode(Sha256::digest(&message))
+            hex::encode(Sha256::digest(&preimage))
         );
         assert_eq!(
             compute_wtxid_v3(&tx, &testnet()).unwrap(),
@@ -527,6 +540,78 @@ mod tests {
         sign_input(&mut tx, 0, &a, &testnet());
         sign_input(&mut tx, 1, &b, &testnet());
         verify_transaction_authorization_v3(&tx, &testnet()).unwrap();
+    }
+
+    /// PQ-04 D9: a signature made directly over the D8 identity preimage (the
+    /// pre-D9 signed message) no longer authorizes. Same keys over the D9 message
+    /// verify, so the failure is the message alone. No fallback.
+    #[test]
+    fn signature_over_the_pre_d9_direct_preimage_is_rejected() {
+        let (a, b) = (signer(0x21), signer(0x42));
+        let mut tx = unsigned_two_input_tx(&a, &b);
+        let direct = crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap();
+        for (index, key) in [(0, &a), (1, &b)] {
+            let sig = crate::hybrid_authorization::sign_hybrid(
+                &key.ed25519_secret,
+                &key.ml_dsa_65_secret[..],
+                &direct,
+            )
+            .unwrap();
+            tx.inputs[index].signature =
+                encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+        }
+        assert_auth_failure(
+            verify_transaction_authorization_v3(&tx, &testnet()),
+            "input 0: hybrid signature does not verify",
+        );
+        sign_input(&mut tx, 0, &a, &testnet());
+        sign_input(&mut tx, 1, &b, &testnet());
+        verify_transaction_authorization_v3(&tx, &testnet()).unwrap();
+    }
+
+    /// PQ-04 D9: each component, verified on its own, accepts exactly the D9 message.
+    #[test]
+    fn both_components_sign_the_same_d9_message() {
+        use ed25519_dalek::{Signature, VerifyingKey};
+        let (tx, _, _) = signed_tx();
+        let message = signing_message_v3(&tx, &testnet()).unwrap();
+        let preimage = crate::tx_v3_bin::signing_message_v3_bin(&tx, &testnet()).unwrap();
+        for input in &tx.inputs {
+            let keys = crate::decode_hybrid_public_key_v1(&input.public_key).unwrap();
+            let sig = crate::decode_hybrid_signature_v1(&input.signature).unwrap();
+            let ed_key: [u8; 32] = keys.ed25519.as_slice().try_into().unwrap();
+            let ed_sig: [u8; 64] = sig.ed25519.as_slice().try_into().unwrap();
+            let vk = VerifyingKey::from_bytes(&ed_key).unwrap();
+            let ed_sig = Signature::from_bytes(&ed_sig);
+            assert!(vk.verify_strict(&message, &ed_sig).is_ok());
+            assert!(vk.verify_strict(&preimage, &ed_sig).is_err());
+            assert!(crate::ml_dsa_65::verify(
+                &keys.ml_dsa_65,
+                &message,
+                crate::hybrid_authorization::HYBRID_AUTH_FIPS_CONTEXT,
+                &sig.ml_dsa_65
+            ));
+            assert!(!crate::ml_dsa_65::verify(
+                &keys.ml_dsa_65,
+                &preimage,
+                crate::hybrid_authorization::HYBRID_AUTH_FIPS_CONTEXT,
+                &sig.ml_dsa_65
+            ));
+        }
+    }
+
+    /// PQ-04 D9: chain and genesis stay bound through the digest.
+    #[test]
+    fn d9_message_binds_chain_and_genesis() {
+        let tx = sample_v3_transaction();
+        let base = signing_message_v3(&tx, &testnet()).unwrap();
+        let other_genesis = ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; 32]).unwrap();
+        let other_chain = ChainBindingV3::new("pulsedag-other-v3", [0xab; 32]).unwrap();
+        assert_ne!(base, signing_message_v3(&tx, &other_genesis).unwrap());
+        assert_ne!(base, signing_message_v3(&tx, &other_chain).unwrap());
+        let (signed, _, _) = signed_tx();
+        assert!(verify_transaction_authorization_v3(&signed, &other_genesis).is_err());
+        assert!(verify_transaction_authorization_v3(&signed, &other_chain).is_err());
     }
 
     // ---- PQ-03: real hybrid signatures over signing_message_v3 ----
