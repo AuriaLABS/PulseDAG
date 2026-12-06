@@ -323,6 +323,60 @@ No binary/text dual acceptance, no legacy network compatibility fallback,
 no public testnet or mainnet GO. Coordinate the shared wire contract with
 Claude before changing wallet signing or the consensus call sites.
 
+## 2.2 D9 — fixed-length signature message (evaluation, 2026-12-06; owner decision pending)
+
+**Status:** candidate for evaluation only. No implementation is authorized until the
+owner records a decision in #1601. Nothing below changes `main`.
+
+**Problem (measured, #1647):** every input signs the full `bin1` unsigned preimage,
+which carries every input's ML-DSA-65 public key (~2 KiB per input; 129,496 bytes at
+64 inputs). Both components hash the whole message on every verification, so the
+per-input cost grows with the input count and the transaction total is quadratic:
+645 µs per hybrid verification at 64 inputs versus 185 µs for a 32-byte message;
+47.4 ms for a valid 64-input transaction. Single host, author-run, not a capacity
+guarantee.
+
+**Candidate bytes:**
+
+```text
+signature_message_v3 = u32 LE len(domain) || domain || SHA3-512(signing_message_v3_bin)
+domain               = "PulseDAG:tx-sig:v3:bin1:sha3-512"   (32 bytes)
+length               = 4 + 32 + 64 = 100 bytes, fixed
+```
+
+- `signing_message_v3_bin` stays the unsigned identity preimage: **txid is unchanged**
+  (SHA-256 of that preimage), and the chain/genesis binding stays inside it.
+- Both Ed25519 and ML-DSA-65 sign exactly `signature_message_v3`. ML-DSA-65 stays pure
+  with an empty FIPS context (D1); no HashML-DSA.
+- SHA3-512 keeps 256-bit collision resistance, matching the 512-bit `mu` that ML-DSA
+  already derives; SHA-256 would leave about 2^85 quantum (BHT) collision work.
+- First four bytes: old message `1c000000` (28), new `20000000` (32). An old `bin1`
+  signature never verifies under D9 and there is no fallback.
+- wtxid algorithm and wire layout are unchanged; wtxid **values** of re-signed
+  transactions change because their witnesses change. Real signed witness-root and
+  checkpoint fixtures must be regenerated where they exist.
+
+**Independent vector** (Python stdlib, D8 sample spend: 1 input, keys `0x20/0x21`,
+outputs `0x44:42` and `0x55:7`, fee 3, nonce 9, chain `pulsedag-testnet-v3`,
+genesis `0xab`×32; txid `b6d3e2ce…` unchanged):
+
+```text
+signature_message_v3 =
+2000000050756c73654441473a74782d7369673a76333a62696e313a736861332d353132
+fcc3693e081609171906c316e260618d44d622ae0fcc89fb6a398e362877354c
+56db1c08356670d8f70539e7ca55fc0fa0c79d95e39636a74bd03de878882553
+SHA-256 of the message under genesis 0xcd×32:
+aab77b4cfd686969b824040aba2c9c1c419732e151317fab17229cc04540ded2
+```
+
+**Evidence required to adopt (from the #1601 coordination review):** independent
+Python digest vectors; both components over the same message; cross-chain, genesis
+and old-domain negatives; wallet signing, verification and codec consumers; measured
+1/16/64-input scaling on pinned Rust for Linux and Windows, including the worst-case
+invalid last input; and a **block-level aggregate byte and signature budget**. A
+fixed-length message removes quadratic hashing but does not by itself bound block
+DoS. External cryptographic review (PQ-12) is still required.
+
 ## 3. Test vectors to add when implementing
 
 Golden:
