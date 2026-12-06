@@ -1,0 +1,106 @@
+# PQ-10 hybrid authorization resource budget — proposal (#1601)
+
+**Status:** proposal with candidate numbers for owner approval. Nothing here changes
+consensus, mempool, P2P or any live path. All public networks remain NO-GO, monetary
+mining OFF and contracts INACTIVE. Numbers come from one author-run benchmark host and
+are inputs to a decision, not capacity guarantees or TPS claims.
+
+## 1. What a block must bound
+
+Every v3 spend input carries one hybrid authorization (Ed25519 `verify_strict` AND
+ML-DSA-65 over the PQ-04 D9 100-byte message) and 5,394 canonical bytes
+(32+4+1+32+1952+64+3309). Outputs are 41 bytes and cost no signature work. The reward
+claim is a fixed 65-byte record with no signature. So the two scarce resources per
+block are:
+
+- **hybrid authorizations** (CPU): one per spend input, independent of outputs;
+- **canonical body bytes** (bandwidth, storage): dominated by inputs.
+
+The existing offline `DormantNativeHybridBodyBudgetV3` bounds transactions, inputs
+plus outputs and bytes. It does not bound authorizations separately, so a body of
+outputs and a body of inputs with the same item count are treated alike, although
+their CPU cost differs by orders of magnitude.
+
+## 2. Measurements (`cargo bench -p pulsedag-core --bench hybrid_authorization`)
+
+Host: Intel Xeon @ 2.1 GHz, 2 vCPU, rustc 1.97 stable, `bench` profile, serial
+verification, single session (2026-12-06). One isolated hybrid verification:
+277 µs on this host.
+
+| Body | Authorizations | Serial authorization time |
+|---|---|---|
+| 2 × 64-input tx | 128 | 55.9 ms |
+| 128 × 1-input tx | 128 | 49.9 ms |
+| 2 × 64-input tx, last signature invalid | 128 | 52.7 ms |
+| 4 × 64-input tx | 256 | 103.9 ms |
+| 256 × 1-input tx | 256 | 108.6 ms |
+| 4 × 64-input tx, last signature invalid | 256 | 111.8 ms |
+| 8 × 64-input tx | 512 | 207.0 ms |
+| 512 × 1-input tx | 512 | 216.1 ms |
+| 8 × 64-input tx, last signature invalid | 512 | 213.6 ms |
+| 1 input, 256 outputs (decode / authorize) | 1 | 0.19 ms / 0.73 ms |
+
+Findings:
+
+- With D9 the cost is **linear in authorizations** (~410 µs each including envelope
+  decoding) and does not depend on how inputs are spread over transactions.
+- A body whose only fault is its final signature costs as much as a valid one: the
+  budget must price **attempted** authorizations, not accepted ones.
+- Linux and Windows CI on Rust 1.91 (`pq10-hybrid-authorization-cost`) measured
+  22.1 / 22.8 ms for one 64-input transaction, consistent with this host.
+
+## 3. Options at the candidate cadences
+
+CPU share is serial authorization time per block interval on this host (one core);
+bandwidth counts input bytes only for full blocks at that rate.
+
+| Authorizations per block | Input bytes | 1 block/s | 2 blocks/s (500 ms) | 4 blocks/s (250 ms) |
+|---|---|---|---|---|
+| 64 | 345,216 | 3 % CPU, 2.8 Mbit/s | 6 %, 5.5 Mbit/s | 11 %, 11.0 Mbit/s |
+| **128** | 690,432 | 5 %, 5.5 Mbit/s | **11 %, 11.0 Mbit/s** | 21 %, 22.1 Mbit/s |
+| 256 | 1,380,864 | 11 %, 11.0 Mbit/s | 22 %, 22.1 Mbit/s | 43 %, 44.2 Mbit/s |
+
+DAG width multiplies both columns: with w parallel blocks per interval a node verifies
+w bodies. Invalid bodies from peers add to that.
+
+## 4. Proposal (candidate values, owner approval required)
+
+| Parameter | Candidate | Rationale |
+|---|---|---|
+| `max_hybrid_authorizations_per_block` | **128** | 11 % of one core at 500 ms on this host; leaves room for DAG width ~3 and invalid work within ~35 % |
+| `max_canonical_body_bytes` | **786,432 (768 KiB)** | 128 inputs (690,432) + reward record + ~2,300 outputs; ~12.6 Mbit/s at 2 blocks/s sustained full blocks |
+| `max_outputs_per_block` | **1,024** | bounds UTXO creation (41,984 bytes) independently of bytes |
+| `max_transactions_per_block` | **129** | 128 spends (each needs ≥ 1 authorization) + 1 reward claim |
+| per-transaction caps | 64 inputs, 256 outputs | unchanged (D8, provisional) |
+
+The byte cap and the cadence are primarily P2P bandwidth decisions; if the selected
+cadence is 250 ms, halve the authorization and byte caps to keep the same CPU and
+bandwidth envelope.
+
+## 5. Rules independent of the numbers
+
+1. **Count authorizations as spend inputs**, separately from outputs; the reward
+   claim counts 0 authorizations and its 65 bytes count toward the byte cap.
+2. **Reject before crypto and before allocation.** Records have fixed sizes per tag,
+   so exact body bytes and authorization counts follow from header counts. Check every
+   cap with checked arithmetic before decoding records or verifying any signature
+   (the witness-root precheck already does this for bytes).
+3. **Cheap checks first:** structure → UTXO ownership and value (address commitment of
+   the input key) → per-input hybrid verification, Ed25519 first (D6), stopping at the
+   first failure.
+4. **Price attempted work.** A peer that relays a block or transaction failing
+   authorization is charged the authorizations attempted. Per-peer and global budgets
+   of attempted authorizations per time window decide throttling and disconnection.
+5. **Mempool uses the same per-transaction caps** and admits by a weight that prices
+   authorizations as well as bytes (fee proposal to follow under PQ-10).
+6. **Merge-set:** limits apply per block; total work per interval is bounded by the
+   DAG width policy (GHOSTDAG `k`), which must be chosen with these numbers.
+
+## 6. Evidence still required before freezing
+
+- the same benchmark on the minimum supported hardware (owner to define);
+- concurrent block verification, cold and warm UTXO state, storage and network;
+- invalid-work accounting tests at the P2P layer;
+- the selected cadence and DAG width from #1039.
+
+No parameter here is adopted until the owner approves it in #1601.
