@@ -1,0 +1,132 @@
+name: "PQ-04 D9 / PQ-10 hybrid authorization cost (#1601)"
+
+# Measures hybrid v3 authorization on pinned Rust for Linux and Windows and checks
+# that, with the PQ-04 D9 fixed-length signature message, per-input verification
+# cost stays flat from 1 to 64 inputs (it grew ~2.7x before D9). Evidence only:
+# no limits, fees or activation are decided here.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/benches/hybrid_authorization.rs"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "scripts/pq04_d9_signature_message_golden.py"
+      - "Cargo.lock"
+      - ".github/workflows/pq10-hybrid-authorization-cost.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/benches/hybrid_authorization.rs"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "scripts/pq04_d9_signature_message_golden.py"
+      - "Cargo.lock"
+      - ".github/workflows/pq10-hybrid-authorization-cost.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only first-attempt pull_request runs share a PR cancellation group. Re-runs
+  # and push/tag/workflow_dispatch evidence are isolated by run_id.
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  cost:
+    name: D9 vectors and authorization cost (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Independent D9 golden (Python stdlib)
+        run: |
+          set -euo pipefail
+          PY=$(command -v python3 || command -v python)
+          "$PY" -I scripts/pq04_d9_signature_message_golden.py
+
+      - name: Require the named D9 tests to run and pass
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-core --lib -- --exact \
+            tx_v3_bin::tests::golden_d9_signature_message \
+            tx_v3_bin::tests::d9_message_length_is_independent_of_input_count \
+            tx_v3::tests::v3_identities_are_the_d8_bin1_identities \
+            tx_v3::tests::signature_over_the_pre_d9_direct_preimage_is_rejected \
+            tx_v3::tests::both_components_sign_the_same_d9_message \
+            tx_v3::tests::d9_message_binds_chain_and_genesis 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 6 passed; 0 failed" \
+            || { echo "::error::expected exactly 6 named D9 tests to pass"; exit 1; }
+
+      - name: Measure hybrid authorization cost
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/pq10
+          cargo bench --locked -p pulsedag-core --bench hybrid_authorization -- \
+            --warm-up-time 1 --measurement-time 3 --noplot 2>&1 \
+            | tee "ci-evidence/pq10/hybrid-authorization-${{ matrix.os }}.txt"
+
+      - name: Per-input cost must stay flat from 1 to 64 inputs
+        run: |
+          set -euo pipefail
+          PY=$(command -v python3 || command -v python)
+          "$PY" -I - "ci-evidence/pq10/hybrid-authorization-${{ matrix.os }}.txt" <<'EOF'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          unit = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
+          def median(name):
+              m = re.search(re.escape(name) + r"\s+time:\s+\[\S+ \S+ (\S+) (\S+) \S+ \S+\]", text)
+              if not m:
+                  sys.exit(f"missing benchmark {name}")
+              return float(m.group(1)) * unit[m.group(2)]
+          one = median("pq10_hybrid_transaction/authorization_valid/1")
+          many = median("pq10_hybrid_transaction/authorization_valid/64")
+          ratio = (many / 64) / one
+          print(f"per-input cost at 64 inputs / at 1 input = {ratio:.2f}")
+          # Before D9 this ratio was about 2.7 (quadratic preimage hashing).
+          if ratio > 1.6:
+              sys.exit(f"per-input verification cost grows with inputs: ratio {ratio:.2f} > 1.6")
+          EOF
+
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pq10-hybrid-authorization-${{ matrix.os }}
+          path: ci-evidence/pq10/
+          if-no-files-found: error

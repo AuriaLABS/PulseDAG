@@ -155,13 +155,17 @@ mod tests {
 
     #[test]
     fn domain_messages_cannot_be_transaction_or_reward_messages() {
-        // Compare against the real D8 preimages on main, not a remembered prefix.
+        // Compare against the real messages on main, not a remembered prefix: the
+        // D9 signed message and the bin1 identity preimage it digests.
         let k = keys(5);
         let binding =
             pulsedag_core::ChainBindingV3::new("pulsedag-testnet-v3", [0xab; 32]).unwrap();
-        let tx_message = pulsedag_core::signing_message_v3(&d8_transaction(&k), &binding).unwrap();
+        let tx = d8_transaction(&k);
+        let tx_message = pulsedag_core::signing_message_v3(&tx, &binding).unwrap();
+        let preimage = pulsedag_core::tx_v3_bin::signing_message_v3_bin(&tx, &binding).unwrap();
         let message = hybrid_domain_message_v1(DOMAIN, &[]);
         assert_ne!(message[..4], tx_message[..4]);
+        assert_ne!(message[..4], preimage[..4]);
         assert!(!tx_message.starts_with(&message));
         assert!(!DOMAIN.tag().starts_with(b"PulseDAG:unsigned-tx"));
         assert!(!DOMAIN.tag().starts_with(b"PulseDAG:reward-claim"));
@@ -185,12 +189,20 @@ mod tests {
             crate::tx_signing_v3::sign_transaction_input_v3(&tx, &binding, 0, &k.ed, &k.ml[..])
                 .unwrap();
         pulsedag_core::verify_transaction_authorization_v3(&tx, &binding).unwrap();
-        assert!(!verify_domain_message_hybrid_v1(
-            DOMAIN,
-            &tx_message[4 + 28..],
-            &k.public,
-            &tx.inputs[0].signature
-        ));
+        // PQ-04 D9: a transaction signature covers the 100-byte D9 message. It is
+        // not a receipt signature for any payload an attacker could take from the
+        // transaction: the full D9 message, its digest (domain stripped) or the
+        // bin1 identity preimage.
+        let preimage = pulsedag_core::tx_v3_bin::signing_message_v3_bin(&tx, &binding).unwrap();
+        let digest_len = pulsedag_core::tx_v3_bin::TX_SIGNATURE_V3_DOMAIN.len() + 4;
+        for payload in [&tx_message[..], &tx_message[digest_len..], &preimage[..]] {
+            assert!(!verify_domain_message_hybrid_v1(
+                DOMAIN,
+                payload,
+                &k.public,
+                &tx.inputs[0].signature
+            ));
+        }
     }
 
     #[test]

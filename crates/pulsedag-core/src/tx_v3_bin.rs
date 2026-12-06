@@ -238,7 +238,9 @@ fn put_binding(out: &mut Vec<u8>, domain: &[u8], binding: &ChainBindingV3) {
     out.extend_from_slice(binding.genesis_hash());
 }
 
-/// D8 signing preimage: binary fields without signatures, bound to chain and genesis.
+/// D8 unsigned **identity preimage**: binary fields without signatures, bound to
+/// chain and genesis. Its SHA-256 is the txid. Since PQ-04 D9 it is **not** signed
+/// directly: signers sign [`signature_message_v3_bin`], a fixed-length digest of it.
 pub fn signing_message_v3_bin(
     tx: &Transaction,
     binding: &ChainBindingV3,
@@ -264,6 +266,38 @@ pub fn signing_message_v3_bin(
     put_outputs(&mut out, tx)?;
     out.extend_from_slice(&tx.fee.to_le_bytes());
     out.extend_from_slice(&tx.nonce.to_le_bytes());
+    Ok(out)
+}
+
+/// PQ-04 D9 domain of the fixed-length signature message (owner decision 2026-12-06,
+/// #1601).
+pub const TX_SIGNATURE_V3_DOMAIN: &[u8] = b"PulseDAG:tx-sig:v3:bin1:sha3-512";
+
+/// Length of the D9 signature message: u32 LE domain length, domain, SHA3-512 digest.
+pub const SIGNATURE_MESSAGE_V3_BYTES: usize = 4 + TX_SIGNATURE_V3_DOMAIN.len() + 64;
+
+/// PQ-04 D9: the exact bytes both hybrid components sign for every input.
+///
+/// `u32 LE len(domain) || domain || SHA3-512(signing_message_v3_bin(tx, binding))`,
+/// 100 bytes for any transaction. Every input of a transaction signs the same
+/// message, so per-input verification no longer hashes the whole preimage (which
+/// carries every input's ML-DSA-65 public key) and total cost is linear in the
+/// input count. Chain and genesis binding stay inside the digested preimage. The
+/// first four bytes (`20000000`) differ from the retired direct `bin1` message
+/// (`1c000000`), so old signatures never verify and there is no fallback.
+/// SHA3-512 keeps 256-bit collision resistance, matching ML-DSA-65's 512-bit `mu`.
+pub fn signature_message_v3_bin(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+) -> Result<[u8; SIGNATURE_MESSAGE_V3_BYTES], PulseError> {
+    use sha3::Sha3_512;
+    let digest = Sha3_512::digest(signing_message_v3_bin(tx, binding)?);
+    let mut out = [0u8; SIGNATURE_MESSAGE_V3_BYTES];
+    let domain_len = TX_SIGNATURE_V3_DOMAIN.len();
+    // The domain is a short constant; the cast cannot truncate.
+    out[..4].copy_from_slice(&(domain_len as u32).to_le_bytes());
+    out[4..4 + domain_len].copy_from_slice(TX_SIGNATURE_V3_DOMAIN);
+    out[4 + domain_len..].copy_from_slice(&digest);
     Ok(out)
 }
 
@@ -894,6 +928,57 @@ mod tests {
         assert_eq!(compute_txid_v3_bin(&tx, &binding()).unwrap(), GOLDEN_TXID);
         assert_eq!(compute_wtxid_v3_bin(&tx, &binding()).unwrap(), GOLDEN_WTXID);
     }
+
+    /// PQ-04 D9 golden: the fixed 100-byte signature message for the D8 golden
+    /// sample. Values from an independent Python stdlib computation
+    /// (`scripts/pq04_d9_signature_message_golden.py`, docs §2.2); txid unchanged.
+    #[test]
+    fn golden_d9_signature_message() {
+        let tx = sample();
+        let message = signature_message_v3_bin(&tx, &binding()).unwrap();
+        assert_eq!(hex::encode(message), GOLDEN_D9_MESSAGE);
+        assert_eq!(compute_txid_v3_bin(&tx, &binding()).unwrap(), GOLDEN_TXID);
+        let other =
+            ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap();
+        assert_eq!(
+            hex::encode(Sha256::digest(
+                signature_message_v3_bin(&tx, &other).unwrap()
+            )),
+            "aab77b4cfd686969b824040aba2c9c1c419732e151317fab17229cc04540ded2"
+        );
+    }
+
+    /// PQ-04 D9: the signed message has the same length for any input count, while
+    /// the identity preimage grows with the inputs (it carries every public key).
+    #[test]
+    fn d9_message_length_is_independent_of_input_count() {
+        let mut lengths = Vec::new();
+        for inputs in [1usize, 2, usize::from(MAX_INPUTS_V3_BIN)] {
+            let mut tx = sample();
+            let template = tx.inputs[0].clone();
+            tx.inputs = (0..inputs)
+                .map(|i| {
+                    let mut input = template.clone();
+                    input.previous_output.txid = format!("{:064x}", i + 1);
+                    input
+                })
+                .collect();
+            let message = signature_message_v3_bin(&tx, &binding()).unwrap();
+            assert_eq!(message.len(), SIGNATURE_MESSAGE_V3_BYTES);
+            lengths.push(signing_message_v3_bin(&tx, &binding()).unwrap().len());
+        }
+        assert!(lengths.windows(2).all(|w| w[0] < w[1]));
+        assert!(
+            lengths[2] > 120 * 1024,
+            "64-input identity preimage: {lengths:?}"
+        );
+    }
+
+    const GOLDEN_D9_MESSAGE: &str = concat!(
+        "2000000050756c73654441473a74782d7369673a76333a62696e313a736861332d353132",
+        "fcc3693e081609171906c316e260618d44d622ae0fcc89fb6a398e362877354c",
+        "56db1c08356670d8f70539e7ca55fc0fa0c79d95e39636a74bd03de878882553"
+    );
 
     const GOLDEN_WIRE_SHA256: &str =
         "f12d980c431ba413edad43bc54a32a951ba685c6296aa4e7cb457410b1c5f51a";
