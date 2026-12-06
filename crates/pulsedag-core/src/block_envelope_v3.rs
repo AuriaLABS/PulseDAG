@@ -798,6 +798,9 @@ mod tests {
     ///   u64 LE count || 64 ASCII hex bytes of the inner root);
     /// - empty body = SHA-256(`PulseDAG:merkle-empty:v1`) with no outer framing;
     /// - leaves: spend = D8 wtxid, reward = 65-byte record id (also its stable id).
+    ///
+    /// Structural fixture only: signatures are placeholders and nothing here
+    /// authorizes a transaction or grants consensus authority.
     #[test]
     fn hybrid_witness_root_matches_independent_golden() {
         use crate::{
@@ -895,9 +898,52 @@ mod tests {
         );
         // Odd count: exercises self-pairing of the last node.
         assert_eq!(
-            root(&[r, s, s2], &binding),
+            root(&[r.clone(), s.clone(), s2.clone()], &binding),
             "0304f5386daf1578877e7cddef2346ca13e664ea8266131761345d10ff921860"
         );
+        // Order is committed: swapping the two spends changes the root.
+        assert_eq!(
+            root(&[r.clone(), s2.clone(), s.clone()], &binding),
+            "2197b6aa450d60b53e8c196ec1c5ffa66275bde171b592251853e39040816098"
+        );
+        // Duplicated last leaf: the inner Merkle root cannot tell [r,s,t] from
+        // [r,s,t,t]; the outer u64 count does, and the duplicate stable id is
+        // rejected before any root is produced. Values cross-checked by both
+        // independent Python encoders (#1644).
+        let ids = [
+            r.txid.clone(),
+            compute_wtxid_v3_bin(&s, &binding).unwrap(),
+            compute_wtxid_v3_bin(&s2, &binding).unwrap(),
+        ];
+        let mut duplicated = ids.to_vec();
+        duplicated.push(ids[2].clone());
+        let inner = crate::types::compute_merkle_root_from_txids(&ids);
+        assert_eq!(
+            inner,
+            crate::types::compute_merkle_root_from_txids(&duplicated)
+        );
+        let outer = |count: u64, inner: &str| {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1");
+            hash.update(count.to_le_bytes());
+            hash.update(inner.as_bytes());
+            hex::encode(hash.finalize())
+        };
+        assert_eq!(
+            outer(3, &inner),
+            "0304f5386daf1578877e7cddef2346ca13e664ea8266131761345d10ff921860"
+        );
+        assert_eq!(
+            outer(4, &inner),
+            "fdeb3fc06b92e3e9faa286dbc042c57d2af5c9d8da69451fddfb8264b7e81b03"
+        );
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[r, s, s2.clone(), s2],
+            &binding,
+            budget
+        )
+        .is_err());
         // Same body shape under another genesis: every leaf and the root change.
         let other = ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; 32]).unwrap();
         assert_eq!(

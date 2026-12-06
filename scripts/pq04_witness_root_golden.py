@@ -51,6 +51,8 @@ EXPECTED = {
     "ROOT_REWARD_SPEND": "89bb2dabad5fe2994eef477a6a7443bd2e277b68c699db339574304ff8d5b805",
     "ROOT_REWARD_SPEND_SPEND2": "0304f5386daf1578877e7cddef2346ca13e664ea8266131761345d10ff921860",
     "ROOT_REWARD_SPEND_OTHER_GENESIS": "d3b2c0d2b7204365042b40af2835e4e0321c5ea8f85c642a75825c5530aaf768",
+    "ROOT_REWARD_SPEND2_SPEND": "2197b6aa450d60b53e8c196ec1c5ffa66275bde171b592251853e39040816098",
+    "ROOT_DUPLICATED_LAST_COUNT4": "fdeb3fc06b92e3e9faa286dbc042c57d2af5c9d8da69451fddfb8264b7e81b03",
 }
 got = {}
 r = reward(9); s = spend(9); s2 = spend(10)
@@ -64,6 +66,10 @@ got["ROOT_REWARD_SPEND"] = root([r[1], s[1]])
 got["ROOT_REWARD_SPEND_SPEND2"] = root([r[1], s[1], s2[1]])
 rr, ss = reward(9, bytes([0xcd]*32)), spend(9, bytes([0xcd]*32))
 got["ROOT_REWARD_SPEND_OTHER_GENESIS"] = root([rr[1], ss[1]])
+got["ROOT_REWARD_SPEND2_SPEND"] = root([r[1], s2[1], s[1]])
+# Same inner Merkle root as [r, s, s2]; only the outer count separates them.
+assert merkle([r[1], s[1], s2[1]]) == merkle([r[1], s[1], s2[1], s2[1]])
+got["ROOT_DUPLICATED_LAST_COUNT4"] = root([r[1], s[1], s2[1], s2[1]])
 
 for name, value in got.items():
     print(name, value)
