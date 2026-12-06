@@ -286,6 +286,20 @@ pub fn build_dormant_hybrid_reward_claim_v3(
     Ok(tx)
 }
 
+/// Cross-module fixture; absent from every non-test build.
+#[cfg(test)]
+pub(crate) fn hybrid_reward_claim_fixture(
+    beneficiary: &str,
+    binding: &crate::tx_v3::ChainBindingV3,
+    foreign: &crate::tx_v3::ChainBindingV3,
+) -> Transaction {
+    let claim = build_dormant_hybrid_reward_claim_v3(beneficiary, 9, binding).unwrap();
+    validate_dormant_hybrid_reward_claim_v3(&claim, binding).unwrap();
+    assert_eq!(claim.outputs[0].amount, 0);
+    assert!(validate_dormant_hybrid_reward_claim_v3(&claim, foreign).is_err());
+    claim
+}
+
 /// Structural reward policy for an already identified non-genesis native body.
 /// This does not classify genesis, verify spends, settle rewards or mutate state.
 /// The caller must enforce body limits and authenticate the block separately.

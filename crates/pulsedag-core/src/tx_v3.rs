@@ -1141,10 +1141,7 @@ mod tests {
             monetary_v3::{
                 economic_maturity_reached, subsidy_atoms_for_score, PRODUCTION_CADENCE_V3,
             },
-            reward_settlement_v3::{
-                build_dormant_hybrid_reward_claim_v3, settlement_outpoint_v3,
-                validate_dormant_hybrid_reward_claim_v3,
-            },
+            reward_settlement_v3::{hybrid_reward_claim_fixture, settlement_outpoint_v3},
             types::Utxo,
         };
         use std::collections::{BTreeMap, BTreeSet};
@@ -1152,14 +1149,9 @@ mod tests {
         let binding = testnet();
         let owner = signer(0x21);
         let beneficiary = crate::pqc::address_from_hybrid_public_key_v1(&owner.public_key).unwrap();
-        let claim = build_dormant_hybrid_reward_claim_v3(&beneficiary, 9, &binding).unwrap();
-        validate_dormant_hybrid_reward_claim_v3(&claim, &binding).unwrap();
-        assert_eq!(claim.outputs[0].amount, 0);
-        assert!(validate_dormant_hybrid_reward_claim_v3(
-            &claim,
-            &ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap()
-        )
-        .is_err());
+        let foreign = ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3])
+            .unwrap();
+        let claim = hybrid_reward_claim_fixture(&beneficiary, &binding, &foreign);
 
         // Hypothetical authenticated reward position. The fixture supplies
         // block identity and finality; this is not a DAG finality verifier.
