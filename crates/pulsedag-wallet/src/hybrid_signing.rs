@@ -219,7 +219,7 @@ mod tests {
                 input("bb", envelope(session, 1)),
             ],
             outputs: vec![TxOutput {
-                address: "pulseq1recipient".into(),
+                address: pulsedag_core::pq_address_from_commitment_v1(&[0x5a; 32]),
                 amount: 900,
             }],
             fee: 10,
@@ -347,6 +347,46 @@ mod tests {
                 WalletSessionError::WrongSecretKind
             ))
         ));
+        cleanup(dir, file, session);
+    }
+
+    /// PQ-04 D8: wallet-derived signatures survive the `bin1` wire and verify on
+    /// the **decoded** transaction. Ownership, value, atomic application and replay
+    /// of a decoded spend are tested in `pulsedag-core` (`tx_v3`), the only crate
+    /// allowed to reference the dormant UTXO transition (CI containment guard).
+    #[test]
+    fn wallet_signatures_survive_the_d8_wire() {
+        use pulsedag_core::{
+            compute_txid_v3,
+            tx_v3_bin::{decode_transaction_v3_bin, encode_transaction_v3_bin},
+        };
+
+        let (dir, file, session) = unlocked_seed_session("d8-wire");
+        let mut tx = two_input_tx(&session);
+        tx.inputs[0].signature = sign(&session, &tx, 0, 0).expect("sign input 0");
+        tx.inputs[1].signature = sign(&session, &tx, 1, 1).expect("sign input 1");
+        tx.txid = compute_txid_v3(&tx, &binding()).unwrap();
+
+        let wire = encode_transaction_v3_bin(&tx).expect("encode");
+        let mut received = decode_transaction_v3_bin(&wire).expect("decode");
+        assert!(
+            received.txid.is_empty(),
+            "identity is recomputed, never trusted"
+        );
+        received.txid = compute_txid_v3(&received, &binding()).unwrap();
+        assert_eq!(received.txid, tx.txid);
+        verify_transaction_authorization_v3(&received, &binding()).expect("authorization");
+
+        // One flipped bit in the wire nonce still decodes but no longer authorizes.
+        let mut tampered = wire.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        let tampered = decode_transaction_v3_bin(&tampered).expect("still canonical");
+        assert!(verify_transaction_authorization_v3(&tampered, &binding()).is_err());
+
+        // The same wire under another genesis does not authorize (no cross-network replay).
+        let reset = ChainBindingV3::new(CHAIN_ID, [0xcd; 32]).unwrap();
+        assert!(verify_transaction_authorization_v3(&received, &reset).is_err());
         cleanup(dir, file, session);
     }
 }
