@@ -323,10 +323,12 @@ No binary/text dual acceptance, no legacy network compatibility fallback,
 no public testnet or mainnet GO. Coordinate the shared wire contract with
 Claude before changing wallet signing or the consensus call sites.
 
-## 2.2 D9 — fixed-length signature message (evaluation, 2026-12-06; owner decision pending)
+## 2.2 D9 — fixed-length signature message (adopted by the owner, 2026-12-06)
 
-**Status:** candidate for evaluation only. No implementation is authorized until the
-owner records a decision in #1601. Nothing below changes `main`.
+**Status:** adopted by the owner (Víctor) on 2026-12-06 and recorded in #1601;
+implemented in #1650 (draft). Not a protocol freeze; external review (PQ-12) is still
+required. Same-host measurement in #1650: valid 64-input authorization 58.3 ms before
+D9 and 22.5 ms with D9; per-input cost 318/337/351 µs at 1/16/64 inputs.
 
 **Problem (measured, #1647):** every input signs the full `bin1` unsigned preimage,
 which carries every input's ML-DSA-65 public key (~2 KiB per input; 129,496 bytes at
