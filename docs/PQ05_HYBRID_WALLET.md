@@ -87,7 +87,7 @@ keys, ML-DSA-65 public keys and `pulseq1` addresses for several
 - Watch-only manifests carry the hybrid public-key envelope. The wallet checks
   that `address_from_hybrid_public_key_v1(envelope)` equals the stated address.
 
-#### W5 detail: hybrid backup verification receipt v2 (proposed, 2026-12-06)
+#### W5 detail: hybrid backup verification receipt v2 (proposed 2026-12-06, implemented in #1641)
 
 The v1 receipt stays as it is: Ed25519 over `PulseDAG:wallet-backup-verification:v1`,
 still verified, never upgraded in place. The v2 receipt is a separate record, file and
@@ -97,12 +97,15 @@ domain.
   version 2' tree. Its `pqc1` envelope and `pulseq1` address appear in the receipt.
   Keystore v1 wallets cannot produce v2 receipts (`WrongSecretKind`).
 - **Fields:** `format`, `version = 2`, `network_profile`, `chain_id`,
+  `wallet_anchor_address` (the v1 identity anchor, which binds the receipt to the
+  identity the recovery proof checks),
   `hybrid_anchor_public_key` (the `pqc1` envelope), `hybrid_anchor_address`
   (`pulseq1`), `manifest_checksum_hex` (watch-only v2 manifest), `manifest_account`,
   `recovery_proof_version`, `signature` (`pqc1` hybrid signature envelope).
   `deny_unknown_fields`.
 - **Message:** u32 BE length-prefixed domain `PulseDAG:wallet-backup-verification:v2`,
-  then `version`, `network_profile`, `chain_id`, `hybrid_anchor_public_key`,
+  then `version`, `network_profile`, `chain_id`, `wallet_anchor_address`,
+  `hybrid_anchor_public_key`,
   `hybrid_anchor_address`, checksum, account and proof version, with the same
   framing as v1. Transaction preimages start with u32 LE `28` followed by
   `PulseDAG:unsigned-tx:v3:bin1`, whose first four bytes differ, so no receipt
