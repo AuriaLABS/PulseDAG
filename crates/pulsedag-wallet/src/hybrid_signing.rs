@@ -1,0 +1,352 @@
+//! Wallet-side hybrid v3 transaction signing (PQ-05 W3, #1601).
+//!
+//! Signs one input of a v3 transaction with the hybrid key derived from the unlocked
+//! seed session (PQ-05 W2) through the hedged signer in `pulsedag-crypto`. The wallet
+//! only signs v3 transaction messages: there is no API to sign arbitrary bytes with a
+//! hybrid key (PQ-04 D1 key-usage rule).
+//!
+//! Checks before any signing:
+//! - the binding's `chain_id` equals the unlocked wallet's `chain_id`;
+//! - the derived public-key envelope equals the input's public key exactly.
+//!
+//! The genesis hash in the binding comes from the caller (node configuration); the
+//! wallet keystore does not record it. Derived keys are not retained after the call.
+
+use pulsedag_core::{types::Transaction, ChainBindingV3};
+use pulsedag_crypto::tx_signing_v3::{sign_transaction_input_v3, TxSigningV3Error};
+
+use crate::{session_clock::WalletSession, session_v1::WalletSessionError, WalletDerivationBranch};
+
+#[derive(Debug)]
+pub enum WalletHybridSigningError {
+    /// Locked session, raw-key (keystore v1) session, or derivation failure.
+    Session(WalletSessionError),
+    ChainMismatch {
+        session_chain_id: String,
+        transaction_chain_id: String,
+    },
+    InputIndexOutOfRange {
+        index: usize,
+        inputs: usize,
+    },
+    /// The key at the requested derivation path does not own this input.
+    PublicKeyMismatch {
+        index: usize,
+    },
+    Signing(TxSigningV3Error),
+}
+
+impl std::fmt::Display for WalletHybridSigningError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(e) => write!(f, "wallet session: {e:?}"),
+            Self::ChainMismatch {
+                session_chain_id,
+                transaction_chain_id,
+            } => write!(
+                f,
+                "transaction chain {transaction_chain_id} differs from wallet chain {session_chain_id}"
+            ),
+            Self::InputIndexOutOfRange { index, inputs } => {
+                write!(f, "input {index} out of range ({inputs} inputs)")
+            }
+            Self::PublicKeyMismatch { index } => {
+                write!(f, "derived hybrid key does not match input {index}")
+            }
+            Self::Signing(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for WalletHybridSigningError {}
+
+impl From<WalletSessionError> for WalletHybridSigningError {
+    fn from(error: WalletSessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+/// Signs input `input_index` of `tx` with the hybrid key at
+/// `(account, branch, key_index)` and returns the `pqc1` signature envelope.
+pub fn sign_transaction_input_v3_with_session(
+    session: &WalletSession,
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    input_index: usize,
+    account: u32,
+    branch: WalletDerivationBranch,
+    key_index: u32,
+) -> Result<String, WalletHybridSigningError> {
+    let identity = session
+        .status()
+        .identity
+        .ok_or(WalletSessionError::Locked)?;
+    if identity.chain_id != binding.chain_id() {
+        return Err(WalletHybridSigningError::ChainMismatch {
+            session_chain_id: identity.chain_id,
+            transaction_chain_id: binding.chain_id().to_string(),
+        });
+    }
+    let input =
+        tx.inputs
+            .get(input_index)
+            .ok_or(WalletHybridSigningError::InputIndexOutOfRange {
+                index: input_index,
+                inputs: tx.inputs.len(),
+            })?;
+
+    session.with_derived_hybrid_key(account, branch, key_index, |key| {
+        if key.public_key_envelope() != input.public_key {
+            return Err(WalletHybridSigningError::PublicKeyMismatch { index: input_index });
+        }
+        sign_transaction_input_v3(
+            tx,
+            binding,
+            input_index,
+            key.ed25519_secret().expose_secret(),
+            key.ml_dsa_65_secret(),
+        )
+        .map_err(WalletHybridSigningError::Signing)
+    })?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf, time::Duration};
+
+    use pulsedag_core::{
+        types::{OutPoint, TxInput, TxOutput},
+        verify_transaction_authorization_v3, TRANSACTION_VERSION_V3,
+    };
+    use rand::{rngs::OsRng, RngCore};
+
+    use super::*;
+    use crate::{
+        deterministic::{derive_wallet_key_from_seed, WalletNetworkContext},
+        keystore_crypto::{encrypt_private_key_with_kdf_costs, KeystoreKdfCosts},
+        keystore_seed::{encrypt_wallet_seed_with_kdf_costs, SeedKeystoreKdfCosts},
+        wallet_seed_from_mnemonic, SecretString, WalletKeystoreFile, WalletSecretKey,
+        WalletUnlockPolicy, ED25519_SECRET_KEY_BYTES, KEYSTORE_KDF_MIN_ITERATIONS,
+        KEYSTORE_KDF_MIN_LANES, KEYSTORE_KDF_MIN_MEMORY_KIB,
+    };
+
+    const MNEMONIC: &str =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PASSWORD: &str = "hybrid-signing-test-password";
+    const NETWORK_PROFILE: &str = "public-testnet-v2.4.0-candidate";
+    const CHAIN_ID: &str = "pulsedag-public-testnet-v2.4.0-candidate";
+
+    fn test_dir(label: &str) -> PathBuf {
+        let mut random = [0_u8; 8];
+        OsRng.fill_bytes(&mut random);
+        let dir = std::env::temp_dir().join(format!(
+            "pulsedag-hybrid-signing-{label}-{}-{}",
+            std::process::id(),
+            hex::encode(random)
+        ));
+        fs::create_dir(&dir).expect("create test directory");
+        dir
+    }
+
+    fn costs() -> SeedKeystoreKdfCosts {
+        SeedKeystoreKdfCosts::new(
+            KEYSTORE_KDF_MIN_MEMORY_KIB,
+            KEYSTORE_KDF_MIN_ITERATIONS,
+            KEYSTORE_KDF_MIN_LANES,
+        )
+    }
+
+    fn unlocked_seed_session(label: &str) -> (PathBuf, WalletKeystoreFile, WalletSession) {
+        let dir = test_dir(label);
+        let seed = wallet_seed_from_mnemonic(&SecretString::new(MNEMONIC), None).expect("seed");
+        let network = WalletNetworkContext::new(NETWORK_PROFILE, CHAIN_ID).expect("network");
+        let anchor =
+            derive_wallet_key_from_seed(&seed, &network, 0, WalletDerivationBranch::Receive, 0)
+                .expect("anchor")
+                .address()
+                .to_string();
+        let envelope = encrypt_wallet_seed_with_kdf_costs(
+            NETWORK_PROFILE,
+            CHAIN_ID,
+            &anchor,
+            &seed,
+            &SecretString::new(PASSWORD),
+            costs(),
+        )
+        .expect("encrypt seed");
+        let file = WalletKeystoreFile::try_acquire(dir.join("wallet.json")).expect("acquire");
+        file.create_new(&envelope).expect("persist");
+        let session = unlock(&file);
+        (dir, file, session)
+    }
+
+    fn unlock(file: &WalletKeystoreFile) -> WalletSession {
+        let policy = WalletUnlockPolicy::new(Duration::from_secs(5), 3, Duration::from_secs(1))
+            .expect("policy");
+        let mut session = WalletSession::new(policy).expect("session");
+        session
+            .unlock(file, &SecretString::new(PASSWORD))
+            .expect("unlock");
+        session
+    }
+
+    fn binding() -> ChainBindingV3 {
+        ChainBindingV3::new(CHAIN_ID, [0xab; 32]).expect("binding")
+    }
+
+    fn envelope(session: &WalletSession, index: u32) -> String {
+        session
+            .with_derived_hybrid_key(0, WalletDerivationBranch::Receive, index, |key| {
+                key.public_key_envelope().to_string()
+            })
+            .expect("derive")
+    }
+
+    fn two_input_tx(session: &WalletSession) -> Transaction {
+        let input = |byte: &str, public_key: String| TxInput {
+            previous_output: OutPoint {
+                txid: byte.repeat(32),
+                index: 0,
+            },
+            public_key,
+            signature: String::new(),
+        };
+        Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![
+                input("aa", envelope(session, 0)),
+                input("bb", envelope(session, 1)),
+            ],
+            outputs: vec![TxOutput {
+                address: "pulseq1recipient".into(),
+                amount: 900,
+            }],
+            fee: 10,
+            nonce: 1,
+        }
+    }
+
+    fn sign(
+        session: &WalletSession,
+        tx: &Transaction,
+        input: usize,
+        key: u32,
+    ) -> Result<String, WalletHybridSigningError> {
+        sign_transaction_input_v3_with_session(
+            session,
+            tx,
+            &binding(),
+            input,
+            0,
+            WalletDerivationBranch::Receive,
+            key,
+        )
+    }
+
+    fn cleanup(dir: PathBuf, file: WalletKeystoreFile, session: WalletSession) {
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wallet_signed_transaction_passes_consensus_verification() {
+        let (dir, file, session) = unlocked_seed_session("sign-ok");
+        let mut tx = two_input_tx(&session);
+        tx.inputs[0].signature = sign(&session, &tx, 0, 0).expect("sign input 0");
+        tx.inputs[1].signature = sign(&session, &tx, 1, 1).expect("sign input 1");
+        verify_transaction_authorization_v3(&tx, &binding()).expect("consensus verification");
+        cleanup(dir, file, session);
+    }
+
+    #[test]
+    fn key_that_does_not_own_the_input_is_refused() {
+        let (dir, file, session) = unlocked_seed_session("wrong-key");
+        let tx = two_input_tx(&session);
+        assert!(matches!(
+            sign(&session, &tx, 0, 1),
+            Err(WalletHybridSigningError::PublicKeyMismatch { index: 0 })
+        ));
+        cleanup(dir, file, session);
+    }
+
+    #[test]
+    fn other_chain_and_out_of_range_input_are_refused() {
+        let (dir, file, session) = unlocked_seed_session("chain-index");
+        let tx = two_input_tx(&session);
+        let other = ChainBindingV3::new("pulsedag-mainnet-v3", [0xab; 32]).expect("binding");
+        assert!(matches!(
+            sign_transaction_input_v3_with_session(
+                &session,
+                &tx,
+                &other,
+                0,
+                0,
+                WalletDerivationBranch::Receive,
+                0
+            ),
+            Err(WalletHybridSigningError::ChainMismatch { .. })
+        ));
+        assert!(matches!(
+            sign(&session, &tx, 5, 0),
+            Err(WalletHybridSigningError::InputIndexOutOfRange {
+                index: 5,
+                inputs: 2
+            })
+        ));
+        cleanup(dir, file, session);
+    }
+
+    #[test]
+    fn locked_session_cannot_sign() {
+        let (dir, file, mut session) = unlocked_seed_session("locked");
+        let tx = two_input_tx(&session);
+        session.lock();
+        assert!(matches!(
+            sign(&session, &tx, 0, 0),
+            Err(WalletHybridSigningError::Session(
+                WalletSessionError::Locked
+            ))
+        ));
+        cleanup(dir, file, session);
+    }
+
+    #[test]
+    fn raw_key_session_cannot_sign_hybrid() {
+        let (seed_dir, seed_file, seed_session) = unlocked_seed_session("raw-key-tx");
+        let tx = two_input_tx(&seed_session);
+        cleanup(seed_dir, seed_file, seed_session);
+
+        let dir = test_dir("raw-key");
+        let secret = WalletSecretKey::from_bytes([0x55; ED25519_SECRET_KEY_BYTES]);
+        let address = pulsedag_core::address_from_public_key(&hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(secret.expose_secret())
+                .verifying_key()
+                .to_bytes(),
+        ));
+        let envelope = encrypt_private_key_with_kdf_costs(
+            NETWORK_PROFILE,
+            CHAIN_ID,
+            &address,
+            &secret,
+            &SecretString::new(PASSWORD),
+            KeystoreKdfCosts::new(
+                KEYSTORE_KDF_MIN_MEMORY_KIB,
+                KEYSTORE_KDF_MIN_ITERATIONS,
+                KEYSTORE_KDF_MIN_LANES,
+            ),
+        )
+        .expect("encrypt v1");
+        let file = WalletKeystoreFile::try_acquire(dir.join("wallet.json")).expect("acquire");
+        file.create_new(&envelope).expect("persist");
+        let session = unlock(&file);
+        assert!(matches!(
+            sign(&session, &tx, 0, 0),
+            Err(WalletHybridSigningError::Session(
+                WalletSessionError::WrongSecretKind
+            ))
+        ));
+        cleanup(dir, file, session);
+    }
+}

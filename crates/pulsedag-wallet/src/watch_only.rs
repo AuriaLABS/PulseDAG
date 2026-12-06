@@ -1,6 +1,8 @@
 use std::{error::Error, fmt};
 
-use pulsedag_core::address_from_public_key;
+use pulsedag_core::{
+    address_from_hybrid_public_key_v1, address_from_public_key, decode_hybrid_public_key_v1,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -11,12 +13,17 @@ use crate::{
     },
     session_clock::WalletSession,
     session_v1::{WalletSessionError, WalletSessionIdentity},
+    WalletHybridDerivedKey, WALLET_HYBRID_DERIVATION_VERSION,
 };
 
 pub const WALLET_WATCH_ONLY_FORMAT: &str = "pulsedag-watch-only";
 pub const WALLET_WATCH_ONLY_VERSION: u32 = 1;
 pub const WALLET_WATCH_ONLY_MAX_ENTRIES: usize = 4_096;
 const WATCH_ONLY_CHECKSUM_DOMAIN: &[u8] = b"PulseDAG:watch-only-manifest:v1";
+/// Hybrid Ed25519 + ML-DSA-65 manifest version (PQ-05 W7, #1601). Entries carry
+/// the `pqc1` public-key envelope and `pulseq1` address; path version is `2'`.
+pub const WALLET_WATCH_ONLY_VERSION_HYBRID: u32 = 2;
+const WATCH_ONLY_CHECKSUM_DOMAIN_V2: &[u8] = b"PulseDAG:watch-only-manifest:v2";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -101,11 +108,21 @@ pub struct WalletWatchOnlyEntry {
     branch: WalletWatchOnlyBranch,
     index: u32,
     derivation_path: String,
+    /// Ed25519 public key hex. In hybrid (v2) manifests this is the Ed25519 half of
+    /// `public_key_envelope`, so readers of v1 fields keep working.
     public_key_hex: String,
     address: String,
+    /// `pqc1` hybrid public-key envelope; present only in v2 manifests and omitted
+    /// from v1 JSON, so v1 manifests serialize exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_key_envelope: Option<String>,
 }
 
 impl WalletWatchOnlyEntry {
+    pub fn public_key_envelope(&self) -> Option<&str> {
+        self.public_key_envelope.as_deref()
+    }
+
     pub fn branch(&self) -> WalletWatchOnlyBranch {
         self.branch
     }
@@ -179,14 +196,21 @@ impl WalletWatchOnlyManifest {
         if self.format != WALLET_WATCH_ONLY_FORMAT {
             return Err(WalletWatchOnlyError::UnsupportedFormat);
         }
-        if self.version != WALLET_WATCH_ONLY_VERSION {
-            return Err(WalletWatchOnlyError::UnsupportedVersion(self.version));
-        }
+        let hybrid = match self.version {
+            WALLET_WATCH_ONLY_VERSION => false,
+            WALLET_WATCH_ONLY_VERSION_HYBRID => true,
+            other => return Err(WalletWatchOnlyError::UnsupportedVersion(other)),
+        };
+        let expected_derivation_version = if hybrid {
+            WALLET_HYBRID_DERIVATION_VERSION
+        } else {
+            WALLET_DERIVATION_VERSION
+        };
         validate_metadata("network_profile", &self.network_profile)?;
         validate_metadata("chain_id", &self.chain_id)?;
         validate_metadata("wallet_anchor_address", &self.wallet_anchor_address)?;
         if self.derivation_domain != WALLET_DERIVATION_DOMAIN
-            || self.derivation_version != WALLET_DERIVATION_VERSION
+            || self.derivation_version != expected_derivation_version
         {
             return Err(WalletWatchOnlyError::UnsupportedDerivation);
         }
@@ -212,8 +236,13 @@ impl WalletWatchOnlyManifest {
             }
             previous = Some(current);
 
-            let expected_path =
-                derivation_path(network_components, self.account, entry.branch, entry.index);
+            let expected_path = derivation_path(
+                self.derivation_version,
+                network_components,
+                self.account,
+                entry.branch,
+                entry.index,
+            );
             if entry.derivation_path != expected_path {
                 return Err(WalletWatchOnlyError::InvalidDerivationPath);
             }
@@ -223,8 +252,15 @@ impl WalletWatchOnlyManifest {
                 return Err(WalletWatchOnlyError::InvalidPublicKey);
             }
             validate_metadata("address", &entry.address)?;
-            if address_from_public_key(&entry.public_key_hex) != entry.address {
-                return Err(WalletWatchOnlyError::AddressMismatch);
+            if hybrid {
+                validate_hybrid_entry(entry)?;
+            } else {
+                if entry.public_key_envelope.is_some() {
+                    return Err(WalletWatchOnlyError::InvalidPublicKey);
+                }
+                if address_from_public_key(&entry.public_key_hex) != entry.address {
+                    return Err(WalletWatchOnlyError::AddressMismatch);
+                }
             }
         }
 
@@ -454,18 +490,83 @@ pub fn verify_watch_only_manifest(
         return Err(WalletWatchOnlyError::AnchorMismatch.into());
     }
 
+    let hybrid = manifest.version == WALLET_WATCH_ONLY_VERSION_HYBRID;
     for entry in &manifest.entries {
-        let matches = session.with_derived_key(
-            manifest.account,
-            entry.branch.derivation_branch(),
-            entry.index,
-            |derived| entry_matches_derived(entry, derived),
-        )?;
+        let matches = if hybrid {
+            session.with_derived_hybrid_key(
+                manifest.account,
+                entry.branch.derivation_branch(),
+                entry.index,
+                |derived| entry_matches_hybrid(entry, derived),
+            )?
+        } else {
+            session.with_derived_key(
+                manifest.account,
+                entry.branch.derivation_branch(),
+                entry.index,
+                |derived| entry_matches_derived(entry, derived),
+            )?
+        };
         if !matches {
             return Err(WalletWatchOnlyError::VerificationMismatch.into());
         }
     }
     Ok(())
+}
+
+/// Exports a hybrid (v2) watch-only manifest: public keys and `pulseq1` addresses
+/// only, never secrets (PQ-05 W7). Requires a seed (keystore v2) session.
+pub fn export_watch_only_manifest_hybrid(
+    session: &WalletSession,
+    scope: WalletWatchOnlyScope,
+) -> Result<WalletWatchOnlyManifest, WalletWatchOnlyOperationError> {
+    let identity = unlocked_identity(session)?;
+    let mut entries = Vec::with_capacity(
+        (scope.receive_count as usize).saturating_add(scope.change_count as usize),
+    );
+    for (branch, count) in [
+        (WalletDerivationBranch::Receive, scope.receive_count),
+        (WalletDerivationBranch::Change, scope.change_count),
+    ] {
+        for index in 0..count {
+            let entry =
+                session.with_derived_hybrid_key(scope.account, branch, index, |derived| {
+                    let envelope = derived.public_key_envelope().to_string();
+                    let ed25519_hex = envelope.split(':').nth(1).unwrap_or_default().to_string();
+                    WalletWatchOnlyEntry {
+                        branch: branch.into(),
+                        index,
+                        derivation_path: derived.derivation_path().to_string(),
+                        public_key_hex: ed25519_hex,
+                        address: derived.address().to_string(),
+                        public_key_envelope: Some(envelope),
+                    }
+                })?;
+            entries.push(entry);
+        }
+    }
+
+    let mut manifest = WalletWatchOnlyManifest {
+        format: WALLET_WATCH_ONLY_FORMAT.to_string(),
+        version: WALLET_WATCH_ONLY_VERSION_HYBRID,
+        network_profile: identity.network_profile,
+        chain_id: identity.chain_id,
+        wallet_anchor_address: identity.address,
+        derivation_domain: WALLET_DERIVATION_DOMAIN,
+        derivation_version: WALLET_HYBRID_DERIVATION_VERSION,
+        account: scope.account,
+        entries,
+        checksum_hex: String::new(),
+    };
+    manifest.checksum_hex = compute_checksum(&manifest);
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+fn entry_matches_hybrid(entry: &WalletWatchOnlyEntry, derived: &WalletHybridDerivedKey) -> bool {
+    entry.derivation_path == derived.derivation_path()
+        && entry.public_key_envelope.as_deref() == Some(derived.public_key_envelope())
+        && entry.address == derived.address()
 }
 
 fn unlocked_identity(
@@ -492,6 +593,7 @@ fn append_session_entries(
                 derivation_path: derived.derivation_path().to_string(),
                 public_key_hex: derived.public_key_hex().to_string(),
                 address: derived.address().to_string(),
+                public_key_envelope: None,
             })?;
         entries.push(entry);
     }
@@ -504,7 +606,26 @@ fn entry_matches_derived(entry: &WalletWatchOnlyEntry, derived: &WalletDerivedKe
         && entry.address == derived.address()
 }
 
+fn validate_hybrid_entry(entry: &WalletWatchOnlyEntry) -> Result<(), WalletWatchOnlyError> {
+    let envelope = entry
+        .public_key_envelope
+        .as_deref()
+        .ok_or(WalletWatchOnlyError::InvalidPublicKey)?;
+    let keys = decode_hybrid_public_key_v1(envelope)
+        .map_err(|_| WalletWatchOnlyError::InvalidPublicKey)?;
+    if hex::encode(keys.ed25519) != entry.public_key_hex {
+        return Err(WalletWatchOnlyError::InvalidPublicKey);
+    }
+    let expected = address_from_hybrid_public_key_v1(envelope)
+        .map_err(|_| WalletWatchOnlyError::InvalidPublicKey)?;
+    if expected != entry.address {
+        return Err(WalletWatchOnlyError::AddressMismatch);
+    }
+    Ok(())
+}
+
 fn derivation_path(
+    derivation_version: u32,
     network_components: [u32; 4],
     account: u32,
     branch: WalletWatchOnlyBranch,
@@ -513,7 +634,7 @@ fn derivation_path(
     format!(
         "m/{}'/{}'/{}'/{}'/{}'/{}'/{}'/{}'/{}'",
         WALLET_DERIVATION_DOMAIN,
-        WALLET_DERIVATION_VERSION,
+        derivation_version,
         network_components[0],
         network_components[1],
         network_components[2],
@@ -525,8 +646,13 @@ fn derivation_path(
 }
 
 fn compute_checksum(manifest: &WalletWatchOnlyManifest) -> String {
+    let hybrid = manifest.version == WALLET_WATCH_ONLY_VERSION_HYBRID;
     let mut hasher = Sha256::new();
-    hasher.update(WATCH_ONLY_CHECKSUM_DOMAIN);
+    hasher.update(if hybrid {
+        WATCH_ONLY_CHECKSUM_DOMAIN_V2
+    } else {
+        WATCH_ONLY_CHECKSUM_DOMAIN
+    });
     update_len_prefixed(&mut hasher, manifest.format.as_bytes());
     hasher.update(manifest.version.to_be_bytes());
     update_len_prefixed(&mut hasher, manifest.network_profile.as_bytes());
@@ -542,6 +668,10 @@ fn compute_checksum(manifest: &WalletWatchOnlyManifest) -> String {
         update_len_prefixed(&mut hasher, entry.derivation_path.as_bytes());
         update_len_prefixed(&mut hasher, entry.public_key_hex.as_bytes());
         update_len_prefixed(&mut hasher, entry.address.as_bytes());
+        if hybrid {
+            let envelope = entry.public_key_envelope.as_deref().unwrap_or("");
+            update_len_prefixed(&mut hasher, envelope.as_bytes());
+        }
     }
     hex::encode(hasher.finalize())
 }
@@ -828,5 +958,174 @@ mod tests {
             WalletWatchOnlyScope::new(0, WALLET_WATCH_ONLY_MAX_ENTRIES as u32, 1),
             Err(WalletWatchOnlyError::TooManyEntries)
         );
+    }
+
+    fn unlocked_seed_session(label: &str) -> (PathBuf, WalletKeystoreFile, WalletSession) {
+        let (dir, file) = seed_fixture(label);
+        let policy = WalletUnlockPolicy::new(Duration::from_secs(5), 3, Duration::from_secs(1))
+            .expect("policy");
+        let mut session = WalletSession::new(policy).expect("session");
+        session
+            .unlock(&file, &SecretString::new(PASSWORD))
+            .expect("unlock");
+        (dir, file, session)
+    }
+
+    fn resign_checksum(manifest: &mut WalletWatchOnlyManifest) {
+        manifest.checksum_hex = compute_checksum(manifest);
+    }
+
+    #[test]
+    fn hybrid_manifest_exports_verifies_and_round_trips() {
+        let (dir, file, session) = unlocked_seed_session("hybrid-export");
+        let scope = WalletWatchOnlyScope::new(0, 3, 2).expect("scope");
+        let manifest = export_watch_only_manifest_hybrid(&session, scope).expect("export v2");
+
+        assert_eq!(manifest.version(), WALLET_WATCH_ONLY_VERSION_HYBRID);
+        assert_eq!(manifest.entries().len(), 5);
+        let seed = wallet_seed_from_mnemonic(&SecretString::new(MNEMONIC), None).expect("seed");
+        let network = WalletNetworkContext::new(NETWORK_PROFILE, CHAIN_ID).expect("network");
+        for entry in manifest.entries() {
+            let expected = crate::derive_wallet_hybrid_key_from_seed(
+                &seed,
+                &network,
+                0,
+                entry.branch().derivation_branch(),
+                entry.index(),
+            )
+            .expect("derive");
+            assert_eq!(
+                entry.public_key_envelope(),
+                Some(expected.public_key_envelope())
+            );
+            assert_eq!(entry.address(), expected.address());
+            assert!(entry.address().starts_with("pulseq1"));
+            assert!(entry.derivation_path().contains("'/2'/"));
+        }
+        verify_watch_only_manifest(&session, &manifest).expect("verify v2");
+
+        let encoded = serde_json::to_string(&manifest).expect("serialize");
+        assert!(encoded.contains("public_key_envelope"));
+        assert!(!encoded.contains(MNEMONIC) && !encoded.contains(PASSWORD));
+        let decoded: WalletWatchOnlyManifest = serde_json::from_str(&encoded).expect("deserialize");
+        WalletWatchOnly::import(decoded).expect("import v2");
+
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn v1_manifest_json_is_unchanged_by_hybrid_support() {
+        let (dir, file, session) = unlocked_seed_session("v1-unchanged");
+        let manifest = session
+            .export_watch_only_manifest(WalletWatchOnlyScope::new(0, 2, 1).expect("scope"))
+            .expect("export v1");
+        assert_eq!(manifest.version(), WALLET_WATCH_ONLY_VERSION);
+        let encoded = serde_json::to_string(&manifest).expect("serialize");
+        assert!(!encoded.contains("public_key_envelope"));
+        assert!(manifest
+            .entries()
+            .iter()
+            .all(|e| e.public_key_envelope().is_none()));
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hybrid_manifest_tampering_fails_closed() {
+        let (dir, file, session) = unlocked_seed_session("hybrid-tamper");
+        let good = export_watch_only_manifest_hybrid(
+            &session,
+            WalletWatchOnlyScope::new(0, 2, 0).expect("scope"),
+        )
+        .expect("export v2");
+
+        // Envelope removed from a v2 entry.
+        let mut m = good.clone();
+        m.entries[0].public_key_envelope = None;
+        resign_checksum(&mut m);
+        assert_eq!(m.validate(), Err(WalletWatchOnlyError::InvalidPublicKey));
+
+        // Ed25519 field no longer matches the envelope.
+        let mut m = good.clone();
+        m.entries[0].public_key_hex = m.entries[1].public_key_hex.clone();
+        resign_checksum(&mut m);
+        assert_eq!(m.validate(), Err(WalletWatchOnlyError::InvalidPublicKey));
+
+        // Address does not commit to the envelope.
+        let mut m = good.clone();
+        m.entries[0].address = m.entries[1].address.clone();
+        resign_checksum(&mut m);
+        assert_eq!(m.validate(), Err(WalletWatchOnlyError::AddressMismatch));
+
+        // v2 entries relabelled as v1.
+        let mut m = good.clone();
+        m.version = WALLET_WATCH_ONLY_VERSION;
+        resign_checksum(&mut m);
+        assert_eq!(
+            m.validate(),
+            Err(WalletWatchOnlyError::UnsupportedDerivation)
+        );
+
+        // Checksum not updated after an edit.
+        let mut m = good.clone();
+        m.entries[0].address = m.entries[1].address.clone();
+        m.entries[0].public_key_envelope = m.entries[1].public_key_envelope.clone();
+        m.entries[0].public_key_hex = m.entries[1].public_key_hex.clone();
+        assert_eq!(m.validate(), Err(WalletWatchOnlyError::InvalidChecksum));
+
+        // Self-consistent swap with a recomputed checksum passes structural checks
+        // but is caught against the unlocked seed.
+        resign_checksum(&mut m);
+        m.validate().expect("self-consistent forged manifest");
+        assert!(matches!(
+            verify_watch_only_manifest(&session, &m),
+            Err(WalletWatchOnlyOperationError::Manifest(
+                WalletWatchOnlyError::VerificationMismatch
+            ))
+        ));
+
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn v1_manifest_rejects_a_stray_envelope() {
+        let (dir, file, session) = unlocked_seed_session("v1-stray-envelope");
+        let mut m = session
+            .export_watch_only_manifest(WalletWatchOnlyScope::new(0, 1, 0).expect("scope"))
+            .expect("export v1");
+        m.entries[0].public_key_envelope = Some("pqc1:00:00".into());
+        resign_checksum(&mut m);
+        assert_eq!(m.validate(), Err(WalletWatchOnlyError::InvalidPublicKey));
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn raw_key_session_cannot_export_hybrid_manifest() {
+        let (dir, file) = v1_fixture("hybrid-v1-session");
+        let policy = WalletUnlockPolicy::new(Duration::from_secs(5), 3, Duration::from_secs(1))
+            .expect("policy");
+        let mut session = WalletSession::new(policy).expect("session");
+        session
+            .unlock(&file, &SecretString::new(PASSWORD))
+            .expect("unlock v1");
+        assert!(matches!(
+            export_watch_only_manifest_hybrid(
+                &session,
+                WalletWatchOnlyScope::new(0, 1, 0).expect("scope")
+            ),
+            Err(WalletWatchOnlyOperationError::Session(
+                WalletSessionError::WrongSecretKind
+            ))
+        ));
+        drop(session);
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
     }
 }
