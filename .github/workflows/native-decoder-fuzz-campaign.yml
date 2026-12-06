@@ -1,0 +1,129 @@
+name: "Native decoder fuzz campaign (ENG-02)"
+
+# Long coverage-guided campaigns with a corpus that persists between runs.
+# Schedules only run from the default branch; until this file is on main,
+# the workflow is inert. Crashes fail the job and are uploaded as artifacts;
+# promote them with fuzz/promote_crash.sh after fixing the cause.
+on:
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Campaign length per target, in minutes"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-decoder-fuzz-campaign
+  cancel-in-progress: false
+
+jobs:
+  campaign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: tx_v3_bin
+            max_len: 400000
+          - target: p2p_message
+            max_len: 524288
+          - target: direct_getblock
+            max_len: 524288
+          - target: header_v3
+            max_len: 65536
+          - target: p2p_carriers
+            max_len: 131072
+          - target: p2p_sessions
+            max_len: 4096
+          - target: getblock_candidate
+            max_len: 2097152
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-06-15
+      MINUTES: ${{ github.event.inputs.minutes || '30' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Pinned nightly and cargo-fuzz
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/fuzz
+          git rev-parse HEAD | tee ci-evidence/fuzz/sha.txt
+          case "$MINUTES" in ''|*[!0-9]*) echo "minutes must be a positive integer" >&2; exit 2 ;; esac
+          if [[ ! "$MINUTES" =~ ^([1-9][0-9]?|100)$ ]]; then
+            echo "minutes must be an integer from 1 to 100 without leading zeroes" >&2
+            exit 2
+          fi
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo +1.91.0 install cargo-fuzz --version 0.13.1 --locked
+          test -f fuzz/Cargo.lock
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+
+      - name: Restore persistent corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-v1-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-v1-${{ matrix.target }}-
+
+      - name: Replay committed regressions
+        run: |
+          set -euo pipefail
+          fuzz/replay_regressions.sh ${{ matrix.target }} 2>&1 | tee ci-evidence/fuzz/regressions.log
+
+      - name: Seed and run campaign
+        run: |
+          set -euo pipefail
+          # Cold start or cache eviction: the corpus directory may not exist yet.
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          before=$(find fuzz/corpus/${{ matrix.target }} -type f | wc -l)
+          python3 fuzz/seed_corpus.py
+          echo "corpus before: ${before} restored" | tee ci-evidence/fuzz/corpus.txt
+          cargo fuzz run ${{ matrix.target }} -- \
+            -max_total_time=$((MINUTES * 60)) -max_len=${{ matrix.max_len }} \
+            -timeout=10 -rss_limit_mb=2048 -print_final_stats=1 \
+            2>&1 | tee ci-evidence/fuzz/campaign.log
+
+      - name: Minimize corpus
+        if: success()
+        run: |
+          set -euo pipefail
+          cargo fuzz cmin ${{ matrix.target }} -- -max_len=${{ matrix.max_len }} -rss_limit_mb=2048 \
+            2>&1 | tail -5 | tee ci-evidence/fuzz/cmin.log
+          echo "corpus after cmin: $(find fuzz/corpus/${{ matrix.target }} -type f | wc -l)" \
+            | tee -a ci-evidence/fuzz/corpus.txt
+
+      - name: Save persistent corpus
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-v1-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.target }} (${MINUTES} min)"
+            grep -E '^#[0-9]+[[:space:]]+DONE|^stat::|Done [0-9]+ runs' ci-evidence/fuzz/campaign.log | tail -8 || true
+            cat ci-evidence/fuzz/corpus.txt 2>/dev/null || true
+            ls fuzz/artifacts/${{ matrix.target }}/ 2>/dev/null | sed 's/^/crash artifact: /' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-campaign-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            ci-evidence/fuzz/
+            fuzz/artifacts/
+          retention-days: 30
+          if-no-files-found: warn
