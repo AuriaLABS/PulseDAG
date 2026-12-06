@@ -30,11 +30,11 @@ jobs:
           grep -Fq 'pub mod direct_getblock_response_channel_v1;' crates/pulsedag-p2p/src/messages.rs
           grep -Fq 'ResponseChannel<Vec<u8>>' crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::live inbound GetBlock protocol not authorized by this PR"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::live direct GetBlock outbound dispatch not authorized"
             exit 1
           fi

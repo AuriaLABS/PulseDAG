@@ -28,11 +28,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           grep -Fq 'ProtocolSupport::Inbound' crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unexpected production inbound GetBlock enablement"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unexpected production direct GetBlock sends"
             exit 1
           fi

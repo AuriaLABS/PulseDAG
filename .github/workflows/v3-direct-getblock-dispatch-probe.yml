@@ -29,11 +29,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           grep -Fq 'pub mod direct_getblock_dispatch_v1;' crates/pulsedag-p2p/src/messages.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unauthorized inbound direct GetBlock protocol"
             exit 1
           fi
-          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs; then
+          if grep -Fq '.direct_getblock.send_request(' crates/pulsedag-p2p/src/lib.rs crates/pulsedag-p2p/src/getblock.rs; then
             echo "::error::unauthorized live GetBlock dispatch"
             exit 1
           fi
