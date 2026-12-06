@@ -131,14 +131,66 @@ mod tests {
         assert_eq!(&message[42..], b"payload");
     }
 
+    fn d8_transaction(k: &Keys) -> pulsedag_core::types::Transaction {
+        use pulsedag_core::types::{OutPoint, Transaction, TxInput, TxOutput};
+        Transaction {
+            txid: String::new(),
+            version: pulsedag_core::TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: OutPoint {
+                    txid: "ab".repeat(32),
+                    index: 0,
+                },
+                public_key: k.public.clone(),
+                signature: String::new(),
+            }],
+            outputs: vec![TxOutput {
+                address: pulsedag_core::pq_address_from_commitment_v1(&[0x5a; 32]),
+                amount: 1,
+            }],
+            fee: 1,
+            nonce: 1,
+        }
+    }
+
     #[test]
-    fn domain_messages_cannot_be_transaction_messages() {
-        // Every v3 transaction message starts with u32 LE 28 and the bin1 tag.
-        let tx_prefix = 28u32.to_le_bytes();
+    fn domain_messages_cannot_be_transaction_or_reward_messages() {
+        // Compare against the real D8 preimages on main, not a remembered prefix.
+        let k = keys(5);
+        let binding =
+            pulsedag_core::ChainBindingV3::new("pulsedag-testnet-v3", [0xab; 32]).unwrap();
+        let tx_message = pulsedag_core::signing_message_v3(&d8_transaction(&k), &binding).unwrap();
         let message = hybrid_domain_message_v1(DOMAIN, &[]);
-        assert_ne!(&message[..4], &tx_prefix);
+        assert_ne!(message[..4], tx_message[..4]);
+        assert!(!tx_message.starts_with(&message));
         assert!(!DOMAIN.tag().starts_with(b"PulseDAG:unsigned-tx"));
         assert!(!DOMAIN.tag().starts_with(b"PulseDAG:reward-claim"));
+    }
+
+    #[test]
+    fn receipt_signature_never_authorizes_a_transaction() {
+        // Cross-protocol: a receipt signature over the exact tx message bytes as
+        // payload still signs a different message, so it cannot authorize the tx.
+        let k = keys(5);
+        let binding =
+            pulsedag_core::ChainBindingV3::new("pulsedag-testnet-v3", [0xab; 32]).unwrap();
+        let mut tx = d8_transaction(&k);
+        let tx_message = pulsedag_core::signing_message_v3(&tx, &binding).unwrap();
+        tx.inputs[0].signature =
+            sign_domain_message_hybrid_v1(DOMAIN, &tx_message, &k.public, &k.ed, &k.ml[..])
+                .unwrap();
+        assert!(pulsedag_core::verify_transaction_authorization_v3(&tx, &binding).is_err());
+        // And a real transaction signature is not a receipt signature.
+        tx.inputs[0].signature =
+            crate::tx_signing_v3::sign_transaction_input_v3(&tx, &binding, 0, &k.ed, &k.ml[..])
+                .unwrap();
+        pulsedag_core::verify_transaction_authorization_v3(&tx, &binding).unwrap();
+        assert!(!verify_domain_message_hybrid_v1(
+            DOMAIN,
+            &tx_message[4 + 28..],
+            &k.public,
+            &tx.inputs[0].signature
+        ));
     }
 
     #[test]
