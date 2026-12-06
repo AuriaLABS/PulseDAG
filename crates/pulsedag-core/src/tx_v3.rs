@@ -930,9 +930,8 @@ mod tests {
         // or a production DAG policy. Test each possible canonical winner.
         for (winner, loser, expected_fee) in [(&first, &second, 7), (&second, &first, 11)] {
             let mut view = initial.clone();
-            let fee =
-                apply_dormant_hybrid_utxo_spend_v3(winner, &binding, &mut view, &eligible, 2)
-                    .unwrap();
+            let fee = apply_dormant_hybrid_utxo_spend_v3(winner, &binding, &mut view, &eligible, 2)
+                .unwrap();
             assert_eq!(fee, expected_fee);
             let accepted = format!("{view:?}");
             assert!(
@@ -948,7 +947,10 @@ mod tests {
 
             assert_eq!(view.len(), 2);
             assert!(view.keys().all(|outpoint| outpoint.txid == winner.txid));
-            assert_eq!(view.values().map(|utxo| utxo.amount).sum::<u64>() + fee, 1257);
+            assert_eq!(
+                view.values().map(|utxo| utxo.amount).sum::<u64>() + fee,
+                1257
+            );
         }
     }
 

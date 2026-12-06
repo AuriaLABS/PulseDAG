@@ -41,4 +41,6 @@ jobs:
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_spend_binds_ownership_and_conserves_value ... ok' /tmp/hybrid-utxo.log
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_spend_applies_atomically_and_rejects_replay -- --exact --format pretty | tee /tmp/hybrid-atomic.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_spend_applies_atomically_and_rejects_replay ... ok' /tmp/hybrid-atomic.log
+          cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_charges_only_the_ordered_winner -- --exact --format pretty | tee /tmp/hybrid-conflict.log
+          grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_charges_only_the_ordered_winner ... ok' /tmp/hybrid-conflict.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings
