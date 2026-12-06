@@ -99,7 +99,30 @@ fn sign_with_randomness(
             inputs: tx.inputs.len(),
         })?;
     let message = signing_message_v3(tx, binding).map_err(encoding_error)?;
-    let keys = decode_hybrid_public_key_v1(&input.public_key).map_err(encoding_error)?;
+    sign_message_with_randomness(
+        &message,
+        &input.public_key,
+        ed25519_secret,
+        ml_dsa_65_secret,
+        fill_randomness,
+    )
+}
+
+/// Shared hybrid signer core: checks the Ed25519 key against `public_key_envelope`,
+/// signs `message` (hedged ML-DSA-65, RFC 8032 Ed25519, empty FIPS context), verifies
+/// the result with the consensus verifier and returns the `pqc1` signature envelope.
+///
+/// Crate-private: callers must supply bytes that already start with a
+/// length-prefixed PulseDAG domain (`signing_message_v3` or
+/// `hybrid_message_signing::hybrid_domain_message_v1`).
+pub(crate) fn sign_message_with_randomness(
+    message: &[u8],
+    public_key_envelope: &str,
+    ed25519_secret: &[u8; 32],
+    ml_dsa_65_secret: &[u8],
+    fill_randomness: impl FnOnce(&mut [u8; 32]) -> Result<(), ()>,
+) -> Result<String, TxSigningV3Error> {
+    let keys = decode_hybrid_public_key_v1(public_key_envelope).map_err(encoding_error)?;
 
     let ed_signing = SigningKey::from_bytes(ed25519_secret);
     let ed_public = ed_signing.verifying_key().to_bytes();
@@ -110,15 +133,15 @@ fn sign_with_randomness(
     let mut rnd = Zeroizing::new([0u8; 32]);
     fill_randomness(&mut rnd).map_err(|()| TxSigningV3Error::RandomnessUnavailable)?;
     let ml_signature =
-        ml_dsa_65::sign_with_rnd(ml_dsa_65_secret, &rnd, &message, HYBRID_AUTH_FIPS_CONTEXT)
+        ml_dsa_65::sign_with_rnd(ml_dsa_65_secret, &rnd, message, HYBRID_AUTH_FIPS_CONTEXT)
             .map_err(TxSigningV3Error::MlDsa)?;
-    let ed_signature = ed_signing.sign(&message).to_bytes();
+    let ed_signature = ed_signing.sign(message).to_bytes();
 
     let hybrid = HybridAuthSignature {
         ed25519: ed_signature,
         ml_dsa_65: ml_signature.to_vec(),
     };
-    if !verify_hybrid(&ed_public, &keys.ml_dsa_65, &message, &hybrid) {
+    if !verify_hybrid(&ed_public, &keys.ml_dsa_65, message, &hybrid) {
         return Err(TxSigningV3Error::SelfCheckFailed);
     }
     encode_hybrid_signature_v1(&ed_signature, &ml_signature).map_err(encoding_error)

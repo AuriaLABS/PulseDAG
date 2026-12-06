@@ -5,6 +5,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use pulsedag_core::{address_from_public_key, errors::PulseError, types::Address};
 pub use pulsedag_core::{hybrid_authorization, ml_dsa_65};
 
+pub mod hybrid_message_signing;
 pub mod tx_signing_v3;
 
 pub fn generate_keypair() -> (String, String, Address) {
