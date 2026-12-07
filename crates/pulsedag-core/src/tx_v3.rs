@@ -1209,14 +1209,18 @@ mod tests {
         let before = format!("{view:?}");
         for (previous_score, finalized) in [(7200, true), (7201, false)] {
             let eligible = eligibility(previous_score, finalized);
-            assert!(apply_dormant_hybrid_utxo_spend_v3(
-                &spend,
-                &binding,
-                &mut view,
-                &eligible,
-                previous_score + 1
-            )
-            .is_err());
+            // Fails for the intended reason: not yet eligible, not some later check.
+            assert_auth_failure(
+                apply_dormant_hybrid_utxo_spend_v3(
+                    &spend,
+                    &binding,
+                    &mut view,
+                    &eligible,
+                    previous_score + 1,
+                )
+                .map(|_| ()),
+                "ineligible input outpoint",
+            );
             assert_eq!(format!("{view:?}"), before);
         }
         let eligible = eligibility(7201, true);
@@ -1224,14 +1228,36 @@ mod tests {
         claim_spend.inputs[0].previous_output.txid = claim.txid;
         sign_input(&mut claim_spend, 0, &owner, &binding);
         claim_spend.txid = compute_txid_v3(&claim_spend, &binding).unwrap();
-        assert!(apply_dormant_hybrid_utxo_spend_v3(
-            &claim_spend,
-            &binding,
-            &mut view,
-            &eligible,
-            7202
-        )
-        .is_err());
+        assert_auth_failure(
+            apply_dormant_hybrid_utxo_spend_v3(&claim_spend, &binding, &mut view, &eligible, 7202)
+                .map(|_| ()),
+            "ineligible input outpoint",
+        );
+        assert_eq!(format!("{view:?}"), before);
+        // Even if the zero-valued claim outpoint were marked eligible, it never
+        // becomes a UTXO: only the settlement outpoint carries the subsidy.
+        let mut claim_eligible = eligible.clone();
+        claim_eligible.insert(claim_spend.inputs[0].previous_output.clone());
+        assert_auth_failure(
+            apply_dormant_hybrid_utxo_spend_v3(
+                &claim_spend,
+                &binding,
+                &mut view,
+                &claim_eligible,
+                7202,
+            )
+            .map(|_| ()),
+            "missing input outpoint",
+        );
+        assert_eq!(format!("{view:?}"), before);
+
+        // The signed reward spend is bound to this genesis: it does not authorize,
+        // and does not apply, under another one, even with the same view.
+        assert!(verify_transaction_authorization_v3(&spend, &foreign).is_err());
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&spend, &foreign, &mut view, &eligible, 7202)
+                .is_err()
+        );
         assert_eq!(format!("{view:?}"), before);
 
         let fee = apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
