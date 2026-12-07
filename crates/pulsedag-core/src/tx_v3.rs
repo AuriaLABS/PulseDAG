@@ -1360,14 +1360,8 @@ mod tests {
 
             let eligible = view.keys().cloned().collect::<BTreeSet<_>>();
             assert_auth_failure(
-                apply_dormant_hybrid_utxo_spend_v3(
-                    losing_child,
-                    &binding,
-                    &mut view,
-                    &eligible,
-                    3,
-                )
-                .map(|_| ()),
+                apply_dormant_hybrid_utxo_spend_v3(losing_child, &binding, &mut view, &eligible, 3)
+                    .map(|_| ()),
                 "ineligible input outpoint",
             );
             assert_eq!(format!("{view:?}"), accepted);
