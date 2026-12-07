@@ -31,7 +31,8 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
+          # Its only other consumer is the dormant stable-txid mempool index (PQ-04 §2.1 item 3).
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/tx_v3.rs"
           test "$(git grep -l apply_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
       - name: Exact candidate regression
         run: |
