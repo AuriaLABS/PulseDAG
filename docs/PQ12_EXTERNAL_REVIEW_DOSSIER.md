@@ -23,6 +23,13 @@ cite it.
 Later integrations (for example #1659, #1661) change this snapshot; refresh the table
 before hand-off and do not mix findings across snapshots.
 
+**Refreshing and checking.** `python3 -I scripts/pq12_review_snapshot.py --rev <commit>`
+prints this table for any commit. At hand-off, paste it and confirm with
+`--rev <commit> --check --require-snapshot`. On every change, the workflow
+`pq12-dossier-consistency` checks that the recorded snapshot describes its own commit
+exactly, and that every vector hash, file, test, script, fuzz target and workflow this
+dossier cites still exists at `HEAD`. It reads git objects only and builds nothing.
+
 ## 1. Scope
 
 In scope (on `main`):

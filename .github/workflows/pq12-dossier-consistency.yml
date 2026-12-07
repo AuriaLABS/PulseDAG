@@ -1,0 +1,80 @@
+name: "PQ-12 review dossier consistency (#1601)"
+
+# Keeps docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md truthful: the recorded review snapshot
+# must describe its own commit exactly, and every vector hash, file, test, script,
+# fuzz target and workflow the dossier cites must still exist. Python stdlib only;
+# no build, no network, no activation. No path filters: a rename anywhere in the
+# repository can break a citation.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  dossier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The recorded snapshot commit is older than HEAD.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Citations and vector hashes hold at this commit
+        run: python3 -I scripts/pq12_review_snapshot.py --check
+
+      - name: Recorded snapshot is self-consistent
+        run: python3 -I scripts/pq12_review_snapshot.py --rev snapshot --check --require-snapshot
+
+      - name: The check detects tampering
+        run: |
+          set -euo pipefail
+          d=docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md
+          # Each case edits one citation with a Python regex (group 1 kept, group 2
+          # replaced: hex values get their last digit flipped, names get a suffix).
+          tamper() { # label, regex, checker arguments
+            tmp=$(mktemp -d)
+            git worktree add -q --detach "$tmp" HEAD
+            python3 -I - "$tmp/$d" "$2" <<'PY'
+          import re, sys
+          path, pattern = sys.argv[1], sys.argv[2]
+          text = open(path, encoding="utf-8").read()
+          def edit(m):
+              old = m.group(2)
+              if re.fullmatch(r"[0-9a-f]+", old):
+                  new = old[:-1] + ("0" if old[-1] != "0" else "1")
+              else:
+                  new = old.replace(".", "_typo.", 1) if "." in old else old + "_typo"
+              return m.group(1) + new
+          out, n = re.subn(pattern, edit, text, count=1, flags=re.M)
+          if n != 1:
+              sys.exit(f"tamper pattern matched {n} times: {pattern}")
+          open(path, "w", encoding="utf-8").write(out)
+          PY
+            git -C "$tmp" -c user.name=ci -c user.email=ci@invalid commit -q -am "tamper: $1"
+            rev=$(git -C "$tmp" rev-parse HEAD)
+            if python3 -I scripts/pq12_review_snapshot.py --dossier-rev "$rev" $3 > "$tmp.log" 2>&1; then
+              echo "::error::tamper '$1' was not detected"; cat "$tmp.log"; exit 1
+            fi
+            echo "detected: $1 -> $(grep ERROR "$tmp.log" | head -1)"
+            git worktree remove --force "$tmp"
+          }
+          tamper "vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check"
+          tamper "renamed exact test" '(--exact tx_v3_bin::tests::)(golden_d9_signature_message)' "--check"
+          tamper "missing scope file" '(, `)(hybrid_signing\.rs)' "--check"
+          tamper "missing script" '(python3 -I )(scripts/pq04_witness_root_golden\.py)' "--check"
+          tamper "wrong snapshot tree" '^(\| Tree \| `)([0-9a-f]{40})' "--rev snapshot --check --require-snapshot"
