@@ -2,23 +2,18 @@ name: "PQ-04 hybrid mempool by stable txid (DORMANT, #1601)"
 
 # PQ-04 §2.1 item 3: a dormant, in-memory index of hybrid v3 spends keyed by the
 # stable txid, with bounded witness variants and attempted-authorization charging.
-# No runtime, RPC, P2P or ChainState consumer may exist.
+# No runtime, RPC, P2P or ChainState consumer may exist. The guard searches every
+# Rust file in the repository, including the module path used for indirect calls.
 
 on:
+  # No path filters: a consumer added only in another crate (daemon, RPC, P2P)
+  # must still trip the containment guard.
   pull_request:
     branches:
       - main
-    paths:
-      - "crates/pulsedag-core/**"
-      - "Cargo.lock"
-      - ".github/workflows/pq04-hybrid-mempool-stable-txid.yml"
   push:
     branches:
       - main
-    paths:
-      - "crates/pulsedag-core/**"
-      - "Cargo.lock"
-      - ".github/workflows/pq04-hybrid-mempool-stable-txid.yml"
   workflow_dispatch:
 
 permissions:
@@ -51,6 +46,9 @@ jobs:
           # Only the module declaration; no re-export.
           test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ':!crates/pulsedag-core/src/hybrid_mempool_v3.rs')" = "crates/pulsedag-core/src/lib.rs"
           test "$(git grep -c 'hybrid_mempool_v3' -- crates/pulsedag-core/src/lib.rs)" = "crates/pulsedag-core/src/lib.rs:1"
+          # Repeat the dormant validator guard here, where it runs on every change.
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/tx_v3.rs"
+          test "$(git grep -l apply_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
       - name: Require the named tests to run and pass
         run: |
           set -euo pipefail
