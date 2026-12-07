@@ -83,7 +83,7 @@ mining or storage.
 |---|---|---|
 | D1 | Pure ML-DSA-65, empty FIPS context; the domain lives inside the message. Keeps backends without context support (aws-lc-rs) interchangeable. | `hybrid_authorization.rs` |
 | D2 | `ChainBindingV3` = chain id (1..64 bytes) + non-zero 32-byte genesis hash. | `tx_v3.rs` |
-| D3 | Version bound in the signed bytes; revised by D8 (`version` field of the `bin1` preimage). | `tx_v3_bin.rs` |
+| D3 | Version bound in the signed bytes; revised by D8: first field of the wire, and in the identity preimage after `lp(domain) ‖ lp(chain_id) ‖ genesis_hash`. | `tx_v3_bin.rs` |
 | D4 | txid over unsigned bytes, wtxid over signed wire. | `tx_v3_bin.rs` |
 | D5 | Canonical signature bytes; superseded by D8 for consensus bytes. Still current: Ed25519 `verify_strict`, ML-DSA hint canonicity, AND only. | `hybrid_authorization.rs`, `tx_v3_bin.rs` |
 | D6 | Ed25519 checked first, ML-DSA skipped on failure (cost bound; inputs are public). | `hybrid_authorization.rs` |
