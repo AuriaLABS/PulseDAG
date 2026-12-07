@@ -1209,14 +1209,18 @@ mod tests {
         let before = format!("{view:?}");
         for (previous_score, finalized) in [(7200, true), (7201, false)] {
             let eligible = eligibility(previous_score, finalized);
-            assert!(apply_dormant_hybrid_utxo_spend_v3(
-                &spend,
-                &binding,
-                &mut view,
-                &eligible,
-                previous_score + 1
-            )
-            .is_err());
+            // Fails for the intended reason: not yet eligible, not some later check.
+            assert_auth_failure(
+                apply_dormant_hybrid_utxo_spend_v3(
+                    &spend,
+                    &binding,
+                    &mut view,
+                    &eligible,
+                    previous_score + 1,
+                )
+                .map(|_| ()),
+                "ineligible input outpoint",
+            );
             assert_eq!(format!("{view:?}"), before);
         }
         let eligible = eligibility(7201, true);
@@ -1224,14 +1228,36 @@ mod tests {
         claim_spend.inputs[0].previous_output.txid = claim.txid;
         sign_input(&mut claim_spend, 0, &owner, &binding);
         claim_spend.txid = compute_txid_v3(&claim_spend, &binding).unwrap();
-        assert!(apply_dormant_hybrid_utxo_spend_v3(
-            &claim_spend,
-            &binding,
-            &mut view,
-            &eligible,
-            7202
-        )
-        .is_err());
+        assert_auth_failure(
+            apply_dormant_hybrid_utxo_spend_v3(&claim_spend, &binding, &mut view, &eligible, 7202)
+                .map(|_| ()),
+            "ineligible input outpoint",
+        );
+        assert_eq!(format!("{view:?}"), before);
+        // Even if the zero-valued claim outpoint were marked eligible, it never
+        // becomes a UTXO: only the settlement outpoint carries the subsidy.
+        let mut claim_eligible = eligible.clone();
+        claim_eligible.insert(claim_spend.inputs[0].previous_output.clone());
+        assert_auth_failure(
+            apply_dormant_hybrid_utxo_spend_v3(
+                &claim_spend,
+                &binding,
+                &mut view,
+                &claim_eligible,
+                7202,
+            )
+            .map(|_| ()),
+            "missing input outpoint",
+        );
+        assert_eq!(format!("{view:?}"), before);
+
+        // The signed reward spend is bound to this genesis: it does not authorize,
+        // and does not apply, under another one, even with the same view.
+        assert!(verify_transaction_authorization_v3(&spend, &foreign).is_err());
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&spend, &foreign, &mut view, &eligible, 7202)
+                .is_err()
+        );
         assert_eq!(format!("{view:?}"), before);
 
         let fee = apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
@@ -1249,6 +1275,108 @@ mod tests {
                 .is_err()
         );
         assert_eq!(format!("{view:?}"), after);
+    }
+
+    #[test]
+    fn dormant_hybrid_conflict_replay_rejects_losing_descendants() {
+        use crate::types::Utxo;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let binding = testnet();
+        let (mut first, a, b) = signed_tx();
+        let address_a = crate::pqc::address_from_hybrid_public_key_v1(&a.public_key).unwrap();
+        let address_b = crate::pqc::address_from_hybrid_public_key_v1(&b.public_key).unwrap();
+        first.outputs[0].address = address_a.clone();
+        first.outputs[1].address = address_b.clone();
+        let mut second = first.clone();
+        second.nonce += 1;
+        second.fee += 4;
+        second.outputs[0].amount -= 4;
+        let sign = |tx: &mut Transaction| {
+            sign_input(tx, 0, &a, &binding);
+            sign_input(tx, 1, &b, &binding);
+            tx.txid = compute_txid_v3(tx, &binding).unwrap();
+        };
+        sign(&mut first);
+        sign(&mut second);
+        let descendant = |parent: &Transaction, fee: u64| {
+            let mut child = parent.clone();
+            child.nonce += 10;
+            child.fee = fee;
+            child.outputs[0].amount -= fee;
+            for (index, input) in child.inputs.iter_mut().enumerate() {
+                input.previous_output = OutPoint {
+                    txid: parent.txid.clone(),
+                    index: u32::try_from(index).unwrap(),
+                };
+            }
+            sign(&mut child);
+            child
+        };
+        let first_child = descendant(&first, 3);
+        let second_child = descendant(&second, 5);
+        let ids = [&first, &second, &first_child, &second_child]
+            .into_iter()
+            .map(|tx| tx.txid.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids.len(), 4);
+
+        let mut opening = BTreeMap::new();
+        for (index, address, amount) in [(0, address_a, 1000), (1, address_b, 257)] {
+            let outpoint = first.inputs[index].previous_output.clone();
+            opening.insert(
+                outpoint.clone(),
+                Utxo {
+                    outpoint,
+                    address,
+                    amount,
+                    coinbase: false,
+                    height: 1,
+                },
+            );
+        }
+        let opening_debug = format!("{opening:?}");
+        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &opening).unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &opening).unwrap();
+
+        // Replay each fixture-supplied branch order from the same opening view.
+        // This does not derive DAG order, finality or a durable rollback.
+        for (winner, loser, child, losing_child, expected_fees) in [
+            (&first, &second, &first_child, &second_child, 10),
+            (&second, &first, &second_child, &first_child, 16),
+        ] {
+            let mut view = opening.clone();
+            let eligible = view.keys().cloned().collect::<BTreeSet<_>>();
+            let winner_fee =
+                apply_dormant_hybrid_utxo_spend_v3(winner, &binding, &mut view, &eligible, 2)
+                    .unwrap();
+            let accepted = format!("{view:?}");
+            assert_auth_failure(
+                apply_dormant_hybrid_utxo_spend_v3(loser, &binding, &mut view, &eligible, 2)
+                    .map(|_| ()),
+                "missing input outpoint",
+            );
+            assert_eq!(format!("{view:?}"), accepted);
+
+            let eligible = view.keys().cloned().collect::<BTreeSet<_>>();
+            assert_auth_failure(
+                apply_dormant_hybrid_utxo_spend_v3(losing_child, &binding, &mut view, &eligible, 3)
+                    .map(|_| ()),
+                "ineligible input outpoint",
+            );
+            assert_eq!(format!("{view:?}"), accepted);
+            let child_fee =
+                apply_dormant_hybrid_utxo_spend_v3(child, &binding, &mut view, &eligible, 3)
+                    .unwrap();
+            assert_eq!(winner_fee + child_fee, expected_fees);
+            assert_eq!(view.len(), 2);
+            assert!(view.keys().all(|outpoint| outpoint.txid == child.txid));
+            assert_eq!(
+                view.values().map(|utxo| utxo.amount).sum::<u64>() + expected_fees,
+                1257
+            );
+            assert_eq!(format!("{opening:?}"), opening_debug);
+        }
     }
 
     #[test]
