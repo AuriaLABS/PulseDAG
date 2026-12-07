@@ -103,8 +103,10 @@ bandwidth envelope.
 4. **Price attempted work.** A peer that relays a block or transaction failing
    authorization is charged the authorizations attempted. Per-peer and global budgets
    of attempted authorizations per time window decide throttling and disconnection.
-5. **Mempool uses the same per-transaction caps** and admits by a weight that prices
-   authorizations as well as bytes (fee proposal to follow under PQ-10).
+5. **Mempool uses the same per-transaction caps and keeps pricing by canonical
+   bytes** (section 7): with fixed 5,394-byte input records, the per-byte fee already
+   charges every authorization for at least 5,394 bytes, so no separate
+   authorization weight is needed while that holds.
 6. **Merge-set and closure work.** Per-block caps do not bound total work. GHOSTDAG
    `k` bounds the blue anticone, not the number of red blocks nor all merge-set work.
    Validation and replay therefore need an explicit **aggregate budget over the
@@ -112,6 +114,29 @@ bandwidth envelope.
    and duplicate work), enforced by deterministic counts. Scheduling of that work may
    be bounded by local resources, but consensus validity must never depend on wall
    clock time.
+
+## 7. Mempool pricing of authorizations (rule 5)
+
+The live mempool policy (`mempool_v3`, `accept.rs`, fee estimation RPC) charges a fee
+rate per 1,000 canonical bytes; for v3 the size is the exact D8 wire length. Nothing
+here changes it. The question was whether hybrid authorizations need a separate
+weight term. They do not, under D8 and D9:
+
+- every authorization comes with exactly one 5,394-byte input record, so bytes and
+  authorizations grow together. A 1-input, 2-output transaction is 5,500 bytes, 98 %
+  of them in the input record;
+- the byte cap already implies an authorization cap: 786,432 bytes fit at most 145
+  input records, so the 128-authorization cap binds only slightly earlier. Both caps
+  stay, so that each remains valid if record sizes change;
+- authorization CPU is about 76 µs per KiB of input (410 µs / 5,394 bytes on the
+  reference host), the same for every spend, so a per-byte fee is proportional to
+  CPU as well as to bandwidth and storage.
+
+Revisit this if input records stop carrying a full ML-DSA-65 signature and public key
+(for example aggregated or compressed signatures, or a public key referenced instead
+of carried): then bytes would understate CPU, and the fee weight would need an
+explicit authorization term. Invalid work is not priced by fees, because it pays
+none; rule 4 (attempted-work budgets per peer and globally) covers it.
 
 ## 6. Evidence still required before freezing
 
