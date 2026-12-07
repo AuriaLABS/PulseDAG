@@ -7,6 +7,22 @@ hardest. PQ-12 stays open until an independent reviewer reports and findings are
 closed. Public testnet and mainnet remain NO-GO, monetary mining OFF, contracts
 INACTIVE; all v3 paths below are dormant.
 
+## 0. Review snapshot
+
+Reviewers review one exact snapshot. This section is updated at hand-off; findings
+cite it.
+
+| Item | Value |
+|---|---|
+| Commit (`main`) | `d126f9db4c3dfbb6d3ba7e5d6d67fd33e87971ed` |
+| Tree | `4d276ae1cd70527f2984f7ceb3ed62fe2a1803aa` |
+| `Cargo.lock` SHA-256 | `766c6de374e0c9007477d29612fbfbab999912a16c6758b2106c15c60d17361a` |
+| Toolchain | `rust-toolchain.toml`: Rust `1.91.0`, profile `minimal` |
+| CI targets | `x86_64-unknown-linux-gnu` (ubuntu-24.04), `x86_64-pc-windows-msvc` (windows-latest) |
+
+Later integrations (for example #1659, #1661) change this snapshot; refresh the table
+before hand-off and do not mix findings across snapshots.
+
 ## 1. Scope
 
 In scope (on `main`):
@@ -26,6 +42,20 @@ In scope (on `main`):
 Out of scope: the proof-of-work function, GHOSTDAG ordering, P2P transport, storage,
 the legacy `pulse1` Ed25519 path, smart contracts.
 
+**Layers, kept distinct.** Not every signature check applies UTXO rules, and none of
+these paths has authority on a live network:
+
+| Layer | What it checks | What it does not check |
+|---|---|---|
+| `verify_hybrid` (primitive) | both signatures over given bytes and keys | message construction, ownership, value |
+| `verify_transaction_authorization_v3` | D9 message, per-input hybrid signature, structure | UTXO ownership, value, eligibility, resources |
+| `validate_/apply_dormant_hybrid_utxo_spend_v3` | ownership by address commitment, value, eligibility set, atomic apply | DAG finality, maturity, durable state (caller obligations) |
+| Witness root and body budget | identities, record sizes and counts | signatures |
+| Checkpoint verifier (PQ-08) | hybrid signature against externally pinned keys | consensus; a valid signature establishes nothing by itself |
+
+All of them are dormant: test-only or offline, not wired into admission, relay,
+mining or storage.
+
 ## 2. Construction in one page
 
 - **Keys.** A hybrid key is an Ed25519 key and an ML-DSA-65 key. The public envelope
@@ -41,8 +71,9 @@ the legacy `pulse1` Ed25519 path, smart contracts.
 - **Identities.** `txid = SHA-256(P)` (stable across re-signing);
   `wtxid = SHA-256(lp("PulseDAG:tx:v3:bin1") ‖ binding ‖ wire)`.
 - **Verification (AND).** Ed25519 `verify_strict` first; on success, ML-DSA-65 pure
-  external verification with an **empty** FIPS 204 context. Both must pass. Ownership
-  (address commitment of the input key) and value are checked before any signature.
+  external verification with an **empty** FIPS 204 context. Both must pass. In the
+  dormant spend path, ownership (address commitment of the input key) and value are
+  checked before any signature (see the layers in section 1).
 - **Signing.** Hedged ML-DSA-65 with 32 fresh OS-RNG bytes per signature (refused if
   the RNG fails), RFC 8032 Ed25519, and sign-then-verify before returning.
 
@@ -52,21 +83,30 @@ the legacy `pulse1` Ed25519 path, smart contracts.
 |---|---|---|
 | D1 | Pure ML-DSA-65, empty FIPS context; the domain lives inside the message. Keeps backends without context support (aws-lc-rs) interchangeable. | `hybrid_authorization.rs` |
 | D2 | `ChainBindingV3` = chain id (1..64 bytes) + non-zero 32-byte genesis hash. | `tx_v3.rs` |
+| D3 | Version bound in the signed bytes; revised by D8 (`version` field of the `bin1` preimage). | `tx_v3_bin.rs` |
 | D4 | txid over unsigned bytes, wtxid over signed wire. | `tx_v3_bin.rs` |
+| D5 | Canonical signature bytes; superseded by D8 for consensus bytes. Still current: Ed25519 `verify_strict`, ML-DSA hint canonicity, AND only. | `hybrid_authorization.rs`, `tx_v3_bin.rs` |
 | D6 | Ed25519 checked first, ML-DSA skipped on failure (cost bound; inputs are public). | `hybrid_authorization.rs` |
+| D7 | Carriage and mempool bytes; revised: D8 wire, mempool keyed by stable txid with witness variants (**open**). | — |
 | D8 | Single tagged binary codec (`bin1`), exact-length decoding, fixed record sizes. | `tx_v3_bin.rs` |
 | §2.1 | Reward claim as a separate fixed 65-byte record with its own domain; the spend parser never accepts it. | `tx_v3_bin.rs` |
 | D9 | Sign a fixed 100-byte digest message instead of the preimage (removes quadratic hashing). | `tx_v3_bin.rs`, `tx_v3.rs` |
-| W1/W2/W4 | Ed25519 by SLIP-0010; ML-DSA seed `xi` from an **independent** hardened HMAC-SHA512 chain (label `"PulseDAG ml-dsa-65 seed v1"`), then `KeyGen_internal(xi)`. Path version `2'`. | `wallet/src/hybrid.rs` |
+| W1 | Hybrid keys only from seed keystores (v2); no ML-DSA secret stored. | `wallet/src/hybrid.rs` |
+| W2/W4 | Ed25519 by SLIP-0010; ML-DSA seed `xi` from an **independent** hardened HMAC-SHA512 chain (label `"PulseDAG ml-dsa-65 seed v1"`), then `KeyGen_internal(xi)`. Path version `2'`. | `wallet/src/hybrid.rs` |
+| W3 | Hedged ML-DSA-65 with OS randomness, refused on RNG failure; sign-then-verify; no API signs arbitrary bytes. | `tx_signing_v3.rs`, `hybrid_signing.rs` |
 | W5 | Backup receipt v2: hybrid signature under a closed, non-transaction domain. | `hybrid_message_signing.rs` |
 | W6 | `pulseq1` Bech32m addresses with a full 256-bit commitment. | `pqc.rs`, `bech32m.rs` |
+| W7 | Keystore metadata; implemented as watch-only manifest version 2. | `wallet/src/watch_only.rs` |
 
-Full text of the decisions: `docs/PQ04_CANONICAL_V3_AUTHORIZATION.md` (#1608) and
-`docs/PQ05_HYBRID_WALLET.md` (#1609).
+Current status of every decision: `docs/PQ_DECISIONS.md` (#1662). Full rationale, as
+history, at immutable commits: PQ-04 `e365462a36607a167e4aefb06eb4758f1fa0a05b`
+(#1608) and PQ-05 `b3e75554c4af79f421b75e194d2f1c2398dbae13` (#1609).
 
 ## 4. Domain separation
 
-Every signed or hashed message starts with its own length-prefixed tag:
+Every signed or hashed message starts with its own length-prefixed tag, **except** the
+address commitment, which hashes the raw tag `PulseDAG:pq-address:v1` without a
+length prefix (it is never signed):
 
 | Use | Framing and tag | First bytes |
 |---|---|---|
@@ -89,23 +129,52 @@ versa (`hybrid_message_signing.rs`).
 
 ## 6. Evidence and how to reproduce
 
-| Evidence | Command or location |
-|---|---|
-| NIST ACVP keyGen, sigGen, sigVer (external pure) | `cargo test -p pulsedag-crypto --test ml_dsa_65_acvp` |
-| Wycheproof ML-DSA-65 verify and sign-from-seed | `cargo test -p pulsedag-crypto --test ml_dsa_65_wycheproof` |
-| D8 wire, txid, wtxid golden | `tx_v3_bin::tests::golden_d8_vector` |
-| D9 signed-message golden (Python stdlib) | `python3 scripts/pq04_d9_signature_message_golden.py` |
-| Witness-root golden (Python stdlib) | `python3 scripts/pq04_witness_root_golden.py` |
-| Hybrid AND negatives (downgrade, weak key, context, malformed) | `hybrid_authorization::tests` |
-| Old-domain, cross-chain, cross-genesis rejection | `tx_v3::tests` |
-| Fuzzing of the D8 decoder | `fuzz/fuzz_targets/tx_v3_bin.rs` |
-| Cost and linearity on Linux and Windows | workflow `pq10-hybrid-authorization-cost` |
+Run everything with the pinned toolchain and `--locked` from the snapshot of
+section 0.
 
-Author-run comparisons not kept in the repository (re-runnable on request): ML-DSA-65
-against the `ml-dsa` crate and aws-lc (0 discrepancies on the vectors above), Bech32m
-against `bech32` (0 discrepancies), and 200,000 random D8 mutations (no panics, exact
-round trips). Independent Python re-computations of the D8, D9, reward and witness
-vectors were also done by a second author (ChatGPT) on the PRs.
+| Evidence | Command |
+|---|---|
+| NIST ACVP keyGen, sigGen, sigVer (external pure) | `cargo test --locked -p pulsedag-crypto --test ml_dsa_65_acvp` |
+| Wycheproof ML-DSA-65 verify and sign-from-seed | `cargo test --locked -p pulsedag-crypto --test ml_dsa_65_wycheproof` |
+| D8 wire, txid, wtxid golden | `cargo test --locked -p pulsedag-core --lib -- --exact tx_v3_bin::tests::golden_d8_vector` |
+| D9 signed-message golden | `cargo test --locked -p pulsedag-core --lib -- --exact tx_v3_bin::tests::golden_d9_signature_message` and `python3 -I scripts/pq04_d9_signature_message_golden.py` |
+| Witness-root golden | `cargo test --locked -p pulsedag-core --lib -- --exact block_envelope_v3::tests::hybrid_witness_root_matches_independent_golden` and `python3 -I scripts/pq04_witness_root_golden.py` |
+| Hybrid AND negatives (downgrade, weak key, context, malformed) | `cargo test --locked -p pulsedag-core --lib hybrid_authorization::tests` |
+| Old-domain, cross-chain, cross-genesis, UTXO rejection | `cargo test --locked -p pulsedag-core --lib tx_v3::tests` |
+| Receipt and transaction domain separation | `cargo test --locked -p pulsedag-crypto --lib hybrid_message_signing` |
+| D8 decoder fuzzing | `fuzz/fuzz_targets/tx_v3_bin.rs` (cargo-fuzz) |
+| Cost and linearity, Linux and Windows | workflow `pq10-hybrid-authorization-cost` |
+
+Vector files (SHA-256 at the snapshot):
+
+| File (`crates/pulsedag-crypto/tests/vectors/`) | SHA-256 |
+|---|---|
+| `ml_dsa_65_keygen.json` | `d893d6ca7b6ec4cbdb84706659cb161710f3051ed82b9cab81b57e1f50778195` |
+| `ml_dsa_65_siggen_external_pure.json` | `1c2d56f3861907bee01075ea598b6b37bb530e88ddad391519715b614620a082` |
+| `ml_dsa_65_sigver_external_pure.json` | `a0997ebc4e662eec6eea1d16ea3c3ea696785ddf4efbc1c5c4e4eec5b062be51` |
+| `wycheproof_ml_dsa_65_sign_seed.json` | `398c165c0fbaeaf310f1761f1b47d566e9390215baa0ab22a5ab5b26541e2abd` |
+| `wycheproof_ml_dsa_65_verify.json` | `8cb8ec16c9478ec0046bb3b57b94323dc408836c9b7af261c836ea4100a747f8` |
+
+CI runs on the snapshot commit (push to `main`):
+
+| Workflow | Run / jobs | Result |
+|---|---|---|
+| PQ-04 D9 / PQ-10 hybrid authorization cost | run `47805934956`, jobs `146583732179` (Linux), `146583732489` (Windows) | success |
+| Native v3 hybrid UTXO spend (dormant) | run `47805935035`, job `146583731670` | success |
+| PQ-02/03 ML-DSA-65 vectors and hybrid authorization | run `47805935304`, jobs `146583732606` (Windows), `146583733051` (Linux) | Windows success; Linux still queued when this was written, refresh at hand-off |
+
+**Not reproducible from the snapshot alone.** These were run by the authors outside
+the repository and are reported, not shipped:
+
+- ML-DSA-65 against the `ml-dsa` crate and aws-lc on the vector sets above
+  (0 discrepancies; author: Claude);
+- Bech32m against the `bech32` crate (0 discrepancies; author: Claude);
+- 200,000 random D8 mutations (no panics, exact round trips; author: Claude);
+- independent Python re-computations of the D8, D9, reward and witness-root vectors
+  (author: ChatGPT, on the PRs).
+
+They cover only the listed vectors and mutation strategies, were run by the same two
+agents who wrote the code, and do not replace an independent implementation or review.
 
 ## 7. Known limitations and risks
 
@@ -143,8 +212,20 @@ vectors were also done by a second author (ChatGPT) on the PRs.
 8. Anything in the `fips204 =0.5.0` version, its use of the pure external interface,
    or its key and signature parsing that should block mainnet?
 
-## 9. Not claimed
+## 9. Findings checklist (for the reviewer)
 
-No independent review has taken place. No formal verification, FIPS validation or
-side-channel evaluation exists. Nothing here activates a network, monetary mining or
+One row per finding; the snapshot of section 0 is the reference.
+
+| Id | Severity (critical / high / medium / low / info) | Component and file | Finding | Remediation PR | Revalidation evidence (commit, test or job) | Status |
+|---|---|---|---|---|---|---|
+| R-1 | | | | | | open |
+
+A finding closes only when its remediation is on `main` and the reviewer, or a second
+independent reviewer, confirms the revalidation evidence on the new snapshot.
+
+## 10. Not claimed
+
+No independent review has taken place. The joint work of the two implementing agents
+(Claude and ChatGPT) is not an audit or a certification. No formal verification,
+FIPS validation or side-channel evaluation exists. Nothing here activates a network, monetary mining or
 contracts.
