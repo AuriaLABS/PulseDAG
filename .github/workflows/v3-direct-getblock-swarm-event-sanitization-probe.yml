@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/sync_state.rs
       - crates/pulsedag-p2p/src/getblock.rs
       - .github/workflows/v3-direct-getblock-swarm-event-sanitization-probe.yml
   workflow_dispatch:

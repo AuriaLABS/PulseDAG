@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/sync_state.rs
       - crates/pulsedag-p2p/src/getblock.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
       - .github/workflows/v3-direct-getblock-noise-failure-local-cleanup.yml
