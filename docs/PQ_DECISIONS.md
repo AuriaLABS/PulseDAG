@@ -10,7 +10,8 @@ immutable commits:
   `b3e75554c4af79f421b75e194d2f1c2398dbae13` (#1609).
 
 Where this register and those texts disagree, **this register is current**; the
-proposal texts are kept as history. Code references are to `main` at `d126f9d`.
+proposal texts are kept as history. Code references are to `main` at
+`d126f9db4c3dfbb6d3ba7e5d6d67fd33e87971ed`.
 
 None of this is a protocol freeze. Public testnet and mainnet are NO-GO, monetary
 mining is OFF, contracts are INACTIVE, and every v3 path below is dormant. The
@@ -45,7 +46,7 @@ independent PQC review (PQ-12) is still required.
 |---|---|---|---|
 | W1 | Hybrid keys only from seed keystores (v2); no ML-DSA secret stored, re-derived on unlock. | Implemented | #1612 |
 | W2 | Independent derivation trees: Ed25519 by SLIP-0010; ML-DSA seed from a hardened HMAC-SHA512 chain with label `"PulseDAG ml-dsa-65 seed v1"`, then `KeyGen_internal`; path version `2'`. Golden vectors included. | Implemented | #1612 |
-| W3 | Hedged ML-DSA-65 with OS randomness (refused on RNG failure), sign-then-verify. **Revised:** the only non-transaction hybrid signature is W5's, under a closed domain enum; no API signs arbitrary bytes. | Implemented | #1616 and #1634 via #1637; #1641 |
+| W3 | Hedged ML-DSA-65 with OS randomness (refused on RNG failure), sign-then-verify. **Revised:** within the wallet signing API, the only non-transaction hybrid signature is W5's backup receipt, under a closed domain enum; no wallet API signs arbitrary bytes. PQ-08 checkpoint signatures are outside the wallet, with their own domain and trust boundary (externally pinned keys). | Implemented | #1616 and #1634 via #1637; #1641 |
 | W4 | Zeroization of seeds, chain intermediates and secrets; redacted `Debug`; documented limit on by-value copies. | Implemented | #1612 |
 | W5 | Backup by mnemonic; backup verification receipt v2 signed by the hybrid anchor under `PulseDAG:wallet-backup-verification:v2`; watch-only manifests carry hybrid envelopes. | Implemented | #1612, #1641 |
 | W6 | `pulseq1` addresses in **Bech32m** (HRP `pulseq`, version 0, SHA3-256 commitment). **Supersedes** the first-written `pulseq1` + 64 hex form. | Implemented | #1611 |
@@ -57,8 +58,8 @@ independent PQC review (PQ-12) is still required.
 |---|---|---|---|
 | PQ-07 | Reward claims and all new v3 outputs require canonical `pulseq1`; classical `pulse1` outputs have no v3 encoding. Maturity, fees and supply proofs remain. | Implemented (encoding); proofs Open | #1615, #1618; maturity tests #1656 |
 | PQ-08 | Dormant hybrid checkpoint verifier against externally pinned keys, own domain. | Implemented (dormant) | #1642 |
-| PQ-10 | Provisional working values: 128 hybrid authorizations, 786,432 canonical record bytes, 1,024 outputs and 129 records per block at 500 ms (reward claim included); counted before decoding. Chosen under owner delegation, **not adopted network parameters**. | Open | #1647; proposal #1655 |
-| PQ-12 | Independent PQC-specific cryptographic review before mainnet. | Open | dossier #1658 (preparation only) |
+| PQ-10 | Provisional working values: 128 hybrid authorizations, 786,432 canonical record bytes, 1,024 outputs and 129 records per block at 500 ms (reward claim included). Today they are checked from counts by the offline witness-root inspection of already constructed transactions, before encoding; this is not wire-ingress or allocator protection. Chosen under owner delegation, **not adopted network parameters**; the proposal is non-normative. | Open | #1647; proposal #1655 (non-normative) |
+| PQ-12 | Independent PQC-specific cryptographic review before mainnet. | Open | dossier #1658 (preparation only, non-normative) |
 
 ## Changing this register
 
