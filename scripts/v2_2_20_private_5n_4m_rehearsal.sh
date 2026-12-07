@@ -69,6 +69,7 @@ declare -A NODE_READINESS_SCHEMA_OK NODE_READINESS_STATUS NODE_ORDERED_DAG_TIP N
 declare -A NODE_STATE_ROOT NODE_ACCEPTED_HASH_SET_DIGEST NODE_STORAGE_MEMORY_COUNT NODE_STORAGE_PERSISTED_COUNT NODE_STORAGE_MEMORY_DIGEST NODE_STORAGE_PERSISTED_DIGEST NODE_STORAGE_COHERENT NODE_STORAGE_ONLY_HASHES NODE_MEMORY_ONLY_HASHES NODE_STORAGE_MISMATCH_SOURCE NODE_CHECKS_GENERATION NODE_CHECKS_DIGEST
 declare -A NODE_NETWORK_GAPS NODE_STORAGE_GAPS NODE_SELECTED_SEGMENT_REQUESTED NODE_SELECTED_SEGMENT_RECEIVED NODE_SELECTED_SEGMENT_APPLIED NODE_CORRELATED_REQUEST_COUNTERS
 declare -A PRE_NODE_HEIGHT PRE_NODE_TIP PRE_NODE_ORPHANS PRE_NODE_MISSING_PARENTS PRE_NODE_SYNC_STATE PRE_NODE_PEERS
+declare -A NODE_UNIQUE_BLOCK_SHED PRE_NODE_UNIQUE_BLOCK_SHED PRE_NODE_PENDING_BLOCK_REQUESTS
 FAIL_REASONS=()
 FAIL_CLASSES=()
 WARNINGS=()
@@ -812,6 +813,8 @@ collect_final_state(){
     NODE_MISSING_PARENT_REQUESTS_SENT[$i]="$(jq -r '.data.missing_parent_requests_sent // .data.network_counters.missing_parent_requests_sent // .data.sync_counters.missing_parent_requests_sent // .missing_parent_requests_sent // 0' "$OUT_DIR/endpoints/n${i}-sync-status-final.json" 2>/dev/null || echo 0)"
     NODE_MISSING_PARENT_RESPONSES_RECEIVED[$i]="$(jq -r '.data.missing_parent_responses_received // .data.network_counters.missing_parent_responses_received // .data.sync_counters.missing_parent_responses_received // .missing_parent_responses_received // 0' "$OUT_DIR/endpoints/n${i}-sync-status-final.json" 2>/dev/null || echo 0)"
     NODE_PEER_RECOVERY_SUCCESS_COUNT[$i]="$(jq -r '.data.peer_recovery_success_count // .peer_recovery_success_count // 0' "$OUT_DIR/endpoints/n${i}-p2p-status-final.json" "$OUT_DIR/endpoints/n${i}-sync-status-final.json" 2>/dev/null | head -n1 || echo 0)"
+    # Absent on binaries that predate the unique-block budget: "unavailable".
+    NODE_UNIQUE_BLOCK_SHED[$i]="$(jq -r '.data.inbound_unique_block_budget_shed_total // "unavailable"' "$OUT_DIR/endpoints/n${i}-p2p-status-final.json" 2>/dev/null || echo unavailable)"
     NODE_MISSING_PARENTS_COUNT[$i]="$(jq -r '.data.missing_parent_index | if type == "array" then length else 0 end' "$OUT_DIR/endpoints/n${i}-sync-missing-final.json" 2>/dev/null || echo 0)"
     NODE_TERMINAL_MISSING_PARENTS_COUNT[$i]="$(jq -r '.data.terminal_missing_parent_index | if type == "array" then length else 0 end' "$OUT_DIR/endpoints/n${i}-sync-missing-final.json" 2>/dev/null || echo 0)"
     NODE_ORPHANS[$i]="${NODE_ORPHAN_COUNT[$i]:-0}"
@@ -886,6 +889,8 @@ snapshot_current_as_pre(){
     PRE_NODE_MISSING_PARENTS[$i]="${NODE_MISSING_PARENTS[$i]:-0}"
     PRE_NODE_SYNC_STATE[$i]="${NODE_SYNC_STATE[$i]:-unknown}"
     PRE_NODE_PEERS[$i]="${NODE_PEERS[$i]:-0}"
+    PRE_NODE_UNIQUE_BLOCK_SHED[$i]="${NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}"
+    PRE_NODE_PENDING_BLOCK_REQUESTS[$i]="${NODE_PENDING_BLOCK_REQUESTS[$i]:-0}"
   done
 }
 
@@ -912,8 +917,40 @@ compute_metrics_from_current(){
   fi
 }
 
+# Per-node evidence for the P2P unique-block budget, observe only: shedding is
+# reported, never gated. A node's counter before and after quiescence is put
+# next to its pending block requests, lag and the network's distinct tips, so
+# shedding during valid catch-up can be told apart from shedding that left a
+# node unrecovered. Arguments are plain strings; non-numeric means unknown.
+budget_shed_node_json(){
+  local node="$1" pre="$2" post="$3" pre_pending="$4" post_pending="$5" post_lag="$6" post_distinct_tips="$7"
+  jq -cn \
+    --arg node "$node" --arg pre "$pre" --arg post "$post" \
+    --arg pre_pending "$pre_pending" --arg post_pending "$post_pending" \
+    --arg lag "$post_lag" --arg tips "$post_distinct_tips" '
+    def num: if test("^[0-9]+$") then tonumber else null end;
+    ($pre | num) as $p | ($post | num) as $q | ($post_pending | num) as $pending
+    | ($lag | num) as $l | ($tips | num) as $t
+    | {
+        node: $node,
+        pre_quiescence_shed_total: $p,
+        post_quiescence_shed_total: $q,
+        shed_delta_during_quiescence:
+          (if $p == null or $q == null or $q < $p then null else $q - $p end),
+        pre_quiescence_pending_block_requests: ($pre_pending | num),
+        post_quiescence_pending_block_requests: $pending,
+        post_quiescence_lag_from_max_height: $l,
+        assessment:
+          (if $p == null or $q == null then "unavailable"
+           elif $q < $p then "counter_reset"
+           elif $q == 0 then "none"
+           elif $pending == 0 and $l == 0 and $t == 1 then "shed_recovered"
+           else "shed_unrecovered" end)
+      }'
+}
+
 write_quiescence_metrics(){
-  local pre_orphans=0 post_orphans=0 pre_missing=0 post_missing=0 i
+  local pre_orphans=0 post_orphans=0 pre_missing=0 post_missing=0 i budget_shed_nodes
   for i in $(seq 1 "$NODE_COUNT"); do
     pre_orphans=$((pre_orphans + ${PRE_NODE_ORPHANS[$i]:-0}))
     post_orphans=$((post_orphans + ${NODE_ORPHANS[$i]:-0}))
@@ -921,6 +958,12 @@ write_quiescence_metrics(){
     post_missing=$((post_missing + ${NODE_MISSING_PARENTS[$i]:-0}))
   done
   (( POST_WORST_LAG < PRE_WORST_LAG )) && LAG_IMPROVED=1 || LAG_IMPROVED=0
+  budget_shed_nodes="$(for i in $(seq 1 "$NODE_COUNT"); do
+    budget_shed_node_json "n${i}" \
+      "${PRE_NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}" "${NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}" \
+      "${PRE_NODE_PENDING_BLOCK_REQUESTS[$i]:-}" "${NODE_PENDING_BLOCK_REQUESTS[$i]:-}" \
+      "${NODE_HARNESS_OBSERVED_GAP[$i]:-}" "${POST_DISTINCT_TIPS:-}"
+  done | jq -cs '.' 2>/dev/null || printf '[]')"
   jq -n \
     --arg stage "$STAGE_NAME" \
     --argjson quiescence_secs "$QUIESCENCE_WAIT_SECS" \
@@ -935,7 +978,8 @@ write_quiescence_metrics(){
     --argjson post_orphan_count "$post_orphans" \
     --argjson pre_missing_parent_count "$pre_missing" \
     --argjson post_missing_parent_count "$post_missing" \
-    '{stage:$stage,quiescence_secs:$quiescence_secs,pre:{converged:($pre_converged==1),worst_lag_from_max_height:$pre_worst_lag,distinct_tips:$pre_distinct_tips,total_orphan_count:$pre_orphan_count,total_missing_parent_count:$pre_missing_parent_count},post:{converged:($post_converged==1),worst_lag_from_max_height:$post_worst_lag,distinct_tips:$post_distinct_tips,total_orphan_count:$post_orphan_count,total_missing_parent_count:$post_missing_parent_count},lag_improved_during_quiescence:($lag_improved==1)}' \
+    --argjson budget_shed_nodes "$(json_array_or_empty "$budget_shed_nodes")" \
+    '{stage:$stage,quiescence_secs:$quiescence_secs,pre:{converged:($pre_converged==1),worst_lag_from_max_height:$pre_worst_lag,distinct_tips:$pre_distinct_tips,total_orphan_count:$pre_orphan_count,total_missing_parent_count:$pre_missing_parent_count},post:{converged:($post_converged==1),worst_lag_from_max_height:$post_worst_lag,distinct_tips:$post_distinct_tips,total_orphan_count:$post_orphan_count,total_missing_parent_count:$post_missing_parent_count},lag_improved_during_quiescence:($lag_improved==1),unique_block_budget:{observe_only:true,nodes:$budget_shed_nodes,nodes_with_unrecovered_shed:[$budget_shed_nodes[]|select(.assessment=="shed_unrecovered")|.node]}}' \
     > "$OUT_DIR/quiescence-metrics.json"
 }
 
