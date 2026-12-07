@@ -2365,10 +2365,8 @@ const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
 /// Network-wide cap on new (not recently seen) inbound blocks admitted per
 /// window, summed over all peers. Covers gossip blocks and BlockData that does
 /// not answer one of our own correlated GetBlock requests. Per-peer limits
-/// multiply with the number of peers, and a block can declare a trivial
-/// difficulty that only core `validate_block` rejects, after the chain write
-/// lock; this cap bounds how many such blocks reach the inbound queue, and,
-/// because it runs before the PoW precheck, how much PoW work they cause.
+/// multiply with the number of peers, and work and difficulty are only
+/// validated by core, after the consumer takes the chain write lock; this cap bounds how many such blocks reach the inbound queue.
 ///
 /// Provisional local transport protection, not a consensus rule: it decides
 /// only which messages this node queues now. The value is not measured. The
@@ -4647,26 +4645,6 @@ fn protocol_block_hash(header: &BlockHeader, chain_id: &str) -> Option<String> {
     }
 }
 
-/// Stateless PoW precheck for inbound P2P blocks.
-///
-/// Core `accept_block` already enforces PoW for `AcceptSource::P2p` before any
-/// parent or state check, so a block that fails here would be rejected there too.
-/// The header is the only input, so the verdict matches that first core check.
-///
-/// This checks work only against the difficulty the header itself declares.
-/// Whether that difficulty is the expected one needs parent state and is
-/// checked later by core `validate_block`, so a block that declares a trivial
-/// difficulty still passes here. This filters malformed or mismatched work
-/// cheaply; it is not a defence against deliberate floods, which the inbound
-/// unique-block budget covers.
-fn precheck_inbound_block_pow(block: &Block) -> Result<(), &'static str> {
-    if pulsedag_core::pow_validation_result(&block.header).accepted {
-        Ok(())
-    } else {
-        Err("invalid_pow")
-    }
-}
-
 /// How a `BlockData` response relates to our outstanding GetBlock requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockDataCorrelation {
@@ -4724,20 +4702,15 @@ fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCo
 }
 
 /// Record an inbound block rejected before queueing and penalise its sender.
-/// `count_received` is false when the message was already counted in
-/// `blocks_received` by an earlier admission step.
 fn record_invalid_inbound_block(
     inner: &Arc<Mutex<InnerState>>,
     source_peer: Option<&str>,
     drop_reason: String,
-    count_received: bool,
 ) {
     let Ok(mut guard) = inner.lock() else {
         return;
     };
-    if count_received {
-        guard.blocks_received = guard.blocks_received.saturating_add(1);
-    }
+    guard.blocks_received = guard.blocks_received.saturating_add(1);
     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
     guard.last_drop_reason = Some(drop_reason);
     if let Some(peer) = source_peer {
@@ -4834,28 +4807,6 @@ mod protocol_block_hash_tests {
             validate_inbound_block_shape(&block, "pulsedag-other-chain"),
             Err("block_hash_mismatch")
         );
-    }
-
-    #[test]
-    fn inbound_block_pow_precheck_matches_core_verdict() {
-        let mut saw_rejection = false;
-        for nonce in 0..64u64 {
-            let mut header = sample_header(BLOCK_HEADER_VERSION_V2);
-            header.nonce = nonce;
-            let block = Block {
-                hash: String::new(),
-                header,
-                transactions: vec![],
-            };
-            let core_accepted = pulsedag_core::pow_validation_result(&block.header).accepted;
-            let verdict = precheck_inbound_block_pow(&block);
-            assert_eq!(verdict.is_ok(), core_accepted, "nonce {nonce}");
-            if !core_accepted {
-                assert_eq!(verdict, Err("invalid_pow"), "nonce {nonce}");
-                saw_rejection = true;
-            }
-        }
-        assert!(saw_rejection, "fixture must exercise the rejection path");
     }
 
     #[test]
@@ -5179,42 +5130,18 @@ fn dispatch_network_message_with_transport_peer(
                 return;
             }
             if let Err(reason) = validate_inbound_block_shape(&block, &chain_id) {
-                record_invalid_inbound_block(
-                    inner,
-                    source_peer,
-                    format!("invalid_block_{reason}"),
-                    true,
-                );
+                record_invalid_inbound_block(inner, source_peer, format!("invalid_block_{reason}"));
                 return;
             }
             let id = message_id_for_block(&block);
-            // Duplicates and the network-wide budget are checked before the
-            // PoW precheck: a block re-gossiped by many peers costs no hash,
-            // and the budget also bounds how much PoW work new blocks cause.
-            let is_new = match inner.lock() {
-                Ok(mut guard) => {
-                    guard.blocks_received = guard.blocks_received.saturating_add(1);
-                    let now = now_unix();
-                    let is_new = !inbound_block_recently_seen(&guard, &id, now);
-                    if is_new && !admit_inbound_unique_block(&mut guard, now) {
-                        return;
-                    }
-                    is_new
-                }
-                Err(_) => true,
-            };
-            if is_new {
-                if let Err(reason) = precheck_inbound_block_pow(&block) {
-                    record_invalid_inbound_block(
-                        inner,
-                        source_peer,
-                        format!("invalid_block_{reason}"),
-                        false,
-                    );
+            if let Ok(mut guard) = inner.lock() {
+                guard.blocks_received = guard.blocks_received.saturating_add(1);
+                let now = now_unix();
+                if !inbound_block_recently_seen(&guard, &id, now)
+                    && !admit_inbound_unique_block(&mut guard, now)
+                {
                     return;
                 }
-            }
-            if let Ok(mut guard) = inner.lock() {
                 if !mark_inbound_block_seen(
                     &mut guard,
                     id,
@@ -5896,69 +5823,14 @@ fn dispatch_network_message_with_transport_peer(
                         inner,
                         source_peer,
                         format!("invalid_block_data_{reason}"),
-                        true,
                     );
                     return;
                 }
                 let id = message_id_for_block(&block);
-                let mut correlated_request = false;
-                let mut is_new = true;
-                // First pass: classify request correlation (read-only), the
-                // duplicate check and the network-wide budget, all before any
-                // PoW work. A matching request is not completed here: that is
-                // committed in the second pass, only after validation.
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
+                    let mut correlated_request = false;
                     if let Some(request_id) = request_id.as_ref() {
-                        let correlation = classify_block_data_correlation(
-                            &guard,
-                            request_id,
-                            source_peer,
-                            &block.hash,
-                            request_hash.as_ref(),
-                        );
-                        if correlation != BlockDataCorrelation::Matches {
-                            note_uncorrelated_block_data(&mut guard, correlation);
-                            return;
-                        }
-                        correlated_request = true;
-                    } else if request_hash.as_ref() == Some(&block.hash) {
-                        guard.generic_getblock_response_total =
-                            guard.generic_getblock_response_total.saturating_add(1);
-                    } else {
-                        guard.unsolicited_blockdata_total =
-                            guard.unsolicited_blockdata_total.saturating_add(1);
-                    }
-                    // Only responses correlated with our own outstanding
-                    // GetBlock requests bypass the budget: generic and
-                    // unsolicited BlockData are sender-controlled.
-                    let now = now_unix();
-                    is_new = !inbound_block_recently_seen(&guard, &id, now);
-                    if !correlated_request && is_new && !admit_inbound_unique_block(&mut guard, now)
-                    {
-                        return;
-                    }
-                }
-                // Only blocks not recently seen pay for the PoW precheck. A
-                // correlated response that fails it leaves its request open,
-                // so the request's own retry or reissue path still applies.
-                if is_new {
-                    if let Err(reason) = precheck_inbound_block_pow(&block) {
-                        record_invalid_inbound_block(
-                            inner,
-                            source_peer,
-                            format!("invalid_block_data_{reason}"),
-                            false,
-                        );
-                        return;
-                    }
-                }
-                if let Ok(mut guard) = inner.lock() {
-                    // Commit completion under this lock, re-checking the
-                    // request: the state may have changed since the first
-                    // pass, and a request must complete at most once.
-                    if correlated_request {
-                        let request_id = request_id.as_deref().unwrap_or_default();
                         let correlation = classify_block_data_correlation(
                             &guard,
                             request_id,
@@ -5975,11 +5847,28 @@ fn dispatch_network_message_with_transport_peer(
                         {
                             outstanding.completed = true;
                         }
+                        correlated_request = true;
                         guard.getblock_responses_correlated_total =
                             guard.getblock_responses_correlated_total.saturating_add(1);
                         guard.peer_addressed_getblock_response_total = guard
                             .peer_addressed_getblock_response_total
                             .saturating_add(1);
+                    } else if request_hash.as_ref() == Some(&block.hash) {
+                        guard.generic_getblock_response_total =
+                            guard.generic_getblock_response_total.saturating_add(1);
+                    } else {
+                        guard.unsolicited_blockdata_total =
+                            guard.unsolicited_blockdata_total.saturating_add(1);
+                    }
+                    // Only responses correlated with our own outstanding
+                    // GetBlock requests bypass the budget: generic and
+                    // unsolicited BlockData are sender-controlled.
+                    let now = now_unix();
+                    if !correlated_request
+                        && !inbound_block_recently_seen(&guard, &id, now)
+                        && !admit_inbound_unique_block(&mut guard, now)
+                    {
+                        return;
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -11483,8 +11372,8 @@ mod inventory_tests {
         let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
         let extra = 5;
         for i in 0..INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW + extra {
-            // sample_block declares difficulty 1, so it passes the stateless
-            // PoW precheck: this is the flood the budget exists for.
+            // Distinct blocks declaring a trivial difficulty: P2P cannot tell
+            // them from valid ones, which is the flood the budget exists for.
             let block = sample_block(&format!("flood-{i}"));
             let peer = format!("sybil-{}", i % 16);
             dispatch_network_message(
@@ -11515,6 +11404,52 @@ mod inventory_tests {
         );
     }
 
+    /// Regression: an earlier revision of this change prechecked PoW in P2P
+    /// with the legacy v1 adapter. Activated v2 uses a different adapter
+    /// (chain id in the preimage), so valid v2 blocks were dropped before
+    /// reaching core. P2P must not judge work at all.
+    #[test]
+    fn valid_activated_v2_block_is_queued_when_legacy_pow_would_reject_it() {
+        let chain_id = "pulsedag-private-v2.4.0";
+        let mut header = sample_block("unused").header;
+        header.version = BLOCK_HEADER_VERSION_V2;
+        header.parents = vec!["11".repeat(32)];
+        header.difficulty = 8;
+        let v2_meets = |header: &pulsedag_core::types::BlockHeader| {
+            pulsedag_core::canonical_pow_v2_adapter()
+                .evaluate_header(header, chain_id)
+                .expect("v2 pow evaluation")
+                .comparison
+                == pulsedag_core::PowTargetComparison::MeetsTarget
+        };
+        header.nonce = (0..20_000u64)
+            .find(|nonce| {
+                header.nonce = *nonce;
+                v2_meets(&header) && !pulsedag_core::pow_validation_result(&header).accepted
+            })
+            .expect("a nonce valid under v2 PoW and rejected by legacy v1 PoW");
+        let block = Block {
+            hash: compute_block_hash_v2(&header, chain_id).expect("v2 block hash"),
+            header,
+            transactions: vec![],
+        };
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: chain_id.into(),
+            block: block.clone(),
+        })
+        .expect("serialize v2 block");
+
+        dispatch_network_message(chain_id, &wire, Some("peer-a"), &inner, &inbound_tx);
+
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { block: received, .. }) if received.hash == block.hash
+        ));
+        assert_eq!(inner.lock().unwrap().invalid_blocks_received, 0);
+    }
+
     #[test]
     fn unique_block_budget_does_not_spend_on_duplicates() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
@@ -11535,85 +11470,6 @@ mod inventory_tests {
         let guard = inner.lock().unwrap();
         assert_eq!(guard.inbound_duplicates_suppressed, 1);
         assert_eq!(guard.inbound_unique_block_budget_shed_total, 0);
-    }
-
-    /// A copy of `sample_block(hash)` whose declared work fails the precheck.
-    fn sample_block_with_failing_pow(hash: &str) -> Block {
-        let mut block = sample_block(hash);
-        block.header.difficulty = 0x00ff_ffff;
-        let nonce = (0..1024u64)
-            .find(|nonce| {
-                block.header.nonce = *nonce;
-                precheck_inbound_block_pow(&block).is_err()
-            })
-            .expect("a nonce that fails the precheck");
-        block.header.nonce = nonce;
-        block
-    }
-
-    #[test]
-    fn duplicate_block_skips_pow_precheck() {
-        let inner = Arc::new(Mutex::new(InnerState::default()));
-        pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
-        let first = sample_block("pow-skip");
-        // Same id, different header: had the precheck run, it would fail.
-        let same_id_failing_pow = sample_block_with_failing_pow("pow-skip");
-
-        dispatch_network_message(
-            "testnet",
-            &new_block_wire(&first),
-            Some("peer-a"),
-            &inner,
-            &inbound_tx,
-        );
-        dispatch_network_message(
-            "testnet",
-            &new_block_wire(&same_id_failing_pow),
-            Some("peer-b"),
-            &inner,
-            &inbound_tx,
-        );
-
-        assert!(matches!(
-            inbound_rx.try_recv(),
-            Ok(InboundEvent::Block { .. })
-        ));
-        assert!(inbound_rx.try_recv().is_err());
-        let guard = inner.lock().unwrap();
-        assert_eq!(guard.inbound_duplicates_suppressed, 1);
-        assert_eq!(guard.invalid_blocks_received, 0, "duplicate was hashed");
-        assert_eq!(guard.inbound_unique_block_window_count, 1);
-    }
-
-    #[test]
-    fn new_block_with_failing_pow_spends_budget_and_is_rejected() {
-        let inner = Arc::new(Mutex::new(InnerState::default()));
-        pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
-        let block = sample_block_with_failing_pow("pow-fail");
-
-        dispatch_network_message(
-            "testnet",
-            &new_block_wire(&block),
-            Some("peer-a"),
-            &inner,
-            &inbound_tx,
-        );
-
-        assert!(inbound_rx.try_recv().is_err());
-        let guard = inner.lock().unwrap();
-        assert_eq!(guard.invalid_blocks_received, 1);
-        assert_eq!(guard.blocks_received, 1);
-        assert_eq!(
-            guard.last_drop_reason.as_deref(),
-            Some("invalid_block_invalid_pow")
-        );
-        assert_eq!(
-            guard.inbound_unique_block_window_count, 1,
-            "the budget must bound PoW work too"
-        );
-        assert!(!guard.inbound_seen_cache.contains_key("block:pow-fail"));
     }
 
     #[test]
@@ -11703,49 +11559,6 @@ mod inventory_tests {
             request_hash: Some(block.hash.clone()),
         })
         .expect("serialize block data")
-    }
-
-    #[test]
-    fn correlated_response_with_failing_pow_leaves_request_open_for_retry() {
-        let inner = Arc::new(Mutex::new(InnerState::default()));
-        pin_unique_block_window(&inner, 0);
-        insert_outstanding_request(&inner, "req-pow", "pow-response");
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
-
-        let bad = sample_block_with_failing_pow("pow-response");
-        dispatch_network_message(
-            "testnet",
-            &correlated_block_data_wire(&bad, "req-pow"),
-            Some("peer-a"),
-            &inner,
-            &inbound_tx,
-        );
-        assert!(inbound_rx.try_recv().is_err());
-        {
-            let guard = inner.lock().unwrap();
-            assert!(!guard.outstanding_getblock_requests["req-pow"].completed);
-            assert_eq!(guard.getblock_responses_correlated_total, 0);
-            assert_eq!(guard.peer_addressed_getblock_response_total, 0);
-            assert_eq!(guard.invalid_blocks_received, 1);
-            assert!(!guard.inbound_seen_cache.contains_key("block:pow-response"));
-        }
-
-        // A valid response to the same request still completes it.
-        let good = sample_block("pow-response");
-        dispatch_network_message(
-            "testnet",
-            &correlated_block_data_wire(&good, "req-pow"),
-            Some("peer-a"),
-            &inner,
-            &inbound_tx,
-        );
-        assert!(matches!(
-            inbound_rx.try_recv(),
-            Ok(InboundEvent::Block { .. })
-        ));
-        let guard = inner.lock().unwrap();
-        assert!(guard.outstanding_getblock_requests["req-pow"].completed);
-        assert_eq!(guard.getblock_responses_correlated_total, 1);
     }
 
     /// Production dispatch runs on one runtime task, but the seen check and
