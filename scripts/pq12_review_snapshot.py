@@ -92,17 +92,24 @@ def snapshot_table(snap: dict[str, str]) -> str:
 
 
 def check_vectors(rev: str, dossier: str, errors: list[str]) -> int:
-    rows = re.findall(r"^\| `([A-Za-z0-9_.-]+\.json)` \| `([0-9a-f]{64})` \|$", dossier, re.M)
+    # Every row whose first cell names a .json file is a vector row; its hash cell
+    # is validated, so a malformed hash is reported instead of skipped.
+    table = section(dossier, "Vector files", "CI runs")
+    rows = re.findall(r"^\| `([^`]+\.json)` \|([^|]*)\|$", table, re.M)
     if not rows:
         errors.append("no vector SHA-256 rows found in the dossier")
-    for name, expected in rows:
+    for name, cell in rows:
+        hashed = re.fullmatch(r"\s*`([0-9a-f]{64})`\s*", cell)
+        if not hashed:
+            errors.append(f"vector hash malformed for {name}: {cell.strip()!r}")
+            continue
         path = VECTOR_DIR + name
         if not exists(rev, path):
             errors.append(f"vector file missing: {path}")
             continue
         actual = hashlib.sha256(show(rev, path)).hexdigest()
-        if actual != expected:
-            errors.append(f"vector SHA-256 drift: {name}: dossier {expected}, file {actual}")
+        if actual != hashed.group(1):
+            errors.append(f"vector SHA-256 drift: {name}: dossier {hashed.group(1)}, file {actual}")
     return len(rows)
 
 
@@ -126,50 +133,147 @@ def check_scope(rev: str, dossier: str, errors: list[str]) -> int:
     return count
 
 
+def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
+    """Lists every `fn` with its enclosing inline-module chain and whether it is a
+    `#[test]`. A small lexer skips comments, strings, raw strings and char literals
+    so that their braces do not count; any other `{` opens an anonymous block."""
+    found: list[tuple[str, tuple[str, ...], bool]] = []
+    stack: list[str | None] = []
+    i, n = 0, len(text)
+    last_boundary = 0
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            continue
+        raw = re.compile(r'b?r(#*)"').match(text, i)
+        if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            close = '"' + raw.group(1)
+            j = text.find(close, raw.end())
+            i = n if j < 0 else j + len(close)
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if c == "'":
+            char = re.compile(r"'(?:\\(?:[nrt0'\"\\]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\})|[^\\'])'").match(text, i)
+            i = char.end() if char else i + 1
+            continue
+        if c == "{":
+            head = text[last_boundary:i]
+            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
+            stack.append(module.group(1) if module else None)
+            i += 1
+            last_boundary = i
+            continue
+        if c == "}":
+            if stack:
+                stack.pop()
+            i += 1
+            last_boundary = i
+            continue
+        if c == ";":
+            i += 1
+            last_boundary = i
+            continue
+        fn = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").match(text, i)
+        if fn and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            chain = tuple(m for m in stack if m is not None)
+            if None in stack:
+                chain = ("<block>",) + chain  # fn nested in a non-module block
+            is_test = "#[test]" in text[last_boundary:i]
+            found.append((fn.group(1), chain, is_test))
+            i = fn.end()
+            continue
+        i += 1
+    return found
+
+
+def resolve_rust(rev: str, crate_dir: str, path: str, final_fn: bool) -> str | None:
+    """Checks a Rust test path from the crate root; returns an error or None.
+
+    The first segment is a source file (`src/<seg>.rs` or `src/<seg>/mod.rs`). With
+    final_fn (an `--exact` citation) a `#[test] fn` with the last segment's name
+    must sit in exactly the inline-module chain given by the middle segments;
+    otherwise (a `--lib` filter) at least one `#[test] fn` must sit inside the
+    module chain given by the remaining segments. Fails closed.
+    """
+    segments = path.split("::")
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", seg) for seg in segments):
+        return f"unsupported test path {path!r}"
+    if final_fn and len(segments) < 2:
+        return f"exact test path {path!r} names no module"
+    candidates = [f"{crate_dir}src/{segments[0]}.rs", f"{crate_dir}src/{segments[0]}/mod.rs"]
+    source = next((c for c in candidates if exists(rev, c)), None)
+    if source is None:
+        return f"module file missing for {path!r}: {candidates[0]}"
+    functions = rust_functions(show(rev, source).decode())
+    if final_fn:
+        chain, name = tuple(segments[1:-1]), segments[-1]
+        if not any(f == name and c == chain and t for f, c, t in functions):
+            return f"test `{path}` not found in {source}"
+    else:
+        chain = tuple(segments[1:])
+        if not any(t and c[: len(chain)] == chain for _, c, t in functions):
+            return f"no #[test] under `{path}` in {source}"
+    return None
+
+
 def check_evidence(rev: str, dossier: str, errors: list[str]) -> int:
+    # Every backticked citation in the evidence table must be one of the forms
+    # below and must resolve; anything else is rejected rather than ignored.
     evidence = section(dossier, "## 6. Evidence", "Vector files")
     count = 0
     for line in evidence.splitlines():
         if not line.startswith("| ") or line.startswith("| Evidence") or line.startswith("|---"):
             continue
         for command in re.findall(r"`([^`]+)`", line):
-            crate = re.search(r"-p (\S+)", command)
+            count += 1
+            crate = re.search(r"(?:^|\s)-p (\S+)", command)
             crate_dir = f"crates/{crate.group(1)}/" if crate else ""
-            exact = re.search(r"--exact (\S+)", command)
-            test = re.search(r"--test (\S+)", command)
-            lib = re.search(r"--lib (\w+)(?:::tests)?\b", command)
-            script = re.search(r"(scripts/\S+\.py)", command)
-            if exact and crate_dir:
-                *modules, name = exact.group(1).split("::")
-                modules = [m for m in modules if m != "tests"]
-                path = crate_dir + "src/" + "/".join(modules) + ".rs"
-                count += 1
-                if not exists(rev, path):
-                    errors.append(f"evidence module missing: {path}")
-                elif not re.search(rf"\bfn {re.escape(name)}\s*\(", show(rev, path).decode()):
-                    errors.append(f"evidence test missing: {exact.group(1)} in {path}")
+            exact = re.search(r"--exact (\S+)$", command)
+            test = re.search(r"--test (\S+)$", command)
+            lib = re.search(r"--lib (\S+)$", command)
+            script = re.fullmatch(r"python3 -I (\S+)", command)
+            if command.startswith("cargo ") and not crate_dir:
+                errors.append(f"cargo citation without -p: {command}")
+            elif exact and crate_dir:
+                problem = resolve_rust(rev, crate_dir, exact.group(1), final_fn=True)
+                if problem:
+                    errors.append(f"evidence test: {problem}")
             elif test and crate_dir:
                 path = f"{crate_dir}tests/{test.group(1)}.rs"
-                count += 1
                 if not exists(rev, path):
                     errors.append(f"evidence test target missing: {path}")
             elif lib and crate_dir:
-                path = f"{crate_dir}src/{lib.group(1)}.rs"
-                count += 1
-                if not exists(rev, path):
-                    errors.append(f"evidence module missing: {path}")
+                problem = resolve_rust(rev, crate_dir, lib.group(1), final_fn=False)
+                if problem:
+                    errors.append(f"evidence lib filter: {problem}")
             elif script:
-                count += 1
                 if not exists(rev, script.group(1)):
                     errors.append(f"evidence script missing: {script.group(1)}")
             elif command.startswith("fuzz/"):
-                count += 1
                 if not exists(rev, command):
                     errors.append(f"fuzz target missing: {command}")
             elif re.fullmatch(r"[a-z0-9-]+", command) and "workflow" in line:
-                count += 1
                 if not exists(rev, f".github/workflows/{command}.yml"):
                     errors.append(f"workflow missing: .github/workflows/{command}.yml")
+            else:
+                errors.append(f"evidence citation in an unsupported form: {command}")
     return count
 
 

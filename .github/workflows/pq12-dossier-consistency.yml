@@ -46,15 +46,18 @@ jobs:
           d=docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md
           # Each case edits one citation with a Python regex (group 1 kept, group 2
           # replaced: hex values get their last digit flipped, names get a suffix).
-          tamper() { # label, regex, checker arguments
+          # An optional 4th argument replaces group 2 with that literal instead.
+          tamper() { # label, regex, checker arguments, [replacement]
             tmp=$(mktemp -d)
             git worktree add -q --detach "$tmp" HEAD
-            python3 -I - "$tmp/$d" "$2" <<'PY'
+            python3 -I - "$tmp/$d" "$2" "${4-__flip__}" <<'PY'
           import re, sys
-          path, pattern = sys.argv[1], sys.argv[2]
+          path, pattern, literal = sys.argv[1], sys.argv[2], sys.argv[3]
           text = open(path, encoding="utf-8").read()
           def edit(m):
               old = m.group(2)
+              if literal != "__flip__":
+                  return m.group(1) + literal
               if re.fullmatch(r"[0-9a-f]+", old):
                   new = old[:-1] + ("0" if old[-1] != "0" else "1")
               else:
@@ -78,3 +81,8 @@ jobs:
           tamper "missing scope file" '(, `)(hybrid_signing\.rs)' "--check"
           tamper "missing script" '(python3 -I )(scripts/pq04_witness_root_golden\.py)' "--check"
           tamper "wrong snapshot tree" '^(\| Tree \| `)([0-9a-f]{40})' "--rev snapshot --check --require-snapshot"
+          # Codex review of #1668: each of these used to pass silently.
+          tamper "exact test without its tests module" '(--exact tx_v3_bin::)(tests::)(?=golden_d9)' "--check" ""
+          tamper "malformed vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check" "not-a-sha"
+          tamper "lib filter naming a missing module" '(--lib hybrid_authorization::)(tests)' "--check" "tests_typo"
+          tamper "script path with extra suffix" '(python3 -I scripts/pq04_witness_root_golden\.py)()' "--check" "yy"
