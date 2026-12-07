@@ -115,6 +115,17 @@ bandwidth envelope.
    be bounded by local resources, but consensus validity must never depend on wall
    clock time.
 
+## 6. Evidence still required before freezing
+
+- the same benchmark on the exact minimum supported hardware (provisional reference
+  above, to be confirmed on a real instance);
+- concurrent block verification, cold and warm UTXO state, storage and network;
+- invalid-work accounting tests at the P2P layer;
+- the selected cadence and DAG width from #1039;
+- the aggregate closure validation/replay budget of rule 6.
+
+These values are provisional; freezing them requires the evidence above and a recorded decision in #1601.
+
 ## 7. Mempool pricing of authorizations (rule 5)
 
 The live mempool policy (`mempool_v3`, `accept.rs`, fee estimation RPC) charges a fee
@@ -137,14 +148,3 @@ Revisit this if input records stop carrying a full ML-DSA-65 signature and publi
 of carried): then bytes would understate CPU, and the fee weight would need an
 explicit authorization term. Invalid work is not priced by fees, because it pays
 none; rule 4 (attempted-work budgets per peer and globally) covers it.
-
-## 6. Evidence still required before freezing
-
-- the same benchmark on the exact minimum supported hardware (provisional reference
-  above, to be confirmed on a real instance);
-- concurrent block verification, cold and warm UTXO state, storage and network;
-- invalid-work accounting tests at the P2P layer;
-- the selected cadence and DAG width from #1039;
-- the aggregate closure validation/replay budget of rule 6.
-
-These values are provisional; freezing them requires the evidence above and a recorded decision in #1601.
