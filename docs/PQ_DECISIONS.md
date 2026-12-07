@@ -30,7 +30,7 @@ independent PQC review (PQ-12) is still required.
 |---|---|---|---|
 | D1 | ML-DSA-65 pure external interface with an **empty** FIPS 204 context; the domain lives inside the signed message. | Implemented | #1606, #1614 |
 | D2 | Bind chain id and a non-zero 32-byte genesis hash (`ChainBindingV3`); chain id 1..64 bytes. | Implemented | #1610, #1639 |
-| D3 | Protocol version bound in the signed bytes. **Revised by D8:** `version = 3` is the first field of the `bin1` preimage and the domain names `v3:bin1`; the textual `pqc1` framing no longer applies. | Implemented (revised) | #1639 |
+| D3 | Protocol version bound in the signed bytes. **Revised by D8:** `version = 3` (u32 LE) is the first field of the transaction **wire**; in the `bin1` identity preimage it follows the prefix `lp(domain) ‖ lp(chain_id) ‖ genesis_hash`, and the domain names `v3:bin1`. D9 signs a digest of that whole preimage. The textual `pqc1` framing no longer applies. | Implemented (revised) | #1639 |
 | D4 | `txid` over unsigned bytes (stable), `wtxid` over the signed wire. | Implemented | #1610, #1639 |
 | D5 | Canonical signature bytes. **Superseded by D8** for consensus bytes (raw fixed-size fields behind `auth_suite`). Still current: Ed25519 `verify_strict`, ML-DSA hint canonicity (Wycheproof), AND only, `pqc1` text form for display. | Superseded in part | #1605, #1606, #1618 |
 | D6 | Structural checks before cryptography; Ed25519 first, ML-DSA skipped on failure; numeric limits from PQ-10. | Implemented (order); limits Open | #1606, #1614; limits #1655 |
