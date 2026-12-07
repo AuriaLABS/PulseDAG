@@ -1,7 +1,7 @@
 name: "Native v3 hybrid UTXO spend (DORMANT)"
 on:
   pull_request:
-    branches: [main, feat/pq03-core-owned-hybrid-verifier, feat/native-hybrid-utxo-spend-v3, test/pq06-hybrid-conflict-fee-replay, integration/hybrid-wallet-checkpoint-witness, integration/hybrid-d9-monetary]
+    branches: [main, feat/pq03-core-owned-hybrid-verifier, feat/native-hybrid-utxo-spend-v3, test/pq06-hybrid-conflict-fee-replay, integration/hybrid-wallet-checkpoint-witness, integration/hybrid-d9-monetary, test/pq06-reward-spend-negatives, integration/p2p-sync-fuzz]
     paths:
       - "crates/pulsedag-core/**"
       - "Cargo.lock"
@@ -47,4 +47,6 @@ jobs:
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_dependent_spend_requires_parent_and_conserves_value ... ok' /tmp/hybrid-dependent.log
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_reward_spend_requires_mature_finalized_eligibility -- --exact --format pretty | tee /tmp/hybrid-reward-maturity.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_reward_spend_requires_mature_finalized_eligibility ... ok' /tmp/hybrid-reward-maturity.log
+          cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants -- --exact --format pretty | tee /tmp/hybrid-descendants.log
+          grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants ... ok' /tmp/hybrid-descendants.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings
