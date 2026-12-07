@@ -76,10 +76,18 @@ w bodies. Invalid bodies from peers add to that.
 | Parameter | Candidate | Rationale |
 |---|---|---|
 | `max_hybrid_authorizations_per_block` | **128** | 11 % of one core at 500 ms on this host; leaves room for DAG width ~3 and invalid work within ~35 % |
-| `max_canonical_body_bytes` | **786,432 (768 KiB)** | **all** framed record bytes, reward record included: 128 inputs are 690,432; 1,024 outputs are 41,984; headers and trailers take the rest |
+| `max_canonical_body_bytes` | **786,432 (768 KiB)** | the **sum of canonical record lengths** (each D8 spend and the 65-byte reward record, with their own headers and trailers): 128 inputs are 690,432; 1,024 outputs are 41,984; record headers and trailers take the rest. See the note below on body framing |
 | `max_outputs_per_block` | **1,024** | **including** the reward claim's output; bounds UTXO creation independently of bytes |
 | `max_transactions_per_block` | **129** | **including** the reward claim: 128 spends (each needs ≥ 1 authorization) + 1 reward record |
 | per-transaction caps | 64 inputs, 256 outputs | unchanged (D8, provisional) |
+
+**What the byte cap counts.** Today the witness-root precheck charges the sum of the
+canonical record lengths, computed from the counts. It does not count any framing a
+future body encoding may add around the records (a record count, length prefixes,
+section tags), and it does not bound memory a caller has already allocated before
+calling it. A future body decoder or admission path must either charge that framing
+against the same cap or the definition must name it explicitly, and must apply the
+cap before it allocates.
 
 Bandwidth: 768 KiB × 2 blocks/s × 8 = **12.58 Mbit/s for one full-block stream**,
 before transport framing, headers, duplicate delivery from several peers and
@@ -100,20 +108,26 @@ bandwidth envelope.
 3. **Cheap checks first:** structure → UTXO ownership and value (address commitment of
    the input key) → per-input hybrid verification, Ed25519 first (D6), stopping at the
    first failure.
-4. **Price attempted work.** A peer that relays a block or transaction failing
-   authorization is charged the authorizations attempted. Per-peer and global budgets
-   of attempted authorizations per time window decide throttling and disconnection.
+4. **Price attempted work (local policy).** A peer that relays a block or transaction
+   failing authorization is charged the authorizations attempted. Per-peer and global
+   budgets of attempted authorizations per time window decide throttling and
+   disconnection. This is **local resource protection only**: it may delay or drop
+   work, but it never decides whether a block is valid.
 5. **Mempool uses the same per-transaction caps and keeps pricing by canonical
    bytes** (section 7): with fixed 5,394-byte input records, the per-byte fee already
    charges every authorization for at least 5,394 bytes, so no separate
    authorization weight is needed while that holds.
 6. **Merge-set and closure work.** Per-block caps do not bound total work. GHOSTDAG
    `k` bounds the blue anticone, not the number of red blocks nor all merge-set work.
-   Validation and replay therefore need an explicit **aggregate budget over the
-   authenticated closure** being processed (blue and red bodies, attempted, invalid
-   and duplicate work), enforced by deterministic counts. Scheduling of that work may
-   be bounded by local resources, but consensus validity must never depend on wall
-   clock time.
+   Two separate mechanisms are needed and must not be mixed:
+   - a **deterministic consensus budget over the canonical authenticated closure**
+     (blue and red bodies in canonical order), defined by counts only, so that every
+     node reaches the same validity result;
+   - **local throttling** of invalid, duplicate and excess work (rule 4), which may
+     use time windows and local resources.
+
+   Arrival order and wall clock time never determine consensus validity; they may
+   only affect when a node does work, not what the result is.
 
 ## 6. Evidence still required before freezing
 
