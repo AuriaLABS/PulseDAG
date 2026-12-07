@@ -4667,6 +4667,62 @@ fn precheck_inbound_block_pow(block: &Block) -> Result<(), &'static str> {
     }
 }
 
+/// How a `BlockData` response relates to our outstanding GetBlock requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockDataCorrelation {
+    Matches,
+    AlreadyCompleted,
+    WrongPeer,
+    WrongHash,
+    UnknownRequest,
+}
+
+/// Classify a response against `outstanding_getblock_requests` without
+/// changing it. Completion is committed separately, after validation.
+fn classify_block_data_correlation(
+    state: &InnerState,
+    request_id: &str,
+    source_peer: Option<&str>,
+    block_hash: &str,
+    request_hash: Option<&PulseHash>,
+) -> BlockDataCorrelation {
+    let Some(outstanding) = state.outstanding_getblock_requests.get(request_id) else {
+        return BlockDataCorrelation::UnknownRequest;
+    };
+    if outstanding.completed {
+        BlockDataCorrelation::AlreadyCompleted
+    } else if source_peer != Some(outstanding.target_peer_id.as_str()) {
+        BlockDataCorrelation::WrongPeer
+    } else if outstanding.block_hash != block_hash || request_hash != Some(&outstanding.block_hash)
+    {
+        BlockDataCorrelation::WrongHash
+    } else {
+        BlockDataCorrelation::Matches
+    }
+}
+
+/// Count a response that cannot complete its request and record the drop.
+fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
+    match correlation {
+        BlockDataCorrelation::Matches => return,
+        BlockDataCorrelation::AlreadyCompleted => {
+            state.duplicate_correlated_response_total =
+                state.duplicate_correlated_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::WrongPeer => {
+            state.wrong_peer_response_total = state.wrong_peer_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::WrongHash => {
+            state.wrong_hash_response_total = state.wrong_hash_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::UnknownRequest => {
+            state.unknown_request_response_total =
+                state.unknown_request_response_total.saturating_add(1);
+        }
+    }
+    state.last_drop_reason = Some("uncorrelated_block_data_response".into());
+}
+
 /// Record an inbound block rejected before queueing and penalise its sender.
 /// `count_received` is false when the message was already counted in
 /// `blocks_received` by an earlier admission step.
@@ -5847,43 +5903,25 @@ fn dispatch_network_message_with_transport_peer(
                 let id = message_id_for_block(&block);
                 let mut correlated_request = false;
                 let mut is_new = true;
-                // First pass: request correlation, duplicate check and the
-                // network-wide budget, all before any PoW work.
+                // First pass: classify request correlation (read-only), the
+                // duplicate check and the network-wide budget, all before any
+                // PoW work. A matching request is not completed here: that is
+                // committed in the second pass, only after validation.
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
                     if let Some(request_id) = request_id.as_ref() {
-                        if let Some(outstanding) =
-                            guard.outstanding_getblock_requests.get_mut(request_id)
-                        {
-                            if outstanding.completed {
-                                guard.duplicate_correlated_response_total =
-                                    guard.duplicate_correlated_response_total.saturating_add(1);
-                            } else if source_peer != Some(outstanding.target_peer_id.as_str()) {
-                                guard.wrong_peer_response_total =
-                                    guard.wrong_peer_response_total.saturating_add(1);
-                            } else if outstanding.block_hash != block.hash
-                                || request_hash.as_ref() != Some(&outstanding.block_hash)
-                            {
-                                guard.wrong_hash_response_total =
-                                    guard.wrong_hash_response_total.saturating_add(1);
-                            } else {
-                                outstanding.completed = true;
-                                correlated_request = true;
-                                guard.getblock_responses_correlated_total =
-                                    guard.getblock_responses_correlated_total.saturating_add(1);
-                                guard.peer_addressed_getblock_response_total = guard
-                                    .peer_addressed_getblock_response_total
-                                    .saturating_add(1);
-                            }
-                        } else {
-                            guard.unknown_request_response_total =
-                                guard.unknown_request_response_total.saturating_add(1);
-                        }
-                        if !correlated_request {
-                            guard.last_drop_reason =
-                                Some("uncorrelated_block_data_response".into());
+                        let correlation = classify_block_data_correlation(
+                            &guard,
+                            request_id,
+                            source_peer,
+                            &block.hash,
+                            request_hash.as_ref(),
+                        );
+                        if correlation != BlockDataCorrelation::Matches {
+                            note_uncorrelated_block_data(&mut guard, correlation);
                             return;
                         }
+                        correlated_request = true;
                     } else if request_hash.as_ref() == Some(&block.hash) {
                         guard.generic_getblock_response_total =
                             guard.generic_getblock_response_total.saturating_add(1);
@@ -5901,7 +5939,9 @@ fn dispatch_network_message_with_transport_peer(
                         return;
                     }
                 }
-                // Only blocks not recently seen pay for the PoW precheck.
+                // Only blocks not recently seen pay for the PoW precheck. A
+                // correlated response that fails it leaves its request open,
+                // so the request's own retry or reissue path still applies.
                 if is_new {
                     if let Err(reason) = precheck_inbound_block_pow(&block) {
                         record_invalid_inbound_block(
@@ -5914,6 +5954,33 @@ fn dispatch_network_message_with_transport_peer(
                     }
                 }
                 if let Ok(mut guard) = inner.lock() {
+                    // Commit completion under this lock, re-checking the
+                    // request: the state may have changed since the first
+                    // pass, and a request must complete at most once.
+                    if correlated_request {
+                        let request_id = request_id.as_deref().unwrap_or_default();
+                        let correlation = classify_block_data_correlation(
+                            &guard,
+                            request_id,
+                            source_peer,
+                            &block.hash,
+                            request_hash.as_ref(),
+                        );
+                        if correlation != BlockDataCorrelation::Matches {
+                            note_uncorrelated_block_data(&mut guard, correlation);
+                            return;
+                        }
+                        if let Some(outstanding) =
+                            guard.outstanding_getblock_requests.get_mut(request_id)
+                        {
+                            outstanding.completed = true;
+                        }
+                        guard.getblock_responses_correlated_total =
+                            guard.getblock_responses_correlated_total.saturating_add(1);
+                        guard.peer_addressed_getblock_response_total = guard
+                            .peer_addressed_getblock_response_total
+                            .saturating_add(1);
+                    }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
                         id,
@@ -11614,6 +11681,127 @@ mod inventory_tests {
         assert_eq!(guard.getblock_responses_correlated_total, 1);
         assert_eq!(guard.duplicate_correlated_response_total, 1);
         assert!(guard.outstanding_getblock_requests["req-recover"].completed);
+    }
+
+    fn insert_outstanding_request(inner: &Arc<Mutex<InnerState>>, request_id: &str, hash: &str) {
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            request_id.into(),
+            OutstandingGetBlockRequest {
+                request_id: request_id.into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: hash.into(),
+                completed: false,
+            },
+        );
+    }
+
+    fn correlated_block_data_wire(block: &Block, request_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: Some(request_id.into()),
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize block data")
+    }
+
+    #[test]
+    fn correlated_response_with_failing_pow_leaves_request_open_for_retry() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        insert_outstanding_request(&inner, "req-pow", "pow-response");
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+
+        let bad = sample_block_with_failing_pow("pow-response");
+        dispatch_network_message(
+            "testnet",
+            &correlated_block_data_wire(&bad, "req-pow"),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        assert!(inbound_rx.try_recv().is_err());
+        {
+            let guard = inner.lock().unwrap();
+            assert!(!guard.outstanding_getblock_requests["req-pow"].completed);
+            assert_eq!(guard.getblock_responses_correlated_total, 0);
+            assert_eq!(guard.peer_addressed_getblock_response_total, 0);
+            assert_eq!(guard.invalid_blocks_received, 1);
+            assert!(!guard.inbound_seen_cache.contains_key("block:pow-response"));
+        }
+
+        // A valid response to the same request still completes it.
+        let good = sample_block("pow-response");
+        dispatch_network_message(
+            "testnet",
+            &correlated_block_data_wire(&good, "req-pow"),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        let guard = inner.lock().unwrap();
+        assert!(guard.outstanding_getblock_requests["req-pow"].completed);
+        assert_eq!(guard.getblock_responses_correlated_total, 1);
+    }
+
+    /// Production dispatch runs on one runtime task, but the seen check and
+    /// the completion commit take separate lock acquisitions, so this pins
+    /// the outcome under real interleaving. A race needs two threads inside
+    /// the window at once, so the test repeats many rounds from a barrier.
+    #[test]
+    fn concurrent_duplicate_arrivals_are_delivered_once() {
+        const THREADS: usize = 16;
+        let gossip = new_block_wire(&sample_block("race-gossip"));
+        let response = correlated_block_data_wire(&sample_block("race-response"), "req-race");
+        for round in 0..64 {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            pin_unique_block_window(&inner, 0);
+            insert_outstanding_request(&inner, "req-race", "race-response");
+            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let barrier = std::sync::Barrier::new(THREADS);
+
+            std::thread::scope(|scope| {
+                for i in 0..THREADS {
+                    let (inner, inbound_tx, barrier) = (&inner, &inbound_tx, &barrier);
+                    let wire = if i % 2 == 0 { &gossip } else { &response };
+                    scope.spawn(move || {
+                        barrier.wait();
+                        dispatch_network_message(
+                            "testnet",
+                            wire,
+                            Some("peer-a"),
+                            inner,
+                            inbound_tx,
+                        );
+                    });
+                }
+            });
+
+            let mut hashes = Vec::new();
+            while let Ok(InboundEvent::Block { block, .. }) = inbound_rx.try_recv() {
+                hashes.push(block.hash);
+            }
+            hashes.sort();
+            assert_eq!(
+                hashes,
+                vec!["race-gossip", "race-response"],
+                "round {round}"
+            );
+            let guard = inner.lock().unwrap();
+            assert_eq!(
+                guard.getblock_responses_correlated_total, 1,
+                "round {round}"
+            );
+            assert_eq!(
+                guard.duplicate_correlated_response_total,
+                (THREADS / 2 - 1) as u64,
+                "round {round}"
+            );
+        }
     }
 
     #[test]
