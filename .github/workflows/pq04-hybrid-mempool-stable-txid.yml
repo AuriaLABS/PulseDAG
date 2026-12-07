@@ -1,0 +1,69 @@
+name: "PQ-04 hybrid mempool by stable txid (DORMANT, #1601)"
+
+# PQ-04 §2.1 item 3: a dormant, in-memory index of hybrid v3 spends keyed by the
+# stable txid, with bounded witness variants and attempted-authorization charging.
+# No runtime, RPC, P2P or ChainState consumer may exist.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq04-hybrid-mempool-stable-txid.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq04-hybrid-mempool-stable-txid.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  dormant-hybrid-mempool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: No external consumers
+        run: |
+          set -euo pipefail
+          for symbol in DormantHybridMempoolV3 AttemptedAuthorizationBudgetV3 DormantHybridMempoolLimitsV3; do
+            test "$(git grep -l "$symbol" -- '*.rs')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs"
+          done
+          # Only the module declaration; no re-export.
+          test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ':!crates/pulsedag-core/src/hybrid_mempool_v3.rs')" = "crates/pulsedag-core/src/lib.rs"
+          test "$(git grep -c 'hybrid_mempool_v3' -- crates/pulsedag-core/src/lib.rs)" = "crates/pulsedag-core/src/lib.rs:1"
+      - name: Require the named tests to run and pass
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          out=$(cargo test --locked -p pulsedag-core --lib -- --exact \
+            hybrid_mempool_v3::tests::hybrid_mempool_keys_by_recomputed_stable_txid \
+            hybrid_mempool_v3::tests::hybrid_mempool_records_witness_variants_without_replacement \
+            hybrid_mempool_v3::tests::hybrid_mempool_charges_and_forgets_invalid_witness_variants \
+            hybrid_mempool_v3::tests::hybrid_mempool_rejects_conflicts_and_capacity_before_verification \
+            hybrid_mempool_v3::tests::hybrid_mempool_requires_budget_before_verification \
+            hybrid_mempool_v3::tests::hybrid_mempool_rejects_reward_records_foreign_bindings_and_bad_spends \
+            hybrid_mempool_v3::tests::hybrid_mempool_removes_block_spends_and_conflicts 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 7 passed; 0 failed" \
+            || { echo "::error::expected exactly 7 named hybrid mempool tests to pass"; exit 1; }
+          cargo clippy --locked -p pulsedag-core --lib --tests -- -D warnings
