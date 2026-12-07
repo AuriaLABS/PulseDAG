@@ -40,7 +40,7 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          for symbol in DormantHybridMempoolV3 AttemptedAuthorizationBudgetV3 DormantHybridMempoolLimitsV3; do
+          for symbol in DormantHybridMempoolV3 AttemptedAuthorizationBudgetV3 DormantHybridMempoolLimitsV3 DormantHybridMempoolMetadataBoundsV3; do
             test "$(git grep -l "$symbol" -- '*.rs')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs"
           done
           # Only the module declaration; no re-export.
@@ -60,8 +60,10 @@ jobs:
             hybrid_mempool_v3::tests::hybrid_mempool_rejects_conflicts_and_capacity_before_verification \
             hybrid_mempool_v3::tests::hybrid_mempool_requires_budget_before_verification \
             hybrid_mempool_v3::tests::hybrid_mempool_rejects_reward_records_foreign_bindings_and_bad_spends \
-            hybrid_mempool_v3::tests::hybrid_mempool_removes_block_spends_and_conflicts 2>&1)
+            hybrid_mempool_v3::tests::hybrid_mempool_removes_block_spends_and_conflicts \
+            hybrid_mempool_v3::tests::hybrid_mempool_revalidation_drops_stale_entries_and_gates_stale_epochs \
+            hybrid_mempool_v3::tests::hybrid_mempool_limits_reject_zero_and_overflow_and_hold_exact_caps 2>&1)
           echo "$out"
-          echo "$out" | grep -q "test result: ok. 7 passed; 0 failed" \
-            || { echo "::error::expected exactly 7 named hybrid mempool tests to pass"; exit 1; }
+          echo "$out" | grep -q "test result: ok. 9 passed; 0 failed" \
+            || { echo "::error::expected exactly 9 named hybrid mempool tests to pass"; exit 1; }
           cargo clippy --locked -p pulsedag-core --lib --tests -- -D warnings
