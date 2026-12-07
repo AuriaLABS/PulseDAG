@@ -636,6 +636,9 @@ pub struct P2pStatus {
     pub unsolicited_blockdata_total: u64,
     pub duplicate_correlated_response_total: u64,
     pub unknown_request_response_total: u64,
+    /// New inbound blocks dropped because the network-wide unique-block
+    /// budget for the current window was exhausted.
+    pub inbound_unique_block_budget_shed_total: u64,
 }
 
 pub trait P2pHandle: Send + Sync {
@@ -1043,6 +1046,9 @@ struct InnerState {
     tx_inbound_invalid: usize,
     tx_inbound_rate_window_started_unix: u64,
     tx_inbound_rate_window_count: usize,
+    inbound_unique_block_window_started_unix: u64,
+    inbound_unique_block_window_count: usize,
+    inbound_unique_block_budget_shed_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -1988,6 +1994,7 @@ impl P2pHandle for MemoryP2pHandle {
             unsolicited_blockdata_total: inner.unsolicited_blockdata_total,
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
+            inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
         })
     }
 }
@@ -2355,6 +2362,16 @@ const TX_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const TX_INBOUND_SOFT_MAX_PER_WINDOW: usize = 128;
 const PEER_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
+/// Network-wide cap on new (not recently seen) inbound blocks admitted per
+/// window, summed over all peers. Covers gossip blocks and BlockData that does
+/// not answer one of our own correlated GetBlock requests. Per-peer limits
+/// multiply with the number of peers, and a block can declare a trivial
+/// difficulty that only core `validate_block` rejects, after the chain write
+/// lock; this cap bounds how many such blocks reach the inbound queue.
+/// Consensus targets one block every 60 s, so 64 per second leaves wide room
+/// for DAG-parallel blocks and peer rebroadcast bursts (256 per 8 s per peer).
+const INBOUND_UNIQUE_BLOCK_WINDOW_SECS: u64 = 1;
+const INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW: usize = 64;
 const PEER_DIAL_ATTEMPT_WINDOW_SECS: u64 = 60;
 const PEER_MAX_DIAL_ATTEMPTS_PER_WINDOW: usize = 8;
 const PEER_VALID_RELAY_BONUS: i32 = 2;
@@ -3939,6 +3956,40 @@ fn admit_inbound_tx_rate(state: &mut InnerState, now: u64) -> bool {
     false
 }
 
+/// Same freshness rule `mark_inbound_seen_with_metadata` uses to report a
+/// duplicate, without touching the cache.
+fn inbound_block_recently_seen(state: &InnerState, id: &str, now: u64) -> bool {
+    state
+        .inbound_seen_cache
+        .get(id)
+        .is_some_and(|entry| now.saturating_sub(entry.last_seen_unix) <= MESSAGE_DEDUP_WINDOW_SECS)
+}
+
+/// Admit one new inbound block against the network-wide unique-block budget.
+///
+/// Duplicates never reach this (the caller checks first), so blocks re-gossiped
+/// by many peers count once. A refused block is not marked seen: a later
+/// delivery or the sync path can still bring it in. The sending peer is not
+/// penalised, because exhaustion is a global condition, not that peer's fault.
+fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bool {
+    if now.saturating_sub(state.inbound_unique_block_window_started_unix)
+        >= INBOUND_UNIQUE_BLOCK_WINDOW_SECS
+    {
+        state.inbound_unique_block_window_started_unix = now;
+        state.inbound_unique_block_window_count = 0;
+    }
+    if state.inbound_unique_block_window_count < INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW {
+        state.inbound_unique_block_window_count =
+            state.inbound_unique_block_window_count.saturating_add(1);
+        return true;
+    }
+    state.inbound_unique_block_budget_shed_total = state
+        .inbound_unique_block_budget_shed_total
+        .saturating_add(1);
+    state.last_drop_reason = Some("inbound_unique_block_budget_exhausted".into());
+    false
+}
+
 fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
     trim_old_entries(
         &mut state.outbound_tx_seen_at_unix,
@@ -5060,6 +5111,12 @@ fn dispatch_network_message_with_transport_peer(
             let id = message_id_for_block(&block);
             if let Ok(mut guard) = inner.lock() {
                 guard.blocks_received = guard.blocks_received.saturating_add(1);
+                let now = now_unix();
+                if !inbound_block_recently_seen(&guard, &id, now)
+                    && !admit_inbound_unique_block(&mut guard, now)
+                {
+                    return;
+                }
                 if !mark_inbound_block_seen(
                     &mut guard,
                     id,
@@ -5800,6 +5857,17 @@ fn dispatch_network_message_with_transport_peer(
                     } else {
                         guard.unsolicited_blockdata_total =
                             guard.unsolicited_blockdata_total.saturating_add(1);
+                    }
+                    // Only responses correlated with our own outstanding
+                    // GetBlock requests bypass the budget: generic and
+                    // unsolicited BlockData are sender-controlled.
+                    if !correlated_request {
+                        let now = now_unix();
+                        if !inbound_block_recently_seen(&guard, &id, now)
+                            && !admit_inbound_unique_block(&mut guard, now)
+                        {
+                            return;
+                        }
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -8757,6 +8825,7 @@ impl P2pHandle for Libp2pHandle {
             unsolicited_blockdata_total: inner.unsolicited_blockdata_total,
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
+            inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
         })
     }
 }
@@ -11277,6 +11346,108 @@ mod inventory_tests {
         let entry = guard.inbound_seen_cache.get("block:dedupe-block").unwrap();
         assert_eq!(entry.block_hash.as_deref(), Some("dedupe-block"));
         assert_eq!(entry.peer_source.as_deref(), Some("peer-a"));
+    }
+
+    /// Pin the budget window so a wall-clock second boundary during the test
+    /// cannot reset it: `now - u64::MAX` saturates to 0.
+    fn pin_unique_block_window(inner: &Arc<Mutex<InnerState>>, used: usize) {
+        let mut guard = inner.lock().unwrap();
+        guard.inbound_unique_block_window_started_unix = u64::MAX;
+        guard.inbound_unique_block_window_count = used;
+    }
+
+    fn new_block_wire(block: &Block) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: "testnet".into(),
+            block: block.clone(),
+        })
+        .expect("serialize block")
+    }
+
+    #[test]
+    fn unique_block_budget_caps_trivial_difficulty_flood_across_peers() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let extra = 5;
+        for i in 0..INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW + extra {
+            // sample_block declares difficulty 1, so it passes the stateless
+            // PoW precheck: this is the flood the budget exists for.
+            let block = sample_block(&format!("flood-{i}"));
+            let peer = format!("sybil-{}", i % 16);
+            dispatch_network_message(
+                "testnet",
+                &new_block_wire(&block),
+                Some(peer.as_str()),
+                &inner,
+                &inbound_tx,
+            );
+        }
+
+        let mut delivered = 0;
+        while let Ok(event) = inbound_rx.try_recv() {
+            assert!(matches!(event, InboundEvent::Block { .. }));
+            delivered += 1;
+        }
+        assert_eq!(delivered, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, extra as u64);
+        assert_eq!(
+            guard.last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        let shed_id = format!("block:flood-{INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW}");
+        assert!(
+            !guard.inbound_seen_cache.contains_key(&shed_id),
+            "a shed block must stay unseen so it can be delivered later"
+        );
+    }
+
+    #[test]
+    fn unique_block_budget_does_not_spend_on_duplicates() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let block = sample_block("budget-dup");
+        let wire = new_block_wire(&block);
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        dispatch_network_message("testnet", &wire, Some("peer-b"), &inner, &inbound_tx);
+
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        assert!(inbound_rx.try_recv().is_err());
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_duplicates_suppressed, 1);
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 0);
+    }
+
+    #[test]
+    fn unique_block_budget_covers_uncorrelated_block_data() {
+        for request_hash in [None, Some("budget-blockdata".to_string())] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+                chain_id: "testnet".into(),
+                block: Some(sample_block("budget-blockdata")),
+                request_id: None,
+                request_hash: request_hash.clone(),
+            })
+            .expect("serialize block data");
+
+            dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+
+            assert!(
+                inbound_rx.try_recv().is_err(),
+                "request_hash {request_hash:?} must not bypass the budget"
+            );
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+        }
     }
 
     #[test]
