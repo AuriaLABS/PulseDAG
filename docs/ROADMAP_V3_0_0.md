@@ -18,6 +18,38 @@ First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), P
 
 See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
+## Mandatory independent native PoW — owner decision 2026-12-05
+
+[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The algorithm is not yet selected. Claude leads the existing candidate design/reference work; proposed ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
+
+| Proposed checkpoint | POW-01 deliverable |
+| --- | --- |
+| 2026-12-18 | Exact dependency inventory; candidate security/economic assessment and benchmark/selection review. |
+| 2027-01-15 | Reference implementation, independent vectors and measured CPU baseline, if selection is approved. |
+| 2027-02-12 | Native CPU miner/validator, GHOSTDAG work/retarget, RPC, genesis and persistence identity integration. |
+| 2027-02-26 | Regenerated exact new-PoW fixtures, security/fuzz evidence and offline native recovery/replay. |
+| 2027-03-12 | Integrated candidate freeze if all T0 evidence permits. |
+| 2027-03-26 | Independent readiness review. |
+| 2027-03-31 | Conditional public testnet target, at risk pending measured PoW integration re-estimate. |
+
+Existing mandatory hybrid authorization and monetary/persistence work continue. P2P modularization, fuzzing and CI consolidation continue in parallel (#1621–#1624). Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No launch or activation authorized.
+
+## Parallel engineering objectives — 2026-12-05
+
+Owner-requested maintainability and security work, tracked in the first-network cleanup and delivery programme (#1524, #1468). These objectives do not replace consensus, PQC, native recovery or launch gates.
+
+| Objective | Priority | Proposed engineering target |
+| --- | --- | --- |
+| [ENG-01 — P2P and daemon modularization](https://github.com/AuriaLABS/PulseDAG/issues/1621) | P1 | Initial extraction by 2027-01-15; complete before 2027-03-12 integration freeze. |
+| [ENG-02 — Native codec and P2P cargo-fuzz](https://github.com/AuriaLABS/PulseDAG/issues/1622) | P0 / T0 | Initial harness by 2027-01-15; final format and P2P evidence by 2027-02-26. |
+| [ENG-03 — Subsystem CI consolidation](https://github.com/AuriaLABS/PulseDAG/issues/1623) | P1 | Inventory by 2026-12-18; phased rollout by 2027-02-12. |
+
+- ENG-01: extract bootnode/discovery, sync/GetBlock and gossip/relay responsibilities from the P2P library and split daemon startup, services and lifecycle from its entrypoint. Preserve public interfaces, authentication, bounded resources, wire behavior and startup/shutdown semantics; use small reviewed PRs and existing recovery regressions.
+- ENG-02: isolate pinned cargo-fuzz/libFuzzer harnesses for the actual native canonical binary decoder and untrusted P2P messages, including GetBlock framing. Seed with golden and malformed vectors; enforce bounded decoding, round-trip and fail-closed invariants. Require exact-candidate PR smoke and longer campaign evidence with reproducible crash artifacts and no unresolved reproducible crashes, hangs or unbounded allocation before testnet GO.
+- ENG-03: consolidate into a small set of subsystem workflows (quality/build, consensus/monetary/crypto, network/recovery, storage/checkpoints, wallet/API, security/release) where practical. Preserve all required checks, independent security gates, named tests, OS/toolchain matrices, evidence artifacts and scheduled long tests. Retire old workflows only after old/new parity and branch-protection validation; report measured runner usage and latency.
+
+These are proposed delivery dates, not launch authorization. The conditional public-testnet target remains 2027-03-31; unresolved T0 failures require NO-GO. Testnet and mainnet remain NO-GO, monetary mining OFF and contracts INACTIVE.
+
 ## Rebaselined first-network delivery targets — 2026-12-04
 
 The original 2026-12-06/08/15/20 checkpoints and December 31 public launch target are superseded by this conditional engineering estimate. Mandatory hybrid monetary authorization from genesis adds consensus-critical implementation, wallet, resource limits and checkpoint work. Do not build an Ed25519-only public writer as an interim product.
@@ -38,7 +70,7 @@ This estimate assumes sustained engineering availability and parallel work with 
 
 **Sequence:** (1) finish minimum safe public-testnet bootstrap; (2) obtain an explicit `GO_PUBLIC_TESTNET` decision on #781; (3) **launch public testnet as the FIRST live native-v3 monetary-mining environment**; (4) use the live testnet to verify actual CPU mining, rewards, fees, UTXO, signed transactions, consensus convergence, forks/reorg, prune/restart, 500ms cadence, adversarial load, monitoring and recovery; (5) collect >=30 consecutive days of meaningful public evidence; (6) obtain separate `GO_V3_MAINNET` after all production gates. A separate private rehearsal network and a pre-testnet production-style mining proof are **not** required. Ordinary unit/integration/CI tests may still run locally; they are not a separate network launch phase.
 
-- **Minimal testnet entry gate:** freeze enough native-v3 GHOSTDAG/GD-08 monetary rules, admission, KHeavyHash PoW, consensus identity and chain isolation to safely admit or reject actual blocks and transactions; pass deterministic offline/CI smoke/regression checks for invalid work, inflation, duplicate spends, incompatible peers/config and contract activation. The full scale, long-duration, prune/rejoin, adversarial-multi-node and resilience evidence is **produced on testnet after launch**, not claimed in advance.
+- **Minimal testnet entry gate:** freeze enough native-v3 GHOSTDAG/GD-08 monetary rules, admission, the replacement native PoW (#1628), consensus identity and chain isolation to safely admit or reject actual blocks and transactions; pass deterministic offline/CI smoke/regression checks for invalid work, inflation, duplicate spends, incompatible peers/config and contract activation. The full scale, long-duration, prune/rejoin, adversarial-multi-node and resilience evidence is **produced on testnet after launch**, not claimed in advance.
 - **Testnet-only runtime:** implement a reviewed explicit network-identity-bound monetary-v3 testnet profile, with its own genesis, chain ID, signing/address domain, datastores, bootnodes, wallet keys and endpoints. Retain mainnet denial until a later distinct #781 decision; reject cross-network peers, signatures, sidecars and accidental activation. Do not bypass existing fail-closed startup guards simply by changing config.
 - **Testing policy:** test coins are worthless and never migrate to mainnet; published resets, chain upgrades and incident procedures are permissible on testnet, and material resets interrupt any uninterrupted acceptance clock. Testnet users must be told it is experimental. Publish node/miner/wallet interfaces, monitoring and a security contact appropriate to public exposure.
 - **Launch state:** `GO_PUBLIC_TESTNET` must be tied to exact source/artifact/config/network identity and operations responsibility. Initial genuine monetary block production, signed transfer/reward reconciliation and multi-node convergence are **post-GO public-testnet tests**. No private monetary rehearsal is required or authorized by this planning change.
@@ -78,7 +110,7 @@ Activation intent for the v3.0 candidate genesis:
 - Freeze native transaction/signing and UTXO semantics before testnet; reject unsupported formats.
 - No EVM compatibility claim.
 - No default high cadence without the measured envelope in Task P8 and the network acceptance program below.
-- Freeze native chain-bound KHeavyHash preimage, target and retarget semantics under #1466; work from another network is not reusable.
+- Freeze the replacement native chain-bound PoW preimage, target and retarget semantics under #1628/#1466; work from another network or KHeavyHash is not reusable.
 - Planning text is not protocol identity. Inactive `contract_v3` / `covenant_v1` / `tx_v3` modules on `main` stay disabled until an explicit activation contract exists.
 
 ## Work items
@@ -181,7 +213,7 @@ Collect cadence evidence (`~1s`, `500ms`, `250ms`) to publish:
 - Enabling **execution or deployment** of the general contract VM in the same genesis as first public mainnet identity; having a completed, verified but INACTIVE implementation in release artifacts is allowed only with proven non-interference.
 - EVM compatibility.
 - Pool/stratum inside the node or official miner.
-- Changing PoW away from domain-separated kHeavyHash before a live network exists.
+- Shipping KHeavyHash, dual-algorithm admission, or fallback in the first public network; the replacement PoW is mandatory under #1628.
 - Default high cadence without measured evidence.
 - Representing NVIDIA or AMD GPU mining as production-validated before separate physical hardware evidence exists.
 - Opaque treasury or reflection-style tokenomics in consensus.
