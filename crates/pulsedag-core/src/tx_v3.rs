@@ -1136,6 +1136,122 @@ mod tests {
     }
 
     #[test]
+    fn dormant_hybrid_reward_spend_requires_mature_finalized_eligibility() {
+        use crate::{
+            monetary_v3::{
+                economic_maturity_reached, subsidy_atoms_for_score, PRODUCTION_CADENCE_V3,
+            },
+            reward_settlement_v3::{hybrid_reward_claim_fixture, settlement_outpoint_v3},
+            types::Utxo,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let binding = testnet();
+        let owner = signer(0x21);
+        let beneficiary = crate::pqc::address_from_hybrid_public_key_v1(&owner.public_key).unwrap();
+        let foreign =
+            ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap();
+        let claim = hybrid_reward_claim_fixture(&beneficiary, &binding, &foreign);
+
+        // Hypothetical authenticated reward position. The fixture supplies
+        // block identity and finality; this is not a DAG finality verifier.
+        let reward_score = 1;
+        let subsidy = subsidy_atoms_for_score(reward_score, &PRODUCTION_CADENCE_V3).unwrap();
+        let reward = settlement_outpoint_v3("pulsedag-testnet-v3", &"ab".repeat(32), &claim.txid);
+        assert_ne!(reward.txid, claim.txid);
+        assert_ne!(
+            reward,
+            settlement_outpoint_v3("pulsedag-testnet-v3", &"cd".repeat(32), &claim.txid)
+        );
+        let mut view = BTreeMap::from([(
+            reward.clone(),
+            Utxo {
+                outpoint: reward.clone(),
+                address: beneficiary.clone(),
+                amount: subsidy,
+                coinbase: true,
+                height: reward_score,
+            },
+        )]);
+        let mut spend = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: reward.clone(),
+                public_key: owner.public_key.clone(),
+                signature: String::new(),
+            }],
+            outputs: vec![TxOutput {
+                address: beneficiary,
+                amount: subsidy.checked_sub(7).unwrap(),
+            }],
+            fee: 7,
+            nonce: 10,
+        };
+        sign_input(&mut spend, 0, &owner, &binding);
+        spend.txid = compute_txid_v3(&spend, &binding).unwrap();
+
+        // At 500 ms per economic position, 3,600 seconds requires 7,200
+        // positions. Eligibility at the opening of a spend is derived here
+        // from the preceding score and an explicit fixture finality flag.
+        let eligibility = |previous_score, finalized| {
+            if finalized
+                && economic_maturity_reached(reward_score, previous_score, &PRODUCTION_CADENCE_V3)
+                    .unwrap()
+            {
+                BTreeSet::from([reward.clone()])
+            } else {
+                BTreeSet::new()
+            }
+        };
+        assert!(!economic_maturity_reached(reward_score, 7200, &PRODUCTION_CADENCE_V3).unwrap());
+        assert!(economic_maturity_reached(reward_score, 7201, &PRODUCTION_CADENCE_V3).unwrap());
+        let before = format!("{view:?}");
+        for (previous_score, finalized) in [(7200, true), (7201, false)] {
+            let eligible = eligibility(previous_score, finalized);
+            assert!(apply_dormant_hybrid_utxo_spend_v3(
+                &spend,
+                &binding,
+                &mut view,
+                &eligible,
+                previous_score + 1
+            )
+            .is_err());
+            assert_eq!(format!("{view:?}"), before);
+        }
+        let eligible = eligibility(7201, true);
+        let mut claim_spend = spend.clone();
+        claim_spend.inputs[0].previous_output.txid = claim.txid;
+        sign_input(&mut claim_spend, 0, &owner, &binding);
+        claim_spend.txid = compute_txid_v3(&claim_spend, &binding).unwrap();
+        assert!(apply_dormant_hybrid_utxo_spend_v3(
+            &claim_spend,
+            &binding,
+            &mut view,
+            &eligible,
+            7202
+        )
+        .is_err());
+        assert_eq!(format!("{view:?}"), before);
+
+        let fee = apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
+            .unwrap();
+        assert_eq!(fee, 7);
+        assert!(!view.contains_key(&reward));
+        assert_eq!(view.len(), 1);
+        let output = view.values().next().unwrap();
+        assert!(!output.coinbase);
+        assert_eq!(output.height, 7202);
+        assert_eq!(output.amount + fee, subsidy);
+        let after = format!("{view:?}");
+        assert!(
+            apply_dormant_hybrid_utxo_spend_v3(&spend, &binding, &mut view, &eligible, 7202)
+                .is_err()
+        );
+        assert_eq!(format!("{view:?}"), after);
+    }
+
+    #[test]
     fn transaction_without_inputs_is_refused() {
         let (mut tx, _, _) = signed_tx();
         tx.inputs.clear();
