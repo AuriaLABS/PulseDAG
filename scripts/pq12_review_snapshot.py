@@ -135,17 +135,20 @@ def check_scope(rev: str, dossier: str, errors: list[str]) -> int:
 
 def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
     """Lists every `fn` with its enclosing inline-module chain and whether it is a
-    `#[test]`. A small lexer skips comments, strings, raw strings and char literals
-    so that their braces do not count; any other `{` opens an anonymous block."""
+    `#[test]`. A small lexer skips comments, strings, raw strings and char literals,
+    so their braces, `mod` words and `#[test]` text do not count; only code since
+    the last `{`, `}` or `;` decides whether a `{` opens a module and whether a
+    `fn` carries `#[test]`. Any other `{` opens an anonymous block."""
     found: list[tuple[str, tuple[str, ...], bool]] = []
     stack: list[str | None] = []
     i, n = 0, len(text)
-    last_boundary = 0
+    code: list[str] = []  # code characters since the last boundary
     while i < n:
         c = text[i]
         if text.startswith("//", i):
             j = text.find("\n", i)
             i = n if j < 0 else j
+            code.append(" ")
             continue
         if text.startswith("/*", i):
             depth, i = 1, i + 2
@@ -156,49 +159,58 @@ def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
                     depth, i = depth - 1, i + 2
                 else:
                     i += 1
+            code.append(" ")
             continue
         raw = re.compile(r'b?r(#*)"').match(text, i)
         if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             close = '"' + raw.group(1)
             j = text.find(close, raw.end())
             i = n if j < 0 else j + len(close)
+            code.append(" ")
             continue
         if c == '"':
             i += 1
             while i < n and text[i] != '"':
                 i += 2 if text[i] == "\\" else 1
             i += 1
+            code.append(" ")
             continue
         if c == "'":
             char = re.compile(r"'(?:\\(?:[nrt0'\"\\]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\})|[^\\'])'").match(text, i)
-            i = char.end() if char else i + 1
+            if char:
+                i = char.end()
+                code.append(" ")
+            else:
+                code.append(c)
+                i += 1
             continue
         if c == "{":
-            head = text[last_boundary:i]
-            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
+            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", "".join(code))
             stack.append(module.group(1) if module else None)
             i += 1
-            last_boundary = i
+            code = []
             continue
         if c == "}":
             if stack:
                 stack.pop()
             i += 1
-            last_boundary = i
+            code = []
             continue
         if c == ";":
             i += 1
-            last_boundary = i
+            code = []
             continue
         fn = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").match(text, i)
         if fn and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             chain = tuple(m for m in stack if m is not None)
             if None in stack:
                 chain = ("<block>",) + chain  # fn nested in a non-module block
-            is_test = "#[test]" in text[last_boundary:i]
+            is_test = re.search(r"#\s*\[\s*test\s*\]", "".join(code)) is not None
             found.append((fn.group(1), chain, is_test))
+            code.append(fn.group(0))
             i = fn.end()
             continue
+        code.append(c)
         i += 1
     return found
 

@@ -46,11 +46,12 @@ jobs:
           d=docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md
           # Each case edits one citation with a Python regex (group 1 kept, group 2
           # replaced: hex values get their last digit flipped, names get a suffix).
-          # An optional 4th argument replaces group 2 with that literal instead.
-          tamper() { # label, regex, checker arguments, [replacement]
+          # An optional 4th argument replaces group 2 with that literal instead; an
+          # optional 5th names the file to edit (default: the dossier).
+          tamper() { # label, regex, checker arguments, [replacement], [file]
             tmp=$(mktemp -d)
             git worktree add -q --detach "$tmp" HEAD
-            python3 -I - "$tmp/$d" "$2" "${4-__flip__}" <<'PY'
+            python3 -I - "$tmp/${5-$d}" "$2" "${4-__flip__}" <<'PY'
           import re, sys
           path, pattern, literal = sys.argv[1], sys.argv[2], sys.argv[3]
           text = open(path, encoding="utf-8").read()
@@ -70,7 +71,7 @@ jobs:
           PY
             git -C "$tmp" -c user.name=ci -c user.email=ci@invalid commit -q -am "tamper: $1"
             rev=$(git -C "$tmp" rev-parse HEAD)
-            if python3 -I scripts/pq12_review_snapshot.py --dossier-rev "$rev" $3 > "$tmp.log" 2>&1; then
+            if python3 -I scripts/pq12_review_snapshot.py --dossier-rev "$rev" --rev "$rev" $3 > "$tmp.log" 2>&1; then
               echo "::error::tamper '$1' was not detected"; cat "$tmp.log"; exit 1
             fi
             echo "detected: $1 -> $(grep ERROR "$tmp.log" | head -1)"
@@ -86,3 +87,4 @@ jobs:
           tamper "malformed vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check" "not-a-sha"
           tamper "lib filter naming a missing module" '(--lib hybrid_authorization::)(tests)' "--check" "tests_typo"
           tamper "script path with extra suffix" '(python3 -I scripts/pq04_witness_root_golden\.py)()' "--check" "yy"
+          tamper "commented-out test attribute" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "// #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
