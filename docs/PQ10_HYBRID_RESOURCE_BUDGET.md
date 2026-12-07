@@ -1,8 +1,10 @@
 # PQ-10 hybrid authorization resource budget — proposal (#1601)
 
-**Status:** provisional T0 values **decided on 2026-12-06** by Claude under explicit
-owner delegation ("decide tú"), recorded in #1601. Not frozen: the conditions in
-section 6 must hold first, and any contradicting measurement revises them downward.
+**Status:** provisional **working values**, chosen on 2026-12-06 by Claude under
+explicit owner delegation ("decide tú") and recorded in #1601 as the conservative
+benchmark starting point. They are **not adopted network parameters**: adoption needs
+the exact minimum-hardware, concurrent and cold-state evidence of section 6, and any
+contradicting measurement revises them downward.
 Provisional minimum reference hardware: x86-64 VM with 2 vCPU at about 2.1 GHz,
 Linux and Windows, 4 GiB RAM as an assumption to verify. The offline budget
 `DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS` carries these values and
@@ -74,10 +76,14 @@ w bodies. Invalid bodies from peers add to that.
 | Parameter | Candidate | Rationale |
 |---|---|---|
 | `max_hybrid_authorizations_per_block` | **128** | 11 % of one core at 500 ms on this host; leaves room for DAG width ~3 and invalid work within ~35 % |
-| `max_canonical_body_bytes` | **786,432 (768 KiB)** | 128 inputs (690,432) + reward record + ~2,300 outputs; ~12.6 Mbit/s at 2 blocks/s sustained full blocks |
-| `max_outputs_per_block` | **1,024** | bounds UTXO creation (41,984 bytes) independently of bytes |
-| `max_transactions_per_block` | **129** | 128 spends (each needs ≥ 1 authorization) + 1 reward claim |
+| `max_canonical_body_bytes` | **786,432 (768 KiB)** | **all** framed record bytes, reward record included: 128 inputs are 690,432; 1,024 outputs are 41,984; headers and trailers take the rest |
+| `max_outputs_per_block` | **1,024** | **including** the reward claim's output; bounds UTXO creation independently of bytes |
+| `max_transactions_per_block` | **129** | **including** the reward claim: 128 spends (each needs ≥ 1 authorization) + 1 reward record |
 | per-transaction caps | 64 inputs, 256 outputs | unchanged (D8, provisional) |
+
+Bandwidth: 768 KiB × 2 blocks/s × 8 = **12.58 Mbit/s for one full-block stream**,
+before transport framing, headers, duplicate delivery from several peers and
+relay overhead; the real per-node figure is a multiple of it.
 
 The byte cap and the cadence are primarily P2P bandwidth decisions; if the selected
 cadence is 250 ms, halve the authorization and byte caps to keep the same CPU and
@@ -99,14 +105,21 @@ bandwidth envelope.
    of attempted authorizations per time window decide throttling and disconnection.
 5. **Mempool uses the same per-transaction caps** and admits by a weight that prices
    authorizations as well as bytes (fee proposal to follow under PQ-10).
-6. **Merge-set:** limits apply per block; total work per interval is bounded by the
-   DAG width policy (GHOSTDAG `k`), which must be chosen with these numbers.
+6. **Merge-set and closure work.** Per-block caps do not bound total work. GHOSTDAG
+   `k` bounds the blue anticone, not the number of red blocks nor all merge-set work.
+   Validation and replay therefore need an explicit **aggregate budget over the
+   authenticated closure** being processed (blue and red bodies, attempted, invalid
+   and duplicate work), enforced by deterministic counts. Scheduling of that work may
+   be bounded by local resources, but consensus validity must never depend on wall
+   clock time.
 
 ## 6. Evidence still required before freezing
 
-- the same benchmark on the minimum supported hardware (owner to define);
+- the same benchmark on the exact minimum supported hardware (provisional reference
+  above, to be confirmed on a real instance);
 - concurrent block verification, cold and warm UTXO state, storage and network;
 - invalid-work accounting tests at the P2P layer;
-- the selected cadence and DAG width from #1039.
+- the selected cadence and DAG width from #1039;
+- the aggregate closure validation/replay budget of rule 6.
 
 These values are provisional; freezing them requires the evidence above and a recorded decision in #1601.

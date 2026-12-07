@@ -168,9 +168,11 @@ pub struct DormantNativeHybridBodyBudgetV3 {
 }
 
 impl DormantNativeHybridBodyBudgetV3 {
-    /// **Provisional** T0 values at a 500 ms cadence (PQ-10 decision recorded in
-    /// #1601 on 2026-12-06 under owner delegation; not frozen). Halve the
-    /// authorization and byte caps for 250 ms. Not wired into any live path.
+    /// **Provisional working values** for a 500 ms cadence (PQ-10, #1601,
+    /// 2026-12-06): a conservative benchmark starting point, not adopted network
+    /// parameters. Transaction, output and byte caps include the reward claim and
+    /// all record framing. Halve the authorization and byte caps for 250 ms. Not
+    /// wired into any live path.
     pub const PQ10_PROVISIONAL_T0_500MS: Self = Self {
         max_transactions: 129,
         max_inputs_and_outputs: 128 + 1_024,
@@ -1049,6 +1051,32 @@ mod tests {
         // Five outputs: rejected by count, with few authorizations.
         assert!(message(&[garbage_spend(1, 3), garbage_spend(1, 2)])
             .contains("hybrid output budget exceeded"));
+        // The reward claim's output counts toward the output cap: one reward output
+        // plus four spend outputs exceed a cap of four.
+        let reward = Transaction {
+            txid: "00".repeat(32),
+            version: TRANSACTION_VERSION_V3,
+            inputs: Vec::new(),
+            outputs: vec![TxOutput {
+                address: pq_address_from_commitment_v1(&[0x66; 32]),
+                amount: 0,
+            }],
+            fee: 0,
+            nonce: 1,
+        };
+        assert!(message(&[reward.clone(), garbage_spend(1, 4)])
+            .contains("hybrid output budget exceeded"));
+        // And the reward record counts toward the transaction cap.
+        let one_tx = DormantNativeHybridBodyBudgetV3 {
+            max_transactions: 1,
+            ..budget
+        };
+        assert!(inspect_dormant_native_hybrid_witness_root_v3(
+            &[reward, garbage_spend(1, 1)],
+            &binding,
+            one_tx
+        )
+        .is_err());
         // Within both caps the same garbage reaches the decoder and fails there.
         assert!(inspect_dormant_native_hybrid_witness_root_v3(
             &[garbage_spend(1, 1), garbage_spend(2, 3)],
