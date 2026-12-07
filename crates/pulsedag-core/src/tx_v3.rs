@@ -1149,8 +1149,8 @@ mod tests {
         let binding = testnet();
         let owner = signer(0x21);
         let beneficiary = crate::pqc::address_from_hybrid_public_key_v1(&owner.public_key).unwrap();
-        let foreign = ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3])
-            .unwrap();
+        let foreign =
+            ChainBindingV3::new("pulsedag-testnet-v3", [0xcd; GENESIS_HASH_BYTES_V3]).unwrap();
         let claim = hybrid_reward_claim_fixture(&beneficiary, &binding, &foreign);
 
         // Hypothetical authenticated reward position. The fixture supplies
