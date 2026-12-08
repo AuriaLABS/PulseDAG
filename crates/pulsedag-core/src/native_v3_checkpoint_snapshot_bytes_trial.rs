@@ -231,7 +231,9 @@ mod tests {
             },
         };
         let signer = NativeV3HybridCheckpointSigner {
-            ed25519: SigningKey::from_bytes(&ed_secret).verifying_key().to_bytes(),
+            ed25519: SigningKey::from_bytes(&ed_secret)
+                .verifying_key()
+                .to_bytes(),
             ml_dsa_65: pq_public.to_vec(),
         };
         let preimage = dormant_native_v3_hybrid_checkpoint_preimage(&payload, &signer).unwrap();
@@ -295,42 +297,26 @@ mod tests {
         let (claim, pin) = hybrid_fixture(b"snapshot");
         let mut bad = claim.clone();
         bad.signature.ed25519[0] ^= 1;
-        assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad,
-            &pin,
-            None,
-            NeverRead,
-            1024,
-        )
-        .is_err());
+        assert!(
+            read_dormant_verified_hybrid_checkpoint_bytes(&bad, &pin, None, NeverRead, 1024,)
+                .is_err()
+        );
         let mut bad = claim.clone();
         bad.signature.ml_dsa_65[0] ^= 1;
-        assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad,
-            &pin,
-            None,
-            NeverRead,
-            1024,
-        )
-        .is_err());
+        assert!(
+            read_dormant_verified_hybrid_checkpoint_bytes(&bad, &pin, None, NeverRead, 1024,)
+                .is_err()
+        );
         let mut bad = claim.clone();
         bad.signature.ml_dsa_65.clear();
-        assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad,
-            &pin,
-            None,
-            NeverRead,
-            1024,
-        )
-        .is_err());
+        assert!(
+            read_dormant_verified_hybrid_checkpoint_bytes(&bad, &pin, None, NeverRead, 1024,)
+                .is_err()
+        );
         let mut wrong_pin = pin.clone();
         wrong_pin.expected_payload.monetary_digest[0] ^= 1;
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim,
-            &wrong_pin,
-            None,
-            NeverRead,
-            1024,
+            &claim, &wrong_pin, None, NeverRead, 1024,
         )
         .is_err());
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
@@ -343,11 +329,7 @@ mod tests {
         .is_err());
         for max in [0, DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES + 1] {
             assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-                &claim,
-                &pin,
-                None,
-                NeverRead,
-                max,
+                &claim, &pin, None, NeverRead, max,
             )
             .is_err());
         }
@@ -428,11 +410,7 @@ mod tests {
             }
         }
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim,
-            &pin,
-            None,
-            BrokenRead,
-            1024,
+            &claim, &pin, None, BrokenRead, 1024,
         )
         .is_err());
     }
