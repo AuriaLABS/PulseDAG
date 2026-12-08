@@ -104,3 +104,40 @@ jobs:
           tamper "module moved behind #[path] and re-export" '()(pub mod tx_v3_bin;)' "--check" '#[path = "tx_v3_bin.rs"] pub mod tx_v3_bin_impl; pub use tx_v3_bin_impl as tx_v3_bin;' crates/pulsedag-core/src/lib.rs
           tamper "cited module declaration gated by cfg" '()(pub mod hybrid_authorization;)' "--check" "#[cfg(any())] pub mod hybrid_authorization;" crates/pulsedag-core/src/lib.rs
           tamper "cited test module gated by cfg" '()(#\[cfg\(test\)\])(?=\nmod tests \{)' "--check" "#[cfg(all(test, any()))]" crates/pulsedag-core/src/hybrid_authorization.rs
+          # Codex review of #1669: inner attributes gate the whole enclosing scope.
+          tamper "cited source gated by inner cfg" '()(\A)' "--check" $'#![cfg(any())]\n' crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "library root gated by inner cfg" '()(\A)' "--check" $'#![cfg(any())]\n' crates/pulsedag-core/src/lib.rs
+          tamper "inline tests gated by inner cfg" '(mod tests \{)()' "--check" $'\n    #![cfg(any())]\n' crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "inline tests gated by inner cfg_attr" '(mod tests \{)()' "--check" $'\n    #![cfg_attr(test, cfg(any()))]\n' crates/pulsedag-core/src/hybrid_authorization.rs
+
+      - name: Inner attribute scope and lexer regressions
+        run: |
+          python3 -I - <<'PY'
+          import runpy
+          m = runpy.run_path("scripts/pq12_review_snapshot.py")
+          cases = [
+              ("file cfg", "#![cfg(any())]\n#[test] fn a() {}", [("a", (), "conditional")]),
+              ("file cfg(test)", "#![cfg(test)]\n#[test] fn a() {}", [("a", (), "test")]),
+              ("siblings", "mod a { #![cfg(any())] #[test] fn t() {} } mod b { #[test] fn t() {} }", [("t", ("a",), "conditional"), ("t", ("b",), "test")]),
+              ("nested", "mod a { #![cfg_attr(test, cfg(any()))] mod b { #[test] fn t() {} } }", [("t", ("a", "b"), "conditional")]),
+              ("comments", "# /* comment */ ! [ cfg(any()) ] #[test] fn a() {}", [("a", (), "conditional")]),
+              ("harmless", "#![allow(dead_code)] #[test] fn a() {}", [("a", (), "test")]),
+              ("doc braces", '#![doc = concat!("[", "{")] #[test] fn a() {}', [("a", (), "test")]),
+              ("decoys", '// #![cfg(any())]\nconst X: &str = r#"#![cfg(any())]"#; #[test] fn a() {}', [("a", (), "test")]),
+          ]
+          for name, source, expected in cases:
+              actual = m["rust_functions"](source)
+              if actual != expected:
+                  raise SystemExit(f"{name}: {actual!r} != {expected!r}")
+              print(f"PASS: {name}")
+          for source, expected in [
+              ("#![cfg(any())] pub mod a; pub mod b;", [True, True]),
+              ("#![cfg(test)] pub mod a;", [False]),
+              ("mod a { #![cfg(any())] mod b; } mod c;", [True, False]),
+          ]:
+              declared = m["rust_items"](source)[1]
+              actual = [m["conditional"](attrs) for _, _, attrs in declared]
+              if actual != expected:
+                  raise SystemExit(f"declarations: {actual!r} != {expected!r}")
+              print("PASS: declaration scope")
+          PY

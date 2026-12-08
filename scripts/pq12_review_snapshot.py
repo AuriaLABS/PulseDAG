@@ -158,6 +158,9 @@ def rust_items(
     # Out-of-line `mod name;` declarations: (name, enclosing chain, code attributes).
     declared: list[tuple[str, tuple[str, ...], str]] = []
     stack: list[tuple[str | None, bool]] = []  # (module name, conditional)
+    file_conditional = False
+    inner_prefix: str | None = None
+    inner_depth = 0
     i, n = 0, len(text)
     code: list[str] = []  # code characters since the last boundary
     while i < n:
@@ -201,6 +204,36 @@ def rust_items(
                 code.append(c)
                 i += 1
             continue
+        # Inner attributes apply to the enclosing file or module, not merely
+        # to the next item. Collect bracket-balanced attribute tokens after
+        # skipping comments/literals; braces inside attributes are not scopes.
+        if inner_prefix is not None:
+            code.append(c)
+            if c == "[":
+                inner_depth += 1
+            elif c == "]":
+                inner_depth -= 1
+                if inner_depth == 0:
+                    attribute = re.sub(r"^#\s*!\s*", "#", "".join(code))
+                    if conditional(attribute):
+                        if stack:
+                            name, _ = stack[-1]
+                            stack[-1] = (name, True)
+                        else:
+                            file_conditional = True
+                    code = [inner_prefix]
+                    inner_prefix = None
+            i += 1
+            continue
+        if c == "[":
+            head = "".join(code)
+            inner = re.search(r"#\s*!\s*$", head)
+            if inner:
+                inner_prefix = head[:inner.start()]
+                code = [inner.group(0), "["]
+                inner_depth = 1
+                i += 1
+                continue
         if c == "{":
             head = "".join(code)
             module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
@@ -219,6 +252,8 @@ def rust_items(
             module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
             if module:
                 chain = tuple(m for m, _ in stack if m is not None)
+                if file_conditional or any(gated for _, gated in stack):
+                    head = "#[cfg(any())] " + head
                 declared.append((module.group(1), chain, head))
             i += 1
             code = []
@@ -231,7 +266,7 @@ def rust_items(
             head = "".join(code)
             if re.search(r"#\s*\[\s*test\s*\]", head) is None:
                 status = "plain"
-            elif conditional(head) or any(c for _, c in stack):
+            elif file_conditional or conditional(head) or any(c for _, c in stack):
                 status = "conditional"  # cfg-gated, cfg_attr or #[ignore]
             else:
                 status = "test"
