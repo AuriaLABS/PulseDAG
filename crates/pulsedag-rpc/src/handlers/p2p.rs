@@ -616,6 +616,10 @@ pub async fn get_p2p_status<S: RpcStateLike>(
                 serde_json::json!(status.inbound_duplicates_suppressed),
             );
             payload.insert(
+                "inbound_unique_block_budget_shed_total".into(),
+                serde_json::json!(status.inbound_unique_block_budget_shed_total),
+            );
+            payload.insert(
                 "outbound_duplicates_suppressed".into(),
                 serde_json::json!(status.outbound_duplicates_suppressed),
             );

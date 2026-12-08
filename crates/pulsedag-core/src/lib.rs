@@ -31,6 +31,7 @@ pub mod header_v2;
 pub mod header_v3;
 pub mod htlc_v1;
 pub mod hybrid_authorization;
+pub mod hybrid_mempool_v3;
 pub mod live_reward_settlement_v3;
 pub mod mempool;
 pub mod mempool_admission_v3;

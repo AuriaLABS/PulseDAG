@@ -636,6 +636,9 @@ pub struct P2pStatus {
     pub unsolicited_blockdata_total: u64,
     pub duplicate_correlated_response_total: u64,
     pub unknown_request_response_total: u64,
+    /// New inbound blocks dropped because the network-wide unique-block
+    /// budget for the current window was exhausted.
+    pub inbound_unique_block_budget_shed_total: u64,
 }
 
 pub trait P2pHandle: Send + Sync {
@@ -1043,6 +1046,9 @@ struct InnerState {
     tx_inbound_invalid: usize,
     tx_inbound_rate_window_started_unix: u64,
     tx_inbound_rate_window_count: usize,
+    inbound_unique_block_window_started_unix: u64,
+    inbound_unique_block_window_count: usize,
+    inbound_unique_block_budget_shed_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -1988,6 +1994,7 @@ impl P2pHandle for MemoryP2pHandle {
             unsolicited_blockdata_total: inner.unsolicited_blockdata_total,
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
+            inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
         })
     }
 }
@@ -2355,6 +2362,19 @@ const TX_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const TX_INBOUND_SOFT_MAX_PER_WINDOW: usize = 128;
 const PEER_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
+/// Network-wide cap on new (not recently seen) inbound blocks admitted per
+/// window, summed over all peers. Covers gossip blocks and BlockData that does
+/// not answer one of our own correlated GetBlock requests. Per-peer limits
+/// multiply with the number of peers, and work and difficulty are only
+/// validated by core, after the consumer takes the chain write lock; this cap bounds how many such blocks reach the inbound queue.
+///
+/// Provisional local transport protection, not a consensus rule: it decides
+/// only which messages this node queues now. The value is not measured. The
+/// native v3 cadence target is 500 ms (2 blocks per second, plus DAG-parallel
+/// blocks), and peers may rebroadcast up to 256 blocks per 8 s each; tune it
+/// from `inbound_unique_block_budget_shed_total` under real load.
+const INBOUND_UNIQUE_BLOCK_WINDOW_SECS: u64 = 1;
+const INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW: usize = 64;
 const PEER_DIAL_ATTEMPT_WINDOW_SECS: u64 = 60;
 const PEER_MAX_DIAL_ATTEMPTS_PER_WINDOW: usize = 8;
 const PEER_VALID_RELAY_BONUS: i32 = 2;
@@ -3939,6 +3959,40 @@ fn admit_inbound_tx_rate(state: &mut InnerState, now: u64) -> bool {
     false
 }
 
+/// Same freshness rule `mark_inbound_seen_with_metadata` uses to report a
+/// duplicate, without touching the cache.
+fn inbound_block_recently_seen(state: &InnerState, id: &str, now: u64) -> bool {
+    state
+        .inbound_seen_cache
+        .get(id)
+        .is_some_and(|entry| now.saturating_sub(entry.last_seen_unix) <= MESSAGE_DEDUP_WINDOW_SECS)
+}
+
+/// Admit one new inbound block against the network-wide unique-block budget.
+///
+/// Duplicates never reach this (the caller checks first), so blocks re-gossiped
+/// by many peers count once. A refused block is not marked seen: a later
+/// delivery or the sync path can still bring it in. The sending peer is not
+/// penalised, because exhaustion is a global condition, not that peer's fault.
+fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bool {
+    if now.saturating_sub(state.inbound_unique_block_window_started_unix)
+        >= INBOUND_UNIQUE_BLOCK_WINDOW_SECS
+    {
+        state.inbound_unique_block_window_started_unix = now;
+        state.inbound_unique_block_window_count = 0;
+    }
+    if state.inbound_unique_block_window_count < INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW {
+        state.inbound_unique_block_window_count =
+            state.inbound_unique_block_window_count.saturating_add(1);
+        return true;
+    }
+    state.inbound_unique_block_budget_shed_total = state
+        .inbound_unique_block_budget_shed_total
+        .saturating_add(1);
+    state.last_drop_reason = Some("inbound_unique_block_budget_exhausted".into());
+    false
+}
+
 fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
     trim_old_entries(
         &mut state.outbound_tx_seen_at_unix,
@@ -4591,6 +4645,86 @@ fn protocol_block_hash(header: &BlockHeader, chain_id: &str) -> Option<String> {
     }
 }
 
+/// How a `BlockData` response relates to our outstanding GetBlock requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockDataCorrelation {
+    Matches,
+    AlreadyCompleted,
+    WrongPeer,
+    WrongHash,
+    UnknownRequest,
+}
+
+/// Classify a response against `outstanding_getblock_requests` without
+/// changing it. Completion is committed separately, after validation.
+fn classify_block_data_correlation(
+    state: &InnerState,
+    request_id: &str,
+    source_peer: Option<&str>,
+    block_hash: &str,
+    request_hash: Option<&PulseHash>,
+) -> BlockDataCorrelation {
+    let Some(outstanding) = state.outstanding_getblock_requests.get(request_id) else {
+        return BlockDataCorrelation::UnknownRequest;
+    };
+    if outstanding.completed {
+        BlockDataCorrelation::AlreadyCompleted
+    } else if source_peer != Some(outstanding.target_peer_id.as_str()) {
+        BlockDataCorrelation::WrongPeer
+    } else if outstanding.block_hash != block_hash || request_hash != Some(&outstanding.block_hash)
+    {
+        BlockDataCorrelation::WrongHash
+    } else {
+        BlockDataCorrelation::Matches
+    }
+}
+
+/// Count a response that cannot complete its request and record the drop.
+fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
+    match correlation {
+        BlockDataCorrelation::Matches => return,
+        BlockDataCorrelation::AlreadyCompleted => {
+            state.duplicate_correlated_response_total =
+                state.duplicate_correlated_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::WrongPeer => {
+            state.wrong_peer_response_total = state.wrong_peer_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::WrongHash => {
+            state.wrong_hash_response_total = state.wrong_hash_response_total.saturating_add(1);
+        }
+        BlockDataCorrelation::UnknownRequest => {
+            state.unknown_request_response_total =
+                state.unknown_request_response_total.saturating_add(1);
+        }
+    }
+    state.last_drop_reason = Some("uncorrelated_block_data_response".into());
+}
+
+/// Record an inbound block rejected before queueing and penalise its sender.
+fn record_invalid_inbound_block(
+    inner: &Arc<Mutex<InnerState>>,
+    source_peer: Option<&str>,
+    drop_reason: String,
+) {
+    let Ok(mut guard) = inner.lock() else {
+        return;
+    };
+    guard.blocks_received = guard.blocks_received.saturating_add(1);
+    guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
+    guard.last_drop_reason = Some(drop_reason);
+    if let Some(peer) = source_peer {
+        score_peer_message_outcome(
+            &mut guard,
+            peer,
+            PeerMessageOutcome::InvalidBlock,
+            now_unix(),
+        );
+        refresh_connected_peers_from_health(&mut guard);
+        persist_peer_state_if_configured(&guard);
+    }
+}
+
 fn validate_inbound_block_shape(block: &Block, chain_id: &str) -> Result<(), &'static str> {
     if block.hash.is_empty() {
         return Err("empty_block_hash");
@@ -4996,26 +5130,18 @@ fn dispatch_network_message_with_transport_peer(
                 return;
             }
             if let Err(reason) = validate_inbound_block_shape(&block, &chain_id) {
-                if let Ok(mut guard) = inner.lock() {
-                    guard.blocks_received = guard.blocks_received.saturating_add(1);
-                    guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some(format!("invalid_block_{reason}"));
-                    if let Some(peer) = source_peer {
-                        score_peer_message_outcome(
-                            &mut guard,
-                            peer,
-                            PeerMessageOutcome::InvalidBlock,
-                            now_unix(),
-                        );
-                        refresh_connected_peers_from_health(&mut guard);
-                        persist_peer_state_if_configured(&guard);
-                    }
-                }
+                record_invalid_inbound_block(inner, source_peer, format!("invalid_block_{reason}"));
                 return;
             }
             let id = message_id_for_block(&block);
             if let Ok(mut guard) = inner.lock() {
                 guard.blocks_received = guard.blocks_received.saturating_add(1);
+                let now = now_unix();
+                if !inbound_block_recently_seen(&guard, &id, now)
+                    && !admit_inbound_unique_block(&mut guard, now)
+                {
+                    return;
+                }
                 if !mark_inbound_block_seen(
                     &mut guard,
                     id,
@@ -5693,22 +5819,11 @@ fn dispatch_network_message_with_transport_peer(
             }
             if let Some(block) = block {
                 if let Err(reason) = validate_inbound_block_shape(&block, &chain_id) {
-                    if let Ok(mut guard) = inner.lock() {
-                        guard.blocks_received = guard.blocks_received.saturating_add(1);
-                        guard.invalid_blocks_received =
-                            guard.invalid_blocks_received.saturating_add(1);
-                        guard.last_drop_reason = Some(format!("invalid_block_data_{reason}"));
-                        if let Some(peer) = source_peer {
-                            score_peer_message_outcome(
-                                &mut guard,
-                                peer,
-                                PeerMessageOutcome::InvalidBlock,
-                                now_unix(),
-                            );
-                            refresh_connected_peers_from_health(&mut guard);
-                            persist_peer_state_if_configured(&guard);
-                        }
-                    }
+                    record_invalid_inbound_block(
+                        inner,
+                        source_peer,
+                        format!("invalid_block_data_{reason}"),
+                    );
                     return;
                 }
                 let id = message_id_for_block(&block);
@@ -5716,44 +5831,44 @@ fn dispatch_network_message_with_transport_peer(
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
                     let mut correlated_request = false;
                     if let Some(request_id) = request_id.as_ref() {
+                        let correlation = classify_block_data_correlation(
+                            &guard,
+                            request_id,
+                            source_peer,
+                            &block.hash,
+                            request_hash.as_ref(),
+                        );
+                        if correlation != BlockDataCorrelation::Matches {
+                            note_uncorrelated_block_data(&mut guard, correlation);
+                            return;
+                        }
                         if let Some(outstanding) =
                             guard.outstanding_getblock_requests.get_mut(request_id)
                         {
-                            if outstanding.completed {
-                                guard.duplicate_correlated_response_total =
-                                    guard.duplicate_correlated_response_total.saturating_add(1);
-                            } else if source_peer != Some(outstanding.target_peer_id.as_str()) {
-                                guard.wrong_peer_response_total =
-                                    guard.wrong_peer_response_total.saturating_add(1);
-                            } else if outstanding.block_hash != block.hash
-                                || request_hash.as_ref() != Some(&outstanding.block_hash)
-                            {
-                                guard.wrong_hash_response_total =
-                                    guard.wrong_hash_response_total.saturating_add(1);
-                            } else {
-                                outstanding.completed = true;
-                                correlated_request = true;
-                                guard.getblock_responses_correlated_total =
-                                    guard.getblock_responses_correlated_total.saturating_add(1);
-                                guard.peer_addressed_getblock_response_total = guard
-                                    .peer_addressed_getblock_response_total
-                                    .saturating_add(1);
-                            }
-                        } else {
-                            guard.unknown_request_response_total =
-                                guard.unknown_request_response_total.saturating_add(1);
+                            outstanding.completed = true;
                         }
-                        if !correlated_request {
-                            guard.last_drop_reason =
-                                Some("uncorrelated_block_data_response".into());
-                            return;
-                        }
+                        correlated_request = true;
+                        guard.getblock_responses_correlated_total =
+                            guard.getblock_responses_correlated_total.saturating_add(1);
+                        guard.peer_addressed_getblock_response_total = guard
+                            .peer_addressed_getblock_response_total
+                            .saturating_add(1);
                     } else if request_hash.as_ref() == Some(&block.hash) {
                         guard.generic_getblock_response_total =
                             guard.generic_getblock_response_total.saturating_add(1);
                     } else {
                         guard.unsolicited_blockdata_total =
                             guard.unsolicited_blockdata_total.saturating_add(1);
+                    }
+                    // Only responses correlated with our own outstanding
+                    // GetBlock requests bypass the budget: generic and
+                    // unsolicited BlockData are sender-controlled.
+                    let now = now_unix();
+                    if !correlated_request
+                        && !inbound_block_recently_seen(&guard, &id, now)
+                        && !admit_inbound_unique_block(&mut guard, now)
+                    {
+                        return;
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -8711,6 +8826,7 @@ impl P2pHandle for Libp2pHandle {
             unsolicited_blockdata_total: inner.unsolicited_blockdata_total,
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
+            inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
         })
     }
 }
@@ -11231,6 +11347,299 @@ mod inventory_tests {
         let entry = guard.inbound_seen_cache.get("block:dedupe-block").unwrap();
         assert_eq!(entry.block_hash.as_deref(), Some("dedupe-block"));
         assert_eq!(entry.peer_source.as_deref(), Some("peer-a"));
+    }
+
+    /// Pin the budget window so a wall-clock second boundary during the test
+    /// cannot reset it: `now - u64::MAX` saturates to 0.
+    fn pin_unique_block_window(inner: &Arc<Mutex<InnerState>>, used: usize) {
+        let mut guard = inner.lock().unwrap();
+        guard.inbound_unique_block_window_started_unix = u64::MAX;
+        guard.inbound_unique_block_window_count = used;
+    }
+
+    fn new_block_wire(block: &Block) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: "testnet".into(),
+            block: block.clone(),
+        })
+        .expect("serialize block")
+    }
+
+    #[test]
+    fn unique_block_budget_caps_trivial_difficulty_flood_across_peers() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let extra = 5;
+        for i in 0..INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW + extra {
+            // Distinct blocks declaring a trivial difficulty: P2P cannot tell
+            // them from valid ones, which is the flood the budget exists for.
+            let block = sample_block(&format!("flood-{i}"));
+            let peer = format!("sybil-{}", i % 16);
+            dispatch_network_message(
+                "testnet",
+                &new_block_wire(&block),
+                Some(peer.as_str()),
+                &inner,
+                &inbound_tx,
+            );
+        }
+
+        let mut delivered = 0;
+        while let Ok(event) = inbound_rx.try_recv() {
+            assert!(matches!(event, InboundEvent::Block { .. }));
+            delivered += 1;
+        }
+        assert_eq!(delivered, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, extra as u64);
+        assert_eq!(
+            guard.last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        let shed_id = format!("block:flood-{INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW}");
+        assert!(
+            !guard.inbound_seen_cache.contains_key(&shed_id),
+            "a shed block must stay unseen so it can be delivered later"
+        );
+    }
+
+    /// Regression: an earlier revision of this change prechecked PoW in P2P
+    /// with the legacy v1 adapter. Activated v2 uses a different adapter
+    /// (chain id in the preimage), so valid v2 blocks were dropped before
+    /// reaching core. P2P must not judge work at all.
+    #[test]
+    fn valid_activated_v2_block_is_queued_when_legacy_pow_would_reject_it() {
+        let chain_id = "pulsedag-private-v2.4.0";
+        let mut header = sample_block("unused").header;
+        header.version = BLOCK_HEADER_VERSION_V2;
+        header.parents = vec!["11".repeat(32)];
+        header.difficulty = 8;
+        let v2_meets = |header: &pulsedag_core::types::BlockHeader| {
+            pulsedag_core::canonical_pow_v2_adapter()
+                .evaluate_header(header, chain_id)
+                .expect("v2 pow evaluation")
+                .comparison
+                == pulsedag_core::PowTargetComparison::MeetsTarget
+        };
+        header.nonce = (0..20_000u64)
+            .find(|nonce| {
+                header.nonce = *nonce;
+                v2_meets(&header) && !pulsedag_core::pow_validation_result(&header).accepted
+            })
+            .expect("a nonce valid under v2 PoW and rejected by legacy v1 PoW");
+        let block = Block {
+            hash: compute_block_hash_v2(&header, chain_id).expect("v2 block hash"),
+            header,
+            transactions: vec![],
+        };
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: chain_id.into(),
+            block: block.clone(),
+        })
+        .expect("serialize v2 block");
+
+        dispatch_network_message(chain_id, &wire, Some("peer-a"), &inner, &inbound_tx);
+
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { block: received, .. }) if received.hash == block.hash
+        ));
+        assert_eq!(inner.lock().unwrap().invalid_blocks_received, 0);
+    }
+
+    #[test]
+    fn unique_block_budget_does_not_spend_on_duplicates() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let block = sample_block("budget-dup");
+        let wire = new_block_wire(&block);
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        dispatch_network_message("testnet", &wire, Some("peer-b"), &inner, &inbound_tx);
+
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        assert!(inbound_rx.try_recv().is_err());
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_duplicates_suppressed, 1);
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 0);
+    }
+
+    #[test]
+    fn shed_block_is_delivered_after_window_reset() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let wire = new_block_wire(&sample_block("budget-retry"));
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(inbound_rx.try_recv().is_err());
+
+        // A window that started at the epoch has expired: the next admission
+        // resets it.
+        inner
+            .lock()
+            .unwrap()
+            .inbound_unique_block_window_started_unix = 0;
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+        assert_eq!(guard.inbound_unique_block_window_count, 1);
+        assert_eq!(guard.inbound_duplicates_suppressed, 0);
+    }
+
+    #[test]
+    fn correlated_recovery_response_is_delivered_under_saturation_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            "req-recover".into(),
+            OutstandingGetBlockRequest {
+                request_id: "req-recover".into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: "recover-block".into(),
+                completed: false,
+            },
+        );
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(sample_block("recover-block")),
+            request_id: Some("req-recover".into()),
+            request_hash: Some("recover-block".into()),
+        })
+        .expect("serialize block data");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+
+        // Replaying the same response must not complete the request twice.
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(inbound_rx.try_recv().is_err());
+
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 0);
+        assert_eq!(guard.getblock_responses_correlated_total, 1);
+        assert_eq!(guard.duplicate_correlated_response_total, 1);
+        assert!(guard.outstanding_getblock_requests["req-recover"].completed);
+    }
+
+    fn insert_outstanding_request(inner: &Arc<Mutex<InnerState>>, request_id: &str, hash: &str) {
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            request_id.into(),
+            OutstandingGetBlockRequest {
+                request_id: request_id.into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: hash.into(),
+                completed: false,
+            },
+        );
+    }
+
+    fn correlated_block_data_wire(block: &Block, request_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: Some(request_id.into()),
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize block data")
+    }
+
+    /// Production dispatch runs on one runtime task, but the seen check and
+    /// the completion commit take separate lock acquisitions, so this pins
+    /// the outcome under real interleaving. A race needs two threads inside
+    /// the window at once, so the test repeats many rounds from a barrier.
+    #[test]
+    fn concurrent_duplicate_arrivals_are_delivered_once() {
+        const THREADS: usize = 16;
+        let gossip = new_block_wire(&sample_block("race-gossip"));
+        let response = correlated_block_data_wire(&sample_block("race-response"), "req-race");
+        for round in 0..64 {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            pin_unique_block_window(&inner, 0);
+            insert_outstanding_request(&inner, "req-race", "race-response");
+            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let barrier = std::sync::Barrier::new(THREADS);
+
+            std::thread::scope(|scope| {
+                for i in 0..THREADS {
+                    let (inner, inbound_tx, barrier) = (&inner, &inbound_tx, &barrier);
+                    let wire = if i % 2 == 0 { &gossip } else { &response };
+                    scope.spawn(move || {
+                        barrier.wait();
+                        dispatch_network_message(
+                            "testnet",
+                            wire,
+                            Some("peer-a"),
+                            inner,
+                            inbound_tx,
+                        );
+                    });
+                }
+            });
+
+            let mut hashes = Vec::new();
+            while let Ok(InboundEvent::Block { block, .. }) = inbound_rx.try_recv() {
+                hashes.push(block.hash);
+            }
+            hashes.sort();
+            assert_eq!(
+                hashes,
+                vec!["race-gossip", "race-response"],
+                "round {round}"
+            );
+            let guard = inner.lock().unwrap();
+            assert_eq!(
+                guard.getblock_responses_correlated_total, 1,
+                "round {round}"
+            );
+            assert_eq!(
+                guard.duplicate_correlated_response_total,
+                (THREADS / 2 - 1) as u64,
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn unique_block_budget_covers_uncorrelated_block_data() {
+        for request_hash in [None, Some("budget-blockdata".to_string())] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+                chain_id: "testnet".into(),
+                block: Some(sample_block("budget-blockdata")),
+                request_id: None,
+                request_hash: request_hash.clone(),
+            })
+            .expect("serialize block data");
+
+            dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+
+            assert!(
+                inbound_rx.try_recv().is_err(),
+                "request_hash {request_hash:?} must not bypass the budget"
+            );
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+        }
     }
 
     #[test]
