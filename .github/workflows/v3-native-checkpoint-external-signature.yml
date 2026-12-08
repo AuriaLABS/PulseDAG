@@ -39,6 +39,14 @@ jobs:
           grep -Fq 'test result: ok. 4 passed; 0 failed;' /tmp/hybrid-checkpoint.log
       - name: Bounded real snapshot digest and untrusted-reader negative tests
         run: cargo test --locked -p pulsedag-core --lib native_v3_checkpoint_snapshot_bytes_trial -- --nocapture
+      - name: Hybrid signed byte stream, no fallback and before-I/O rejection
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_ -- --format pretty | tee /tmp/hybrid-checkpoint-bytes.log
+          grep -Fxq 'test native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_stream_binds_exact_bytes_but_never_restore ... ok' /tmp/hybrid-checkpoint-bytes.log
+          grep -Fxq 'test native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_rejects_bad_signatures_pin_and_rollback_before_io ... ok' /tmp/hybrid-checkpoint-bytes.log
+          grep -Fxq 'test native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_rejects_truncation_overrun_empty_and_reader_errors ... ok' /tmp/hybrid-checkpoint-bytes.log
+          grep -Fq 'test result: ok. 3 passed; 0 failed;' /tmp/hybrid-checkpoint-bytes.log
       - name: Strict Clippy for core including dormant signature tests
         run: cargo clippy --locked -p pulsedag-core --all-targets -- -D warnings
       - name: No native-v3 checkpoint restore/runtime callsite
@@ -57,7 +65,13 @@ jobs:
             exit 1
           fi
           if git grep -n -F 'verify_dormant_native_v3_hybrid_checkpoint_signature' -- '*.rs' |
-             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs:'; then
+             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs:' |
+             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:'; then
             echo "::error::Hybrid checkpoint verifier wired outside dormant module"
+            exit 1
+          fi
+          if git grep -n -F 'read_dormant_verified_hybrid_checkpoint_bytes' -- '*.rs' |
+             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:'; then
+            echo "::error::Hybrid checkpoint byte reader wired outside dormant module"
             exit 1
           fi
