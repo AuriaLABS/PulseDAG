@@ -40,7 +40,8 @@ The construction still requires independent review before selection.
 seed   = TS256(0x10, "PulseDAG/PulseHash/v1.1/matrix" || u32le(len(chain_id)) || chain_id, 32)
 M      = first 64x64 matrix with rank 64 over GF(65521), drawn from xoshiro256++(seed):
          state lanes = seed as 4 x u64le; each output u64 gives 16 entries, low nibble first,
-         row-major; all-zero state replaced by s0 = 1
+         row-major; all-zero state replaced by s0 = 1; at most 16 draws, otherwise
+         construction fails (never observed: every pinned chain id succeeds on draw 1)
 P      = TS256(0x11, pre_pow_bytes, 32)               pre_pow_bytes = canonical_mining_preimage_bytes_v3
 S      = TS256(0x12, P || u64le(nonce), 32)
 v_j    = nibbles of S, high nibble of each byte first (64 values, 0..=15)
@@ -51,9 +52,16 @@ digest = TS256(0x13, X, 32)
 
 ## Genesis / chain binding (noncircular)
 
-- The matrix seed depends only on `chain_id`, which is fixed before genesis exists.
+- The matrix seed depends only on `chain_id` (1 to 64 bytes, the v3 chain-binding bound), which is fixed
+  before genesis exists. The chain context is built once from the locally pinned identity and is never
+  rebuilt from peer data; construction fails closed on an invalid id or after 16 singular draws.
 - `pre_pow_bytes` already binds `chain_id`, parents, roots, timestamp, difficulty, blue score and height.
-- Work for one chain id is invalid on every other chain id (different matrix and different prehash).
+- Work done for one chain id is, with overwhelming probability, not valid work for another (different
+  matrix and different prehash), but this is probabilistic, as for any hash-based PoW: the same nonce can
+  meet a high target on two chains. Deterministic cross-network rejection comes from ancestry (see
+  *Chain identity* below), not from PoW.
+- `chain_id` alone does not distinguish two genesis or configuration identities that share it; that
+  separation also comes from the chain-bound genesis and ancestry, and is an open freeze item.
 - No field depends on the genesis hash, so the genesis block can be mined without circularity.
 
 ## Why one matrix per chain (v1 to v1.1)
