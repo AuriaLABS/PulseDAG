@@ -164,9 +164,26 @@ fn rank_mod_p(matrix: &Matrix) -> usize {
     rank
 }
 
-fn generate_matrix(seed: [u8; 32]) -> Matrix {
+/// Upper bound on matrix draws. A draw is singular mod 65521 with probability
+/// about 64/65521, so 16 failures in a row (about 2^-160) means a broken
+/// implementation or seed, and construction fails closed instead of looping.
+pub const PULSEHASH_V1_MAX_MATRIX_ATTEMPTS: u32 = 16;
+
+/// Chain identifiers accepted for the matrix seed: 1 to 64 bytes, the same bound
+/// as the v3 chain binding (`MAX_CHAIN_ID_BYTES_V3`).
+pub const PULSEHASH_V1_MAX_CHAIN_ID_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PulseHashV1Error {
+    /// Empty or longer than `PULSEHASH_V1_MAX_CHAIN_ID_BYTES`.
+    InvalidChainId,
+    /// No full-rank matrix within `PULSEHASH_V1_MAX_MATRIX_ATTEMPTS` draws.
+    MatrixNotFound,
+}
+
+fn generate_matrix(seed: [u8; 32], max_attempts: u32) -> Result<Matrix, PulseHashV1Error> {
     let mut rng = Xoshiro256PlusPlus::from_seed(seed);
-    loop {
+    for _ in 0..max_attempts {
         let mut matrix = [[0_u16; N]; N];
         for row in matrix.iter_mut() {
             for chunk in row.chunks_exact_mut(16) {
@@ -177,30 +194,40 @@ fn generate_matrix(seed: [u8; 32]) -> Matrix {
             }
         }
         if rank_mod_p(&matrix) == N {
-            return matrix;
+            return Ok(matrix);
         }
     }
+    Err(PulseHashV1Error::MatrixNotFound)
 }
 
-/// Per-chain context. Build once at node/miner startup and keep it; it is
-/// the only part that needs the PRNG and the rank check.
+/// Per-chain context. Build once at node/miner startup from the locally pinned
+/// chain identity and keep it; it is the only part that needs the PRNG and the
+/// rank check. It must never be rebuilt from peer-supplied data.
 #[derive(Clone)]
 pub struct PulseHashV1Chain {
     matrix: Matrix,
 }
 
 impl PulseHashV1Chain {
-    pub fn new(chain_id: &str) -> Self {
+    pub fn new(chain_id: &str) -> Result<Self, PulseHashV1Error> {
+        Self::with_attempt_bound(chain_id, PULSEHASH_V1_MAX_MATRIX_ATTEMPTS)
+    }
+
+    fn with_attempt_bound(chain_id: &str, max_attempts: u32) -> Result<Self, PulseHashV1Error> {
         let id = chain_id.as_bytes();
+        if id.is_empty() || id.len() > PULSEHASH_V1_MAX_CHAIN_ID_BYTES {
+            return Err(PulseHashV1Error::InvalidChainId);
+        }
+        // Lossless: the length is at most 64.
         let mut msg = Vec::with_capacity(MATRIX_LABEL.len() + 4 + id.len());
         msg.extend_from_slice(MATRIX_LABEL);
         msg.extend_from_slice(&(id.len() as u32).to_le_bytes());
         msg.extend_from_slice(id);
         let mut seed = [0_u8; 32];
         turboshake256(D_MATRIX, &msg, &mut seed);
-        Self {
-            matrix: generate_matrix(seed),
-        }
+        Ok(Self {
+            matrix: generate_matrix(seed, max_attempts)?,
+        })
     }
 
     /// Nonce-independent state for one mining template / header preimage.
@@ -292,7 +319,7 @@ mod tests {
 
     /// Straightforward spec implementation using the sha3 crate only.
     fn spec_digest(chain: &str, pre: &[u8], nonce: u64) -> [u8; 32] {
-        let ctx = PulseHashV1Chain::new(chain);
+        let ctx = PulseHashV1Chain::new(chain).expect("valid chain id");
         let p = reference_ts256(D_PREHASH, pre, 32);
         let mut m = p.clone();
         m.extend_from_slice(&nonce.to_le_bytes());
@@ -333,7 +360,7 @@ mod tests {
 
     #[test]
     fn optimized_path_matches_spec() {
-        let ctx = PulseHashV1Chain::new(CHAIN);
+        let ctx = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
         for nonce in [0, 1, 0xdead_beef, u64::MAX] {
             assert_eq!(ctx.digest(PRE, nonce), spec_digest(CHAIN, PRE, nonce));
         }
@@ -346,7 +373,13 @@ mod tests {
         // correctness. An independent implementation must reproduce them.
         let got: Vec<String> = [(CHAIN, 0_u64), (CHAIN, u64::MAX), ("pulsedag-other", 42)]
             .iter()
-            .map(|&(chain, nonce)| hex::encode(PulseHashV1Chain::new(chain).digest(PRE, nonce)))
+            .map(|&(chain, nonce)| {
+                hex::encode(
+                    PulseHashV1Chain::new(chain)
+                        .expect("valid chain id")
+                        .digest(PRE, nonce),
+                )
+            })
             .collect();
         println!("PULSEHASH_V1_VECTORS {got:?}");
         assert_eq!(got, PINNED.to_vec());
@@ -360,9 +393,9 @@ mod tests {
 
     #[test]
     fn chain_matrices_are_full_rank_stable_and_chain_bound() {
-        let a = PulseHashV1Chain::new(CHAIN);
-        let b = PulseHashV1Chain::new(CHAIN);
-        let c = PulseHashV1Chain::new("another-chain");
+        let a = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
+        let b = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
+        let c = PulseHashV1Chain::new("another-chain").expect("valid chain id");
         for ctx in [&a, &b, &c] {
             assert_eq!(rank_mod_p(&ctx.matrix), N);
         }
@@ -370,8 +403,8 @@ mod tests {
         assert_ne!(a.matrix, c.matrix);
         // Length-prefixed chain id: no ambiguity between ids that share bytes.
         assert_ne!(
-            PulseHashV1Chain::new("ab").matrix,
-            PulseHashV1Chain::new("a").matrix
+            PulseHashV1Chain::new("ab").expect("valid chain id").matrix,
+            PulseHashV1Chain::new("a").expect("valid chain id").matrix
         );
     }
 
@@ -386,7 +419,8 @@ mod tests {
         let vectors = fixture["vectors"].as_array().expect("vector list");
         assert!(vectors.len() >= 10);
         for v in vectors {
-            let ctx = PulseHashV1Chain::new(v["chain_id"].as_str().unwrap());
+            let ctx =
+                PulseHashV1Chain::new(v["chain_id"].as_str().unwrap()).expect("valid chain id");
             let pre = hex::decode(v["pre_pow_hex"].as_str().unwrap()).unwrap();
             let nonce: u64 = v["nonce"].as_str().unwrap().parse().unwrap();
             assert_eq!(
@@ -437,7 +471,9 @@ mod tests {
                 v["pre_pow_hex"].as_str().unwrap(),
                 "{name}"
             );
-            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            let digest = PulseHashV1Chain::new(chain)
+                .expect("valid chain id")
+                .digest(&pre, header.nonce);
             assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
             assert_eq!(
                 compare_pow_hash_to_target(&digest, &target),
@@ -496,7 +532,9 @@ mod tests {
                 v["pre_pow_hex"].as_str().unwrap(),
                 "{name}"
             );
-            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            let digest = PulseHashV1Chain::new(chain)
+                .expect("valid chain id")
+                .digest(&pre, header.nonce);
             assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
             assert_eq!(
                 compare_pow_hash_to_target(&digest, &target),
@@ -514,7 +552,9 @@ mod tests {
         let mut hashes = Vec::new();
         for (chain, row) in chains {
             let pre = v3_pow_preimage_bytes(&header, chain).unwrap();
-            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            let digest = PulseHashV1Chain::new(chain)
+                .expect("valid chain id")
+                .digest(&pre, header.nonce);
             assert_eq!(
                 hex::encode(digest),
                 row["digest"].as_str().unwrap(),
@@ -533,7 +573,7 @@ mod tests {
 
     #[test]
     fn rank_detects_singular_matrices() {
-        let mut m = PulseHashV1Chain::new(CHAIN).matrix;
+        let mut m = PulseHashV1Chain::new(CHAIN).expect("valid chain id").matrix;
         m[9] = m[2];
         assert!(rank_mod_p(&m) < N);
         assert_eq!(rank_mod_p(&[[0; N]; N]), 0);
@@ -541,7 +581,7 @@ mod tests {
 
     #[test]
     fn differs_from_kheavyhash() {
-        let ctx = PulseHashV1Chain::new(CHAIN);
+        let ctx = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
         for nonce in 0..64 {
             assert_ne!(ctx.digest(PRE, nonce), native_kheavyhash_digest(PRE, nonce));
         }
@@ -549,7 +589,7 @@ mod tests {
 
     #[test]
     fn avalanche_and_balance() {
-        let ctx = PulseHashV1Chain::new(CHAIN);
+        let ctx = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
         let base = ctx.digest(PRE, 42);
         let mut flipped = 0_u32;
         for bit in 0..64 {
@@ -574,6 +614,42 @@ mod tests {
     }
 
     #[test]
+    fn construction_is_bounded_and_fails_closed() {
+        assert_eq!(
+            PulseHashV1Chain::new("").err(),
+            Some(PulseHashV1Error::InvalidChainId)
+        );
+        let max = "x".repeat(PULSEHASH_V1_MAX_CHAIN_ID_BYTES);
+        assert!(PulseHashV1Chain::new(&max).is_ok());
+        assert_eq!(
+            PulseHashV1Chain::new(&format!("{max}x")).err(),
+            Some(PulseHashV1Error::InvalidChainId)
+        );
+        // Every pinned chain id finds a full-rank matrix on the first draw, so
+        // the bound changes no published vector.
+        for chain in [
+            "a",
+            "ab",
+            CHAIN,
+            "pulsedag-other",
+            "pulsedag-testnet-v3",
+            "pulsedag-other-v3",
+        ] {
+            let first =
+                PulseHashV1Chain::with_attempt_bound(chain, 1).expect("first draw has rank 64");
+            assert_eq!(
+                first.matrix,
+                PulseHashV1Chain::new(chain).expect("valid").matrix
+            );
+        }
+        // With no attempts allowed, construction fails instead of looping.
+        assert_eq!(
+            PulseHashV1Chain::with_attempt_bound(CHAIN, 0).err(),
+            Some(PulseHashV1Error::MatrixNotFound)
+        );
+    }
+
+    #[test]
     #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
     fn bench_pulsehash_v1_vs_kheavyhash() {
         use std::{hint::black_box, time::Instant};
@@ -581,7 +657,7 @@ mod tests {
         let per = |d: std::time::Duration, n: u64| d.as_nanos() as f64 / n as f64;
 
         // Mining: hashes per second on a fixed template.
-        let ctx = PulseHashV1Chain::new(CHAIN);
+        let ctx = PulseHashV1Chain::new(CHAIN).expect("valid chain id");
         let t = ctx.template(PRE);
         let start = Instant::now();
         for n in 0..iters {
@@ -613,7 +689,7 @@ mod tests {
         let start = Instant::now();
         let builds = 50;
         for e in 0..builds {
-            black_box(PulseHashV1Chain::new(&format!("chain-{e}")));
+            black_box(PulseHashV1Chain::new(&format!("chain-{e}")).expect("valid chain id"));
         }
         let chain_build = per(start.elapsed(), builds);
 
