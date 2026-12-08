@@ -57,6 +57,8 @@ jobs:
           text = open(path, encoding="utf-8").read()
           def edit(m):
               old = m.group(2)
+              if literal == "__dup__":
+                  return m.group(1) + old + old
               if literal != "__flip__":
                   return m.group(1) + literal
               if re.fullmatch(r"[0-9a-f]+", old):
@@ -87,4 +89,11 @@ jobs:
           tamper "malformed vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check" "not-a-sha"
           tamper "lib filter naming a missing module" '(--lib hybrid_authorization::)(tests)' "--check" "tests_typo"
           tamper "script path with extra suffix" '(python3 -I scripts/pq04_witness_root_golden\.py)()' "--check" "yy"
+          # ChatGPT review of #1668: deleted or duplicated rows and the toolchain row.
+          tamper "wrong toolchain row" '(\| Toolchain \| `rust-toolchain\.toml`: Rust `)(1\.91\.0)' "--rev snapshot --check --require-snapshot" "1.92.0"
+          tamper "deleted vector row" '()(^\| `ml_dsa_65_keygen\.json` \| `[0-9a-f]{64}` \|\n)' "--check" ""
+          tamper "deleted scope row" '()(^\| Witness root \| [^\n]*\n)' "--check" ""
+          tamper "deleted evidence citation" '(_golden`)( and `python3 -I scripts/pq04_witness_root_golden\.py`)' "--check" ""
+          tamper "duplicated vector row" '()(^\| `ml_dsa_65_keygen\.json` \| `[0-9a-f]{64}` \|\n)' "--check" "__dup__"
+          tamper "manifest entry dropped" '()(\n    "ml_dsa_65_keygen\.json",)' "--check" "" scripts/pq12_dossier_manifest.json
           tamper "commented-out test attribute" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "// #[test]" crates/pulsedag-core/src/tx_v3_bin.rs

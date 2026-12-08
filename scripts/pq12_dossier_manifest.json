@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "description": "Required citations of docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md (scope entries are 'Area: path'). Change it in the same commit as the dossier; scripts/pq12_review_snapshot.py --check rejects missing, extra or duplicate entries.",
+  "vectors": [
+    "ml_dsa_65_keygen.json",
+    "ml_dsa_65_siggen_external_pure.json",
+    "ml_dsa_65_sigver_external_pure.json",
+    "wycheproof_ml_dsa_65_sign_seed.json",
+    "wycheproof_ml_dsa_65_verify.json"
+  ],
+  "scope_files": [
+    "ML-DSA-65 wrapper (FIPS 204): crates/pulsedag-core/src/ml_dsa_65.rs",
+    "Hybrid AND primitive: crates/pulsedag-core/src/hybrid_authorization.rs",
+    "Envelopes and `pulseq1` addresses: crates/pulsedag-core/src/pqc.rs",
+    "Envelopes and `pulseq1` addresses: crates/pulsedag-core/src/bech32m.rs",
+    "v3 transaction codec, identities, signed message: crates/pulsedag-core/src/tx_v3_bin.rs",
+    "v3 transaction codec, identities, signed message: crates/pulsedag-core/src/tx_v3.rs",
+    "Reward claim record: crates/pulsedag-core/src/tx_v3_bin.rs",
+    "Reward claim record: crates/pulsedag-core/src/reward_settlement_v3.rs",
+    "Witness root: crates/pulsedag-core/src/block_envelope_v3.rs",
+    "Hybrid checkpoint verifier: crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs",
+    "Signers (OS randomness): crates/pulsedag-crypto/src/tx_signing_v3.rs",
+    "Signers (OS randomness): crates/pulsedag-crypto/src/hybrid_message_signing.rs",
+    "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid.rs",
+    "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid_signing.rs",
+    "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid_backup_verification.rs"
+  ],
+  "evidence": [
+    "cargo test --locked -p pulsedag-crypto --test ml_dsa_65_acvp",
+    "cargo test --locked -p pulsedag-crypto --test ml_dsa_65_wycheproof",
+    "cargo test --locked -p pulsedag-core --lib -- --exact tx_v3_bin::tests::golden_d8_vector",
+    "cargo test --locked -p pulsedag-core --lib -- --exact tx_v3_bin::tests::golden_d9_signature_message",
+    "python3 -I scripts/pq04_d9_signature_message_golden.py",
+    "cargo test --locked -p pulsedag-core --lib -- --exact block_envelope_v3::tests::hybrid_witness_root_matches_independent_golden",
+    "python3 -I scripts/pq04_witness_root_golden.py",
+    "cargo test --locked -p pulsedag-core --lib hybrid_authorization::tests",
+    "cargo test --locked -p pulsedag-core --lib tx_v3::tests",
+    "cargo test --locked -p pulsedag-crypto --lib hybrid_message_signing",
+    "fuzz/fuzz_targets/tx_v3_bin.rs",
+    "pq10-hybrid-authorization-cost"
+  ]
+}

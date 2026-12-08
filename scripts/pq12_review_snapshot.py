@@ -26,11 +26,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import subprocess
 import sys
 
 DOSSIER = "docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md"
+MANIFEST = "scripts/pq12_dossier_manifest.json"
+MANIFEST_VERSION = 1
 VECTOR_DIR = "crates/pulsedag-crypto/tests/vectors/"
 
 
@@ -91,7 +94,7 @@ def snapshot_table(snap: dict[str, str]) -> str:
     )
 
 
-def check_vectors(rev: str, dossier: str, errors: list[str]) -> int:
+def check_vectors(rev: str, dossier: str, errors: list[str]) -> list[str]:
     # Every row whose first cell names a .json file is a vector row; its hash cell
     # is validated, so a malformed hash is reported instead of skipped.
     table = section(dossier, "Vector files", "CI runs")
@@ -110,12 +113,12 @@ def check_vectors(rev: str, dossier: str, errors: list[str]) -> int:
         actual = hashlib.sha256(show(rev, path)).hexdigest()
         if actual != hashed.group(1):
             errors.append(f"vector SHA-256 drift: {name}: dossier {hashed.group(1)}, file {actual}")
-    return len(rows)
+    return [name for name, _ in rows]
 
 
-def check_scope(rev: str, dossier: str, errors: list[str]) -> int:
+def check_scope(rev: str, dossier: str, errors: list[str]) -> list[str]:
     scope = section(dossier, "## 1. Scope", "**Layers")
-    count = 0
+    seen: list[str] = []
     for line in scope.splitlines():
         if not line.startswith("| ") or line.startswith("| Area") or line.startswith("|---"):
             continue
@@ -127,10 +130,10 @@ def check_scope(rev: str, dossier: str, errors: list[str]) -> int:
             path = token if "/" in token else base + token
             if "/" in token:
                 base = token.rsplit("/", 1)[0] + "/"
-            count += 1
+            seen.append(f"{cells[0].strip()}: {path}")
             if not exists(rev, path):
                 errors.append(f"scope file missing: {path}")
-    return count
+    return seen
 
 
 def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
@@ -245,16 +248,16 @@ def resolve_rust(rev: str, crate_dir: str, path: str, final_fn: bool) -> str | N
     return None
 
 
-def check_evidence(rev: str, dossier: str, errors: list[str]) -> int:
+def check_evidence(rev: str, dossier: str, errors: list[str]) -> list[str]:
     # Every backticked citation in the evidence table must be one of the forms
     # below and must resolve; anything else is rejected rather than ignored.
     evidence = section(dossier, "## 6. Evidence", "Vector files")
-    count = 0
+    seen: list[str] = []
     for line in evidence.splitlines():
         if not line.startswith("| ") or line.startswith("| Evidence") or line.startswith("|---"):
             continue
         for command in re.findall(r"`([^`]+)`", line):
-            count += 1
+            seen.append(command)
             crate = re.search(r"(?:^|\s)-p (\S+)", command)
             crate_dir = f"crates/{crate.group(1)}/" if crate else ""
             exact = re.search(r"--exact (\S+)$", command)
@@ -286,7 +289,37 @@ def check_evidence(rev: str, dossier: str, errors: list[str]) -> int:
                     errors.append(f"workflow missing: .github/workflows/{command}.yml")
             else:
                 errors.append(f"evidence citation in an unsupported form: {command}")
-    return count
+    return seen
+
+
+def check_inventory(
+    rev: str, found: dict[str, list[str]], errors: list[str]
+) -> int:
+    """Compares the dossier's citations with the versioned manifest read from the
+    same revision as the dossier: no duplicates, nothing missing, nothing extra. A
+    deleted row (or an emptied table) fails unless the manifest is changed in the
+    same reviewable commit."""
+    try:
+        manifest = json.loads(show(rev, MANIFEST))
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        errors.append(f"manifest unreadable: {MANIFEST}: {exc}")
+        return 0
+    if manifest.get("version") != MANIFEST_VERSION:
+        errors.append(f"manifest version {manifest.get('version')!r}, expected {MANIFEST_VERSION}")
+    for kind, items in found.items():
+        required = manifest.get(kind)
+        if not isinstance(required, list) or not all(isinstance(x, str) for x in required):
+            errors.append(f"manifest: `{kind}` must be a list of strings")
+            continue
+        for label, values in (("manifest", required), ("dossier", items)):
+            dupes = sorted({x for x in values if values.count(x) > 1})
+            if dupes:
+                errors.append(f"{label} {kind}: duplicate entries {dupes}")
+        for missing in sorted(set(required) - set(items)):
+            errors.append(f"dossier {kind}: required entry missing: {missing}")
+        for extra in sorted(set(items) - set(required)):
+            errors.append(f"dossier {kind}: entry not in manifest: {extra}")
+    return MANIFEST_VERSION
 
 
 def check_snapshot(dossier: str, snap: dict[str, str], errors: list[str]) -> None:
@@ -297,6 +330,10 @@ def check_snapshot(dossier: str, snap: dict[str, str], errors: list[str]) -> Non
             errors.append(f"section 0: no {label} row")
         elif match.group(1) != snap[key]:
             errors.append(f"section 0: {label} is {match.group(1)}, revision has {snap[key]}")
+    expected = next(row for row in snapshot_table(snap).splitlines() if row.startswith("| Toolchain |"))
+    rows = [row for row in table.splitlines() if row.startswith("| Toolchain |")]
+    if rows != [expected]:
+        errors.append(f"section 0: Toolchain row {rows!r}, revision has {expected!r}")
 
 
 def main() -> int:
@@ -325,13 +362,17 @@ def main() -> int:
         return 0
 
     errors: list[str] = []
-    vectors = check_vectors(args.rev, dossier, errors)
-    scope = check_scope(args.rev, dossier, errors)
-    evidence = check_evidence(args.rev, dossier, errors)
+    found = {
+        "vectors": check_vectors(args.rev, dossier, errors),
+        "scope_files": check_scope(args.rev, dossier, errors),
+        "evidence": check_evidence(args.rev, dossier, errors),
+    }
+    version = check_inventory(args.dossier_rev, found, errors)
     if args.require_snapshot:
         check_snapshot(dossier, snap, errors)
     print(
-        f"\nchecked {vectors} vector hashes, {scope} scope files, {evidence} evidence references"
+        f"\nchecked {len(found['vectors'])} vector hashes, {len(found['scope_files'])} scope files, "
+        f"{len(found['evidence'])} evidence references against manifest v{version}"
         + (", section 0" if args.require_snapshot else "")
     )
     for error in errors:
