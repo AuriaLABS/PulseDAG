@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
+    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture --test-threads=1"]
     fn bench_pulsehash_matrix_cost_against_controls() {
         use std::{hint::black_box, time::Instant};
         const ITERS: u64 = 200_000;
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
+    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture --test-threads=1"]
     fn bench_pulsehash_v1_vs_kheavyhash() {
         use std::{hint::black_box, time::Instant};
         let iters = 200_000_u64;

@@ -90,7 +90,7 @@ the matrix product and XOR. A and B are diagnostic controls, not protocol algori
 
 The test `matrix_controls_share_the_nonce_stage_and_differ_only_by_the_matrix` checks A and B against
 the `sha3` crate's TurboSHAKE256 and that C differs from B. Rounds alternate the order of the modes and
-report medians.
+report medians. Benchmarks run one at a time (`--test-threads=1`, also in the workflow); all runs below did.
 
 | Run (2026-12-08, Xeon @ 2.1 GHz, 2 vCPU shared, Rust stable) | C/B mining | C/A mining | matrix + XOR | C/B verify (prehash + 1 nonce) |
 | --- | --- | --- | --- | --- |

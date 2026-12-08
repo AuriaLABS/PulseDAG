@@ -64,7 +64,8 @@ jobs:
       - name: Release benchmark (informational)
         run: |
           set -euo pipefail
-          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture 2>&1 \
+          # One benchmark at a time: concurrent CPU-heavy tests distort each other.
+          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture --test-threads=1 2>&1 \
             | grep BENCH | tee ci-evidence/pulsehash/bench.txt
 
       - uses: actions/upload-artifact@v4
