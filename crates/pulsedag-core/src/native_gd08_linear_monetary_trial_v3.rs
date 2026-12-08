@@ -2082,6 +2082,154 @@ mod tests {
         }
     }
 
+    // Two consecutive native merge anchors at K=0, using the existing
+    // test-only PoW engine. Independent first-quantum issuance pins, not
+    // a chosen monetary policy, signed replay, checkpoint, or public GO.
+    #[test]
+    fn nested_red_merges_preserve_economic_prefix_and_exact_issuance() {
+        let cadence = crate::monetary_v3::PRODUCTION_CADENCE_V3;
+        let pins = [
+            0_u64,
+            366_296_897,
+            732_593_794,
+            1_098_890_691,
+            1_465_187_589,
+            1_831_484_486,
+            2_197_781_383,
+            2_564_078_281,
+        ];
+        // (first sibling width, second sibling width, linear tail).
+        for (first_width, second_width, tail) in [(2_u8, 2_u8, true), (3, 2, false)] {
+            let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+            let g = genesis.hash.clone();
+            let mut headers = BTreeMap::from([(g.clone(), genesis.header)]);
+            let mut expected = vec![(g.clone(), true)];
+            let mut parent = g.clone();
+            let mut first_join = None;
+            let mut missing_side = None;
+            let mut prefix = BTreeMap::new();
+
+            for (height, width) in [(1_u64, first_width), (3_u64, second_width)] {
+                let mut siblings = Vec::new();
+                for index in 0..width {
+                    let block = mine(
+                        &parent,
+                        height,
+                        "pulse1miner",
+                        format!("{:02x}", height * 16 + u64::from(index)).repeat(32),
+                        vec![],
+                    );
+                    siblings.push(block.hash.clone());
+                    headers.insert(block.hash, block.header);
+                }
+                siblings.sort();
+                // Equal target/work/score/height: lowest hash wins this
+                // unapproved trial; every other sibling is red at K=0.
+                for (index, id) in siblings.iter().enumerate() {
+                    expected.push((id.clone(), index == 0));
+                }
+                let join = mine_with_parents(
+                    siblings.clone(),
+                    height + 1,
+                    "pulse1miner",
+                    "ef".repeat(32),
+                    vec![],
+                );
+                parent = join.hash.clone();
+                expected.push((parent.clone(), true));
+                headers.insert(join.hash, join.header);
+                if height == 1 {
+                    first_join = Some(parent.clone());
+                    missing_side = Some(siblings[1].clone());
+                    prefix = headers.clone();
+                }
+            }
+
+            if tail {
+                let block = mine(&parent, 5, "pulse1miner", "ab".repeat(32), vec![]);
+                parent = block.hash.clone();
+                expected.push((parent.clone(), true));
+                headers.insert(block.hash, block.header);
+            }
+            assert_eq!(headers.len(), 8);
+            let first_join = first_join.unwrap();
+            let missing_side = missing_side.unwrap();
+
+            for policy in [
+                DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks,
+                DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly,
+            ] {
+                let inspect = |tip: &BlockId, corpus: &BTreeMap<BlockId, BlockHeaderV3>| {
+                    inspect_dormant_native_economic_schedule(
+                        CHAIN,
+                        NS,
+                        &g,
+                        tip,
+                        corpus,
+                        &cadence,
+                        DormantNativeEconomicSchedulePolicyV3 {
+                            trial_k: 0,
+                            ordinal_policy: policy,
+                        },
+                    )
+                };
+                let full = inspect(&parent, &headers).unwrap();
+                let before = inspect(&first_join, &prefix).unwrap();
+                assert_eq!(full.positions.len(), expected.len());
+                let mut score = 0_usize;
+                for (index, (position, (id, selected))) in
+                    full.positions.iter().zip(&expected).enumerate()
+                {
+                    assert_eq!(&position.block_hash, id);
+                    if index == 0 {
+                        assert_eq!(position.economic_score, Some(0));
+                        assert_eq!(position.scheduled_subsidy_atoms, 0);
+                    } else if *selected
+                        || policy == DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks
+                    {
+                        score += 1;
+                        assert_eq!(position.economic_score, Some(score as u64));
+                        assert_eq!(
+                            position.scheduled_subsidy_atoms,
+                            pins[score] - pins[score - 1]
+                        );
+                    } else {
+                        assert_eq!(position.economic_score, None);
+                        assert_eq!(position.scheduled_subsidy_atoms, 0);
+                    }
+                }
+                let expected_score = match policy {
+                    DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks => 7,
+                    DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly if tail => 5,
+                    DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly => 4,
+                };
+                assert_eq!(score, expected_score);
+                assert_eq!(full.final_economic_score, expected_score as u64);
+                assert_eq!(full.total_scheduled_subsidy_atoms, pins[expected_score]);
+                assert_eq!(
+                    full.positions[..before.positions.len()],
+                    before.positions[..]
+                );
+                let continuation: u64 = full.positions[before.positions.len()..]
+                    .iter()
+                    .map(|position| position.scheduled_subsidy_atoms)
+                    .sum();
+                assert_eq!(
+                    before.total_scheduled_subsidy_atoms + continuation,
+                    full.total_scheduled_subsidy_atoms
+                );
+
+                // The exact corpus must authenticate every reachable header.
+                let mut incomplete = headers.clone();
+                incomplete.remove(&missing_side);
+                assert!(inspect(&parent, &incomplete).is_err());
+                let mut mutated = headers.clone();
+                mutated.get_mut(&missing_side).unwrap().timestamp_ns += 1;
+                assert!(inspect(&parent, &mutated).is_err());
+            }
+        }
+    }
+
     #[test]
     fn genesis_only_rejects_invalid_cadence_and_binds_valid_schedule() {
         let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
