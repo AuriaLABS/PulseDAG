@@ -2230,6 +2230,82 @@ mod tests {
         }
     }
 
+    // Independently pinned issuance for the same two-sibling topology with
+    // K=0 and K=1. The join is re-mined with the trial-specific blue score.
+    // Header schedule only; no approved K, signed replay, or activation.
+    #[test]
+    fn sibling_blue_boundary_changes_eligible_economic_issuance() {
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let a = mine(&g, 1, "pulse1miner", "11".repeat(32), vec![]);
+        let b = mine(&g, 1, "pulse1miner", "22".repeat(32), vec![]);
+        let cadence = crate::monetary_v3::PRODUCTION_CADENCE_V3;
+        let mut fingerprints = BTreeSet::new();
+
+        for k in [0_usize, 1] {
+            let mut headers = BTreeMap::from([
+                (g.clone(), genesis.header.clone()),
+                (a.hash.clone(), a.header.clone()),
+                (b.hash.clone(), b.header.clone()),
+            ]);
+            let mut join = mine_with_parents(
+                vec![a.hash.clone(), b.hash.clone()],
+                2,
+                "pulse1miner",
+                "ef".repeat(32),
+                vec![],
+            )
+            .header;
+            join.blue_score = 2 + k as u64;
+            let tip = (0..4096)
+                .find_map(|nonce| {
+                    join.nonce = nonce;
+                    let proof = evaluate_v3_header_pow(&join, CHAIN).unwrap();
+                    proof.pow.accepted.then_some(proof.block_hash)
+                })
+                .unwrap();
+            headers.insert(tip.clone(), join);
+            let inspect = |ordinal_policy| {
+                inspect_dormant_native_economic_schedule(
+                    CHAIN,
+                    NS,
+                    &g,
+                    &tip,
+                    &headers,
+                    &cadence,
+                    DormantNativeEconomicSchedulePolicyV3 {
+                        trial_k: k,
+                        ordinal_policy,
+                    },
+                )
+                .unwrap()
+            };
+            let all = inspect(DormantNativeEconomicOrdinalPolicyV3::AllOrderedBlocks);
+            let blue = inspect(DormantNativeEconomicOrdinalPolicyV3::SelectedAndBlueOnly);
+            assert_eq!(all.order_digest, blue.order_digest);
+            assert_eq!(all.final_economic_score, 3);
+            assert_eq!(all.total_scheduled_subsidy_atoms, 1_098_890_691);
+            assert_eq!(blue.final_economic_score, 2 + k as u64);
+            assert_eq!(
+                blue.total_scheduled_subsidy_atoms,
+                if k == 0 { 732_593_794 } else { 1_098_890_691 }
+            );
+            assert_eq!(
+                blue.positions
+                    .iter()
+                    .filter(|position| position.economic_score.is_none())
+                    .count(),
+                1 - k
+            );
+            assert!(fingerprints.insert(all.schedule_policy_fingerprint));
+            assert!(fingerprints.insert(blue.schedule_policy_fingerprint));
+            if k == 1 {
+                assert_eq!(all.positions, blue.positions);
+            }
+        }
+        assert_eq!(fingerprints.len(), 4);
+    }
+
     #[test]
     fn genesis_only_rejects_invalid_cadence_and_binds_valid_schedule() {
         let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
