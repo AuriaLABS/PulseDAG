@@ -573,6 +573,140 @@ mod tests {
         assert!((0.495..0.505).contains(&ratio), "ones ratio {ratio}");
     }
 
+    /// Diagnostic controls for the matrix cost (#1631 review). They reuse this
+    /// module's own Keccak-p[1600,12], absorb and squeeze code paths, so the only
+    /// difference from `hash_nonce` is the matrix product and XOR. They are not
+    /// protocol algorithms and their outputs are never compared across networks.
+    fn control_nonce_stage(t: &PulseHashV1Template<'_>, nonce: u64) -> [u8; 32] {
+        let mut state = t.nonce_base;
+        state[4] ^= nonce;
+        p1600(&mut state, PULSEHASH_V1_ROUNDS);
+        let mut s = [0_u8; 32];
+        squeeze(&state, &mut s);
+        s
+    }
+
+    /// Same two Keccak-p[1600,12] calls as PulseHash, final stage over S directly.
+    fn control_two_stage_without_matrix(t: &PulseHashV1Template<'_>, nonce: u64) -> [u8; 32] {
+        let s = control_nonce_stage(t, nonce);
+        let mut fin = [0_u64; 25];
+        for (lane, bytes) in fin.iter_mut().zip(s.chunks_exact(8)) {
+            *lane = u64::from_le_bytes(bytes.try_into().expect("8-byte lane"));
+        }
+        fin[4] ^= u64::from(D_FINAL);
+        fin[16] ^= 0x80_u64 << 56;
+        p1600(&mut fin, PULSEHASH_V1_ROUNDS);
+        let mut digest = [0_u8; 32];
+        squeeze(&fin, &mut digest);
+        digest
+    }
+
+    #[test]
+    fn matrix_controls_share_the_nonce_stage_and_differ_only_by_the_matrix() {
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        let t = ctx.template(PRE);
+        let prehash = reference_ts256(D_PREHASH, PRE, 32);
+        for nonce in [0_u64, 1, 0x0123_4567_89ab_cdef, u64::MAX] {
+            let s = control_nonce_stage(&t, nonce);
+            let expected_s =
+                reference_ts256(D_NONCE, &[&prehash[..], &nonce.to_le_bytes()].concat(), 32);
+            assert_eq!(
+                s.to_vec(),
+                expected_s,
+                "nonce stage is TS256(0x12, P || nonce)"
+            );
+            let two_stage = control_two_stage_without_matrix(&t, nonce);
+            assert_eq!(two_stage.to_vec(), reference_ts256(D_FINAL, &s, 32));
+            assert_ne!(
+                two_stage,
+                t.hash_nonce(nonce),
+                "the matrix must change the digest"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
+    fn bench_pulsehash_matrix_cost_against_controls() {
+        use std::{hint::black_box, time::Instant};
+        const ITERS: u64 = 200_000;
+        const ROUNDS: usize = 7;
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        let t = ctx.template(PRE);
+        type Mode<'m> = (&'static str, &'m dyn Fn(u64) -> [u8; 32]);
+        let modes: [Mode<'_>; 3] = [
+            ("A nonce stage only (1 x Keccak-p12)", &|n| {
+                control_nonce_stage(&t, n)
+            }),
+            ("B two stages, no matrix (2 x Keccak-p12)", &|n| {
+                control_two_stage_without_matrix(&t, n)
+            }),
+            ("C PulseHash v1.1 (2 x Keccak-p12 + matrix)", &|n| {
+                t.hash_nonce(n)
+            }),
+        ];
+        let mut samples = vec![Vec::with_capacity(ROUNDS); modes.len()];
+        let mut checksum = [0_u8; 3];
+        for round in 0..ROUNDS {
+            // Rotate the order every round so drift does not favour one mode.
+            for k in 0..modes.len() {
+                let m = (round + k) % modes.len();
+                let start = Instant::now();
+                let mut acc = 0_u8;
+                for n in 0..ITERS {
+                    acc ^= black_box(modes[m].1(black_box(n)))[0];
+                }
+                samples[m].push(start.elapsed().as_nanos() as f64 / ITERS as f64);
+                checksum[m] ^= acc;
+            }
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+            (v[v.len() / 2], v[0], v[v.len() - 1])
+        };
+        let stats: Vec<_> = samples.iter_mut().map(median).collect();
+        for ((name, _), (med, lo, hi)) in modes.iter().zip(&stats) {
+            println!("BENCH control  ns/hash : {name}: median {med:.1} [{lo:.1}, {hi:.1}]");
+        }
+        let (a, b, c) = (stats[0].0, stats[1].0, stats[2].0);
+        println!(
+            "BENCH control  ratios  : C/B {:.3}x | C/A {:.3}x | matrix+XOR ~{:.1} ns/hash ({:.0}% of C)",
+            c / b,
+            c / a,
+            c - b,
+            100.0 * (c - b) / c
+        );
+
+        // Validator cost: prehash of a fresh header plus one nonce evaluation.
+        let headers: Vec<Vec<u8>> = (0..20_000_u32)
+            .map(|i| [PRE, &i.to_le_bytes()].concat())
+            .collect();
+        let mut verify = [Vec::with_capacity(ROUNDS), Vec::with_capacity(ROUNDS)];
+        for round in 0..ROUNDS {
+            for k in 0..2 {
+                let m = (round + k) % 2;
+                let start = Instant::now();
+                for h in &headers {
+                    let t = ctx.template(black_box(h));
+                    black_box(if m == 0 {
+                        control_two_stage_without_matrix(&t, 7)
+                    } else {
+                        t.hash_nonce(7)
+                    });
+                }
+                verify[m].push(start.elapsed().as_nanos() as f64 / headers.len() as f64);
+            }
+        }
+        let (vb, vc) = (median(&mut verify[0]).0, median(&mut verify[1]).0);
+        println!(
+            "BENCH control  verify  : two stages without matrix {vb:.1} ns/hdr | PulseHash {vc:.1} ns/hdr | C/B {:.3}x",
+            vc / vb
+        );
+        println!(
+            "BENCH control  checksum: {checksum:?} (anti dead-code; not compared across machines)"
+        );
+    }
+
     #[test]
     #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
     fn bench_pulsehash_v1_vs_kheavyhash() {

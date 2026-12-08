@@ -78,6 +78,48 @@ header). In steady state, hybrid signature verification dominates validation eit
 CPU time is an energy proxy only; no power measurement was made. Network-wide energy is set by
 economics (reward x price), not by hash efficiency.
 
+## What the matrix costs (controls, #1631 review)
+
+`bench_pulsehash_matrix_cost_against_controls` (ignored test, release) times three modes built from the
+same Keccak-p[1600,12], absorb and squeeze code in this module, so the only difference between B and C is
+the matrix product and XOR. A and B are diagnostic controls, not protocol algorithms.
+
+- **A**: `S = TS256(0x12, P || nonce)` only (1 permutation).
+- **B**: `TS256(0x13, S)` (2 permutations, no matrix).
+- **C**: PulseHash v1.1 (2 permutations plus the 64x64 4-bit matrix product and XOR).
+
+The test `matrix_controls_share_the_nonce_stage_and_differ_only_by_the_matrix` checks A and B against
+the `sha3` crate's TurboSHAKE256 and that C differs from B. Rounds alternate the order of the modes and
+report medians.
+
+| Run (2026-12-08, Xeon @ 2.1 GHz, 2 vCPU shared, Rust stable) | C/B mining | C/A mining | matrix + XOR | C/B verify (prehash + 1 nonce) |
+| --- | --- | --- | --- | --- |
+| baseline x86-64, 3 runs | 1.45x to 1.59x | 2.72x to 3.16x | ~190 to ~260 ns/hash, 31 to 37 % of C | 1.14x to 1.48x |
+| `-C target-cpu=native` (AVX-512 host), 2 runs | 1.25x to 1.27x | 2.51x to 2.62x | ~200 to ~220 ns/hash, 20 to 21 % of C | 1.14x to 1.15x |
+
+An independent C control written from this document (ChatGPT, #1631, GCC 14 `-O3 -march=native`) measured
+C/B = 1.575x and ~288 ns/hash for the matrix: the same picture. Absolute times on this shared host vary
+by up to 2x between runs, so only ratios within one run are meaningful.
+
+**Reading against the owner objectives.**
+
+- **Cheap verification:** the matrix adds ~15 to 50 % to one header check. Both forms stay far below
+  KHeavyHash (~40 to 60 us) and below hybrid signature verification (~177 us), which dominates.
+- **Energy:** the matrix makes each hash ~1.3x to 1.6x more expensive in CPU time, but network energy is
+  set by economics (reward x price), not by the cost of one hash: difficulty absorbs any per-hash change.
+  Removing the matrix would not lower network energy. It would lower the hardware and energy needed to
+  *verify*, and remove the 4-bit matrix and quantization from the cryptanalysis surface (#1631 review item 3).
+- **What the matrix does not buy:** ASIC resistance and CPU fairness, the only usual reasons for a
+  matrix stage, were explicitly not selected as objectives.
+
+So a two-stage TurboSHAKE256 without the matrix (control B) would meet both stated objectives at least as well
+as v1.1. Changing the algorithm is an owner decision. This section only records the measured cost.
+
+**Energy was not measured.** Neither this container nor GitHub-hosted runners expose RAPL or any power
+counter, so every number here is CPU time, an energy proxy at fixed frequency. A real measurement needs
+bare-metal hardware, for example `perf stat -e power/energy-pkg/` over a fixed number of hashes per mode,
+idle-subtracted, on x86-64 and ARM64. That is open, with owner hardware.
+
 ## Statistical checks
 
 16,777,216 nonces: share of digests meeting 8/12/16/20-bit difficulty within -1.8..+0.8 sigma of
