@@ -2358,9 +2358,9 @@ mod tests {
     #[test]
     fn hybrid_linear_checkpoint_requires_retained_ancestry_and_both_signatures() {
         use crate::native_v3_checkpoint_external_signature::{
-            dormant_native_v3_hybrid_checkpoint_preimage, NativeV3ExternallyTrustedHybridCheckpointPin,
-            NativeV3HybridCheckpointClaim, NativeV3HybridCheckpointPayload,
-            NativeV3HybridCheckpointSigner,
+            dormant_native_v3_hybrid_checkpoint_preimage,
+            NativeV3ExternallyTrustedHybridCheckpointPin, NativeV3HybridCheckpointClaim,
+            NativeV3HybridCheckpointPayload, NativeV3HybridCheckpointSigner,
         };
         use sha2::{Digest, Sha256};
 
