@@ -78,11 +78,7 @@ jobs:
           fi
           if git grep -n -F 'read_dormant_verified_hybrid_checkpoint_bytes' -- '*.rs' |
              grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:' |
-             grep -v -E '^crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3\.rs:[0-9]+:    crate::native_v3_checkpoint_snapshot_bytes_trial::read_dormant_verified_hybrid_checkpoint_bytes\(
-            echo "::error::Hybrid checkpoint byte reader wired outside dormant module"
-            exit 1
-          fi
-; then
+             grep -v -E '^crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3\.rs:[0-9]+:    crate::native_v3_checkpoint_snapshot_bytes_trial::read_dormant_verified_hybrid_checkpoint_bytes\($'; then
             echo "::error::Hybrid checkpoint byte reader wired outside dormant module"
             exit 1
           fi
