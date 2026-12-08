@@ -136,14 +136,24 @@ def check_scope(rev: str, dossier: str, errors: list[str]) -> list[str]:
     return seen
 
 
-def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
+def conditional(attributes: str) -> bool:
+    """True if code attributes could stop an item from being built or run by
+    default: any `cfg` other than exactly `cfg(test)`, any `cfg_attr`, `ignore`."""
+    for cfg in re.findall(r"#\s*\[\s*(cfg_attr|cfg|ignore)\b([^\]]*)\]", attributes):
+        kind, rest = cfg
+        if kind != "cfg" or re.sub(r"\s", "", rest) != "(test)":
+            return True
+    return False
+
+
+def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], str]]:
     """Lists every `fn` with its enclosing inline-module chain and whether it is a
     `#[test]`. A small lexer skips comments, strings, raw strings and char literals,
     so their braces, `mod` words and `#[test]` text do not count; only code since
     the last `{`, `}` or `;` decides whether a `{` opens a module and whether a
     `fn` carries `#[test]`. Any other `{` opens an anonymous block."""
-    found: list[tuple[str, tuple[str, ...], bool]] = []
-    stack: list[str | None] = []
+    found: list[tuple[str, tuple[str, ...], str]] = []
+    stack: list[tuple[str | None, bool]] = []  # (module name, conditional)
     i, n = 0, len(text)
     code: list[str] = []  # code characters since the last boundary
     while i < n:
@@ -188,8 +198,9 @@ def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
                 i += 1
             continue
         if c == "{":
-            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", "".join(code))
-            stack.append(module.group(1) if module else None)
+            head = "".join(code)
+            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
+            stack.append((module.group(1), conditional(head)) if module else (None, False))
             i += 1
             code = []
             continue
@@ -205,11 +216,17 @@ def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], bool]]:
             continue
         fn = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").match(text, i)
         if fn and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            chain = tuple(m for m in stack if m is not None)
-            if None in stack:
+            chain = tuple(m for m, _ in stack if m is not None)
+            if any(m is None for m, _ in stack):
                 chain = ("<block>",) + chain  # fn nested in a non-module block
-            is_test = re.search(r"#\s*\[\s*test\s*\]", "".join(code)) is not None
-            found.append((fn.group(1), chain, is_test))
+            head = "".join(code)
+            if re.search(r"#\s*\[\s*test\s*\]", head) is None:
+                status = "plain"
+            elif conditional(head) or any(c for _, c in stack):
+                status = "conditional"  # cfg-gated, cfg_attr or #[ignore]
+            else:
+                status = "test"
+            found.append((fn.group(1), chain, status))
             code.append(fn.group(0))
             i = fn.end()
             continue
@@ -239,11 +256,17 @@ def resolve_rust(rev: str, crate_dir: str, path: str, final_fn: bool) -> str | N
     functions = rust_functions(show(rev, source).decode())
     if final_fn:
         chain, name = tuple(segments[1:-1]), segments[-1]
-        if not any(f == name and c == chain and t for f, c, t in functions):
+        statuses = {t for f, c, t in functions if f == name and c == chain}
+        if "test" not in statuses:
+            if "conditional" in statuses:
+                return f"test `{path}` is conditionally compiled or ignored in {source}"
             return f"test `{path}` not found in {source}"
     else:
         chain = tuple(segments[1:])
-        if not any(t and c[: len(chain)] == chain for _, c, t in functions):
+        statuses = {t for _, c, t in functions if c[: len(chain)] == chain}
+        if "test" not in statuses:
+            if "conditional" in statuses:
+                return f"tests under `{path}` are all conditionally compiled or ignored in {source}"
             return f"no #[test] under `{path}` in {source}"
     return None
 

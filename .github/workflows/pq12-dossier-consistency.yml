@@ -97,3 +97,7 @@ jobs:
           tamper "duplicated vector row" '()(^\| `ml_dsa_65_keygen\.json` \| `[0-9a-f]{64}` \|\n)' "--check" "__dup__"
           tamper "manifest entry dropped" '()(\n    "ml_dsa_65_keygen\.json",)' "--check" "" scripts/pq12_dossier_manifest.json
           tamper "commented-out test attribute" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "// #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
+          # Codex review of #1668 (0c61970): tests compiled out or ignored.
+          tamper "test gated by cfg(any())" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[cfg(any())] #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "ignored test" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[test] #[ignore]" crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "cited test module gated by cfg" '()(#\[cfg\(test\)\])(?=\nmod tests \{)' "--check" "#[cfg(all(test, any()))]" crates/pulsedag-core/src/hybrid_authorization.rs
