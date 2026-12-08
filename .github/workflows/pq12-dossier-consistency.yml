@@ -100,4 +100,7 @@ jobs:
           # Codex review of #1668 (0c61970): tests compiled out or ignored.
           tamper "test gated by cfg(any())" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[cfg(any())] #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
           tamper "ignored test" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[test] #[ignore]" crates/pulsedag-core/src/tx_v3_bin.rs
+          # Codex review of #1668 (0915c33): the cited module must be the real one.
+          tamper "module moved behind #[path] and re-export" '()(pub mod tx_v3_bin;)' "--check" '#[path = "tx_v3_bin.rs"] pub mod tx_v3_bin_impl; pub use tx_v3_bin_impl as tx_v3_bin;' crates/pulsedag-core/src/lib.rs
+          tamper "cited module declaration gated by cfg" '()(pub mod hybrid_authorization;)' "--check" "#[cfg(any())] pub mod hybrid_authorization;" crates/pulsedag-core/src/lib.rs
           tamper "cited test module gated by cfg" '()(#\[cfg\(test\)\])(?=\nmod tests \{)' "--check" "#[cfg(all(test, any()))]" crates/pulsedag-core/src/hybrid_authorization.rs

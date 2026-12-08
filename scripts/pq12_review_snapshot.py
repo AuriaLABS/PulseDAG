@@ -146,13 +146,17 @@ def conditional(attributes: str) -> bool:
     return False
 
 
-def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], str]]:
+def rust_items(
+    text: str,
+) -> tuple[list[tuple[str, tuple[str, ...], str]], list[tuple[str, tuple[str, ...], str]]]:
     """Lists every `fn` with its enclosing inline-module chain and whether it is a
     `#[test]`. A small lexer skips comments, strings, raw strings and char literals,
     so their braces, `mod` words and `#[test]` text do not count; only code since
     the last `{`, `}` or `;` decides whether a `{` opens a module and whether a
     `fn` carries `#[test]`. Any other `{` opens an anonymous block."""
     found: list[tuple[str, tuple[str, ...], str]] = []
+    # Out-of-line `mod name;` declarations: (name, enclosing chain, code attributes).
+    declared: list[tuple[str, tuple[str, ...], str]] = []
     stack: list[tuple[str | None, bool]] = []  # (module name, conditional)
     i, n = 0, len(text)
     code: list[str] = []  # code characters since the last boundary
@@ -211,6 +215,11 @@ def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], str]]:
             code = []
             continue
         if c == ";":
+            head = "".join(code)
+            module = re.search(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", head)
+            if module:
+                chain = tuple(m for m, _ in stack if m is not None)
+                declared.append((module.group(1), chain, head))
             i += 1
             code = []
             continue
@@ -232,7 +241,11 @@ def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], str]]:
             continue
         code.append(c)
         i += 1
-    return found
+    return found, declared
+
+
+def rust_functions(text: str) -> list[tuple[str, tuple[str, ...], str]]:
+    return rust_items(text)[0]
 
 
 def resolve_rust(rev: str, crate_dir: str, path: str, final_fn: bool) -> str | None:
@@ -249,6 +262,20 @@ def resolve_rust(rev: str, crate_dir: str, path: str, final_fn: bool) -> str | N
         return f"unsupported test path {path!r}"
     if final_fn and len(segments) < 2:
         return f"exact test path {path!r} names no module"
+    # The first segment must be declared plainly at the library root: `mod <seg>;`
+    # in src/lib.rs, with no `#[path]` and no condition, so that the file below is
+    # really the module the citation names.
+    root = f"{crate_dir}src/lib.rs"
+    if not exists(rev, root):
+        return f"library root missing for {path!r}: {root}"
+    declarations = [
+        attrs for name, chain, attrs in rust_items(show(rev, root).decode())[1]
+        if name == segments[0] and chain == ()
+    ]
+    if len(declarations) != 1:
+        return f"module `{segments[0]}` of {path!r} is not declared once in {root}"
+    if re.search(r"#\s*\[\s*path\b", declarations[0]) or conditional(declarations[0]):
+        return f"module `{segments[0]}` of {path!r} is declared with #[path] or a condition in {root}"
     candidates = [f"{crate_dir}src/{segments[0]}.rs", f"{crate_dir}src/{segments[0]}/mod.rs"]
     source = next((c for c in candidates if exists(rev, c)), None)
     if source is None:
