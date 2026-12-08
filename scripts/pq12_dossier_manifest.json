@@ -23,7 +23,8 @@
     "Signers (OS randomness): crates/pulsedag-crypto/src/hybrid_message_signing.rs",
     "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid.rs",
     "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid_signing.rs",
-    "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid_backup_verification.rs"
+    "Wallet derivation, signing, backup receipt v2: crates/pulsedag-wallet/src/hybrid_backup_verification.rs",
+    "Dormant hybrid mempool: crates/pulsedag-core/src/hybrid_mempool_v3.rs"
   ],
   "evidence": [
     "cargo test --locked -p pulsedag-crypto --test ml_dsa_65_acvp",
@@ -37,6 +38,15 @@
     "cargo test --locked -p pulsedag-core --lib tx_v3::tests",
     "cargo test --locked -p pulsedag-crypto --lib hybrid_message_signing",
     "fuzz/fuzz_targets/tx_v3_bin.rs",
-    "pq10-hybrid-authorization-cost"
+    "pq10-hybrid-authorization-cost",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_keys_by_recomputed_stable_txid",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_records_witness_variants_without_replacement",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_charges_and_forgets_invalid_witness_variants",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_rejects_conflicts_and_capacity_before_verification",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_requires_budget_before_verification",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_rejects_reward_records_foreign_bindings_and_bad_spends",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_removes_block_spends_and_conflicts",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_revalidation_drops_stale_entries_and_gates_stale_epochs",
+    "cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_limits_reject_zero_and_overflow_and_hold_exact_caps"
   ]
 }

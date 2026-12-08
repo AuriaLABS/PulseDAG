@@ -7,6 +7,12 @@ hardest. PQ-12 stays open until an independent reviewer reports and findings are
 closed. Public testnet and mainnet remain NO-GO, monetary mining OFF, contracts
 INACTIVE; all v3 paths below are dormant.
 
+Owner direction (2026-12-08, #1601/#1628/#1047): ChatGPT, Claude and Codex
+perform the internal technical/security audit under owner supervision. This
+is not an organizationally independent external review or certification.
+Maintain the existing PQ-12 acceptance requirement separately; internal
+findings, fixes and exact-snapshot revalidation are tracked explicitly.
+
 ## 0. Review snapshot
 
 Reviewers review one exact snapshot. This section is updated at hand-off; findings
@@ -14,14 +20,18 @@ cite it.
 
 | Item | Value |
 |---|---|
-| Commit (`main`) | `d126f9db4c3dfbb6d3ba7e5d6d67fd33e87971ed` |
-| Tree | `4d276ae1cd70527f2984f7ceb3ed62fe2a1803aa` |
+| Commit (`main`) | `9fa894f59ec6fc4defbbb8ed70b569de5022d12e` |
+| Tree | `9bcc11c266df43805e4dc8e3adf108e835f67b47` |
 | `Cargo.lock` SHA-256 | `766c6de374e0c9007477d29612fbfbab999912a16c6758b2106c15c60d17361a` |
 | Toolchain | `rust-toolchain.toml`: Rust `1.91.0`, profile `minimal` |
 | CI targets | `x86_64-unknown-linux-gnu` (ubuntu-24.04), `x86_64-pc-windows-msvc` (windows-latest) |
 
-Later integrations (for example #1659, #1661) change this snapshot; refresh the table
-before hand-off and do not mix findings across snapshots.
+This is the initial internal audit baseline after #1667 and #1669, not a
+release candidate or final external hand-off. The lockfile blob is unchanged
+from the historical snapshot (`c3bed27e9e94419c09639327fa8e240473ede8c3`).
+The dossier-refresh commit deliberately names an earlier integrated commit
+rather than itself. Refresh after relevant code changes; do not mix findings
+across snapshots.
 
 **Refreshing and checking.** `python3 -I scripts/pq12_review_snapshot.py --rev <commit>`
 prints this table for any commit. At hand-off, paste it and confirm with
@@ -46,6 +56,7 @@ In scope (on `main`):
 | v3 transaction codec, identities, signed message | `crates/pulsedag-core/src/tx_v3_bin.rs`, `tx_v3.rs` |
 | Reward claim record | `crates/pulsedag-core/src/tx_v3_bin.rs`, `reward_settlement_v3.rs` |
 | Witness root | `crates/pulsedag-core/src/block_envelope_v3.rs` |
+| Dormant hybrid mempool | `crates/pulsedag-core/src/hybrid_mempool_v3.rs` |
 | Hybrid checkpoint verifier | `crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs` |
 | Signers (OS randomness) | `crates/pulsedag-crypto/src/tx_signing_v3.rs`, `hybrid_message_signing.rs` |
 | Wallet derivation, signing, backup receipt v2 | `crates/pulsedag-wallet/src/hybrid.rs`, `hybrid_signing.rs`, `hybrid_backup_verification.rs` |
@@ -62,6 +73,7 @@ these paths has authority on a live network:
 | `verify_transaction_authorization_v3` | D9 message, per-input hybrid signature, structure | UTXO ownership, value, eligibility, resources |
 | `validate_/apply_dormant_hybrid_utxo_spend_v3` | ownership by address commitment, value, eligibility set, atomic apply | DAG finality, maturity, durable state (caller obligations) |
 | Witness root and body budget | identities, record sizes and counts | signatures |
+| Dormant hybrid mempool | stable txid, bounded verified variants, conflicts, attempted authorization charging and eligible-record revalidation | authenticated view/epoch authority, historical txid uniqueness, ingress and heap bounds, live relay |
 | Checkpoint verifier (PQ-08) | hybrid signature against externally pinned keys | consensus; a valid signature establishes nothing by itself |
 
 All of them are dormant: test-only or offline, not wired into admission, relay,
@@ -98,7 +110,7 @@ mining or storage.
 | D4 | txid over unsigned bytes, wtxid over signed wire. | `tx_v3_bin.rs` |
 | D5 | Canonical signature bytes; superseded by D8 for consensus bytes. Still current: Ed25519 `verify_strict`, ML-DSA hint canonicity, AND only. | `hybrid_authorization.rs`, `tx_v3_bin.rs` |
 | D6 | Ed25519 checked first, ML-DSA skipped on failure (cost bound; inputs are public). | `hybrid_authorization.rs` |
-| D7 | Carriage and mempool bytes; revised: D8 wire, mempool keyed by stable txid with witness variants (**open**). | — |
+| D7 | Carriage and mempool bytes; revised: D8 wire, mempool keyed by stable txid with witness variants (**dormant index implemented; live admission open**). | `hybrid_mempool_v3.rs` (#1667) |
 | D8 | Single tagged binary codec (`bin1`), exact-length decoding, fixed record sizes. | `tx_v3_bin.rs` |
 | §2.1 | Reward claim as a separate fixed 65-byte record with its own domain; the spend parser never accepts it. | `tx_v3_bin.rs` |
 | D9 | Sign a fixed 100-byte digest message instead of the preimage (removes quadratic hashing). | `tx_v3_bin.rs`, `tx_v3.rs` |
@@ -153,6 +165,15 @@ section 0.
 | Hybrid AND negatives (downgrade, weak key, context, malformed) | `cargo test --locked -p pulsedag-core --lib hybrid_authorization::tests` |
 | Old-domain, cross-chain, cross-genesis, UTXO rejection | `cargo test --locked -p pulsedag-core --lib tx_v3::tests` |
 | Receipt and transaction domain separation | `cargo test --locked -p pulsedag-crypto --lib hybrid_message_signing` |
+| Stable txid recomputation | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_keys_by_recomputed_stable_txid` |
+| Mempool regression 2 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_records_witness_variants_without_replacement` |
+| Mempool regression 3 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_charges_and_forgets_invalid_witness_variants` |
+| Mempool regression 4 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_rejects_conflicts_and_capacity_before_verification` |
+| Mempool regression 5 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_requires_budget_before_verification` |
+| Mempool regression 6 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_rejects_reward_records_foreign_bindings_and_bad_spends` |
+| Mempool regression 7 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_removes_block_spends_and_conflicts` |
+| Mempool regression 8 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_revalidation_drops_stale_entries_and_gates_stale_epochs` |
+| Mempool regression 9 | `cargo test --locked -p pulsedag-core --lib -- --exact hybrid_mempool_v3::tests::hybrid_mempool_limits_reject_zero_and_overflow_and_hold_exact_caps` |
 | D8 decoder fuzzing | `fuzz/fuzz_targets/tx_v3_bin.rs` (cargo-fuzz) |
 | Cost and linearity, Linux and Windows | workflow `pq10-hybrid-authorization-cost` |
 
@@ -166,13 +187,25 @@ Vector files (SHA-256 at the snapshot):
 | `wycheproof_ml_dsa_65_sign_seed.json` | `398c165c0fbaeaf310f1761f1b47d566e9390215baa0ab22a5ab5b26541e2abd` |
 | `wycheproof_ml_dsa_65_verify.json` | `8cb8ec16c9478ec0046bb3b57b94323dc408836c9b7af261c836ea4100a747f8` |
 
-CI runs on the snapshot commit (push to `main`):
+Historical CI runs on `d126f9db4c3dfbb6d3ba7e5d6d67fd33e87971ed` (push to `main`):
 
 | Workflow | Run / jobs | Result |
 |---|---|---|
 | PQ-04 D9 / PQ-10 hybrid authorization cost | run `47805934956`, jobs `146583732179` (Linux), `146583732489` (Windows) | success |
 | Native v3 hybrid UTXO spend (dormant) | run `47805935035`, job `146583731670` | success |
-| PQ-02/03 ML-DSA-65 vectors and hybrid authorization | run `47805935304`, jobs `146583732606` (Windows), `146583733051` (Linux) | Windows success; Linux still queued when this was written, refresh at hand-off |
+| PQ-02/03 ML-DSA-65 vectors and hybrid authorization | run `47805935304`, jobs `146583732606` (Windows), `146583733051` (Linux) | Linux and Windows success |
+
+New integration evidence (not a fresh full audit of all components):
+
+| Exact candidate / scope | Run / jobs | Result |
+|---|---|---|
+| #1667 `449033bdf46514bda18eebd38de44126051251e2` / stable-txid mempool | [47987794736](https://github.com/AuriaLABS/PulseDAG/actions/runs/47987794736), job 147212388801 | 9 named tests pass |
+| #1669 `400c0050f9de8cc156d97b8de34735f6aa9c52ce` / mempool | [48049392511](https://github.com/AuriaLABS/PulseDAG/actions/runs/48049392511), job 147418855790 | 9 named tests pass |
+| #1669 same candidate / citation integrity | [48049392440](https://github.com/AuriaLABS/PulseDAG/actions/runs/48049392440), job 147418855372 | 25 tamper and 11 lexer cases pass |
+| Snapshot `9fa894f59ec6fc4defbbb8ed70b569de5022d12e` / citation integrity | [48057513480](https://github.com/AuriaLABS/PulseDAG/actions/runs/48057513480), job 147446745564 | success for historical dossier before refresh |
+
+#1669 candidate and the snapshot have identical trees. These checks do not
+replace rerunning the complete cryptographic suite at the final audit target.
 
 **Not reproducible from the snapshot alone.** These were run by the authors outside
 the repository and are reported, not shipped:
@@ -197,12 +230,16 @@ agents who wrote the code, and do not replace an independent implementation or r
 3. **Non-standard ML-DSA seed derivation.** `xi` comes from a PulseDAG-specific HMAC
    chain, not a standardized KDF. It is independent of Ed25519 material by design.
 4. **Signature non-uniqueness.** Hedged ML-DSA signatures differ on every signing, so
-   the wtxid of a re-signed transaction changes; the txid does not. Relay and
-   mempool must key by txid (§2.1 item 3, open).
+   the wtxid of a re-signed transaction changes; the txid does not. The dormant mempool now keys by txid; live admission, relay and replay
+   equivalence remain open.
 5. **Resource limits are provisional** (PQ-10, #1655): 64 inputs and 256 outputs per
    transaction; per-block working values are not adopted parameters.
 6. **Single implementation.** Consensus verification uses one ML-DSA implementation;
    a bug in `fips204` would be consensus-wide.
+7. **Mempool trust and resources.** The caller must enforce an authenticated
+   immutable eligible view, fresh epochs, historical stable-txid uniqueness,
+   a single authoritative authorization budget, pre-decode ingress limits and
+   a measured heap bound. Wire and metadata caps alone are insufficient.
 
 ## 8. Questions for reviewers
 
@@ -236,7 +273,7 @@ independent reviewer, confirms the revalidation evidence on the new snapshot.
 
 ## 10. Not claimed
 
-No independent review has taken place. The joint work of the two implementing agents
-(Claude and ChatGPT) is not an audit or a certification. No formal verification,
+No completed independent external review has taken place. Internal AI-assisted
+review is assigned and in progress, not an external audit or certification. No formal verification,
 FIPS validation or side-channel evaluation exists. Nothing here activates a network, monetary mining or
 contracts.
