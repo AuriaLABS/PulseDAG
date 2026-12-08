@@ -29,6 +29,7 @@ use crate::{
     },
     native_v3_checkpoint_snapshot_bytes_trial::{
         read_dormant_verified_checkpoint_bytes, DormantVerifiedCheckpointBytes,
+        DormantVerifiedHybridCheckpointBytes,
     },
     reward_settlement_v3::{settlement_outpoint_v3, validate_reward_claim_transaction_v3},
     state::UtxoState,
@@ -1810,24 +1811,74 @@ pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
     snapshot: R,
     max_bytes: u64,
 ) -> Result<DormantVerifiedCheckpointBytes, PulseError> {
-    if headers.is_empty() || headers.len() > MAX_TRIAL_BLOCKS {
-        return Err(invalid("invalid bounded retained header prefix length"));
-    }
     if claim.checkpoint_hash != claim.selected_tip_hash {
         return Err(invalid("linear checkpoint must equal selected tip"));
     }
-    let genesis = hex::encode(pin.genesis_hash);
-    let tip = hex::encode(pin.checkpoint_hash);
+    verify_retained_linear_checkpoint_headers(
+        &pin.chain_id,
+        pin.genesis_hash,
+        pin.checkpoint_hash,
+        (claim.checkpoint_height, claim.blue_score),
+        pin.consensus_digest,
+        frozen_genesis_timestamp_ns,
+        headers,
+    )?;
+    read_dormant_verified_checkpoint_bytes(claim, pin, previous, snapshot, max_bytes)
+}
+
+/// Hybrid-only counterpart: exact retained ancestry, both pinned signatures
+/// and immutable snapshot bytes. No classical fallback or restore authority.
+pub fn read_dormant_verified_hybrid_linear_checkpoint_prefix_bytes<R: Read>(
+    claim: &crate::native_v3_checkpoint_external_signature::NativeV3HybridCheckpointClaim,
+    pin: &crate::native_v3_checkpoint_external_signature::NativeV3ExternallyTrustedHybridCheckpointPin,
+    previous: Option<NativeV3PreviousAuthenticatedPosition>,
+    frozen_genesis_timestamp_ns: u64,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    snapshot: R,
+    max_bytes: u64,
+) -> Result<DormantVerifiedHybridCheckpointBytes, PulseError> {
+    let payload = &pin.expected_payload;
+    if payload.checkpoint_hash != payload.selected_tip_hash {
+        return Err(invalid("linear checkpoint must equal selected tip"));
+    }
+    verify_retained_linear_checkpoint_headers(
+        &payload.chain_id,
+        payload.genesis_hash,
+        payload.checkpoint_hash,
+        (payload.position.height, payload.position.blue_score),
+        payload.consensus_digest,
+        frozen_genesis_timestamp_ns,
+        headers,
+    )?;
+    crate::native_v3_checkpoint_snapshot_bytes_trial::read_dormant_verified_hybrid_checkpoint_bytes(
+        claim, pin, previous, snapshot, max_bytes,
+    )
+}
+
+fn verify_retained_linear_checkpoint_headers(
+    chain_id: &str,
+    genesis_hash: [u8; 32],
+    checkpoint_hash: [u8; 32],
+    position: (u64, u64),
+    consensus_digest: [u8; 32],
+    frozen_genesis_timestamp_ns: u64,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+) -> Result<(), PulseError> {
+    if headers.is_empty() || headers.len() > MAX_TRIAL_BLOCKS {
+        return Err(invalid("invalid bounded retained header prefix length"));
+    }
+    let genesis = hex::encode(genesis_hash);
+    let tip = hex::encode(checkpoint_hash);
     let header = headers
         .get(&tip)
         .ok_or_else(|| invalid("missing retained checkpoint header"))?;
-    if header.height != claim.checkpoint_height || header.blue_score != claim.blue_score {
+    if (header.height, header.blue_score) != position {
         return Err(invalid(
             "signed position differs from retained checkpoint header",
         ));
     }
     let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
-        &pin.chain_id,
+        chain_id,
         frozen_genesis_timestamp_ns,
         &genesis,
         &tip,
@@ -1837,7 +1888,7 @@ pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
     if order.ordered.len() != headers.len()
         || order.ordered.first() != Some(&genesis)
         || order.ordered.last() != Some(&tip)
-        || order.digest != hex::encode(pin.consensus_digest)
+        || order.digest != hex::encode(consensus_digest)
     {
         return Err(invalid("retained prefix differs from pinned linear order"));
     }
@@ -1849,9 +1900,7 @@ pub fn read_dormant_verified_linear_checkpoint_prefix_bytes<R: Read>(
             return Err(invalid("nonlinear retained checkpoint prefix"));
         }
     }
-    // Keep the verdict conservative: a bounded linear header trial is not
-    // approved full-DAG consensus or proof of snapshot monetary contents.
-    read_dormant_verified_checkpoint_bytes(claim, pin, previous, snapshot, max_bytes)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2304,6 +2353,113 @@ mod tests {
             }
         }
         assert_eq!(fingerprints.len(), 4);
+    }
+
+    #[test]
+    fn hybrid_linear_checkpoint_requires_retained_ancestry_and_both_signatures() {
+        use crate::native_v3_checkpoint_external_signature::{
+            dormant_native_v3_hybrid_checkpoint_preimage, NativeV3ExternallyTrustedHybridCheckpointPin,
+            NativeV3HybridCheckpointClaim, NativeV3HybridCheckpointPayload,
+            NativeV3HybridCheckpointSigner,
+        };
+        use sha2::{Digest, Sha256};
+
+        struct NeverRead;
+        impl Read for NeverRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("invalid checkpoint must not consume snapshot bytes");
+            }
+        }
+
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let g = genesis.hash.clone();
+        let b = mine(&g, 1, "pulse1miner", "11".repeat(32), vec![]);
+        let tip = b.hash.clone();
+        let headers = BTreeMap::from([(g.clone(), genesis.header), (tip.clone(), b.header)]);
+        let order =
+            derive_dormant_native_gd08_order_from_ghostdag_trial(CHAIN, NS, &g, &tip, &headers, 0)
+                .unwrap();
+        let snapshot = b"test-only retained prefix snapshot";
+        let ed_secret = [27_u8; 32];
+        let (pq_public, pq_secret) = crate::ml_dsa_65::keygen_from_seed(&[23; 32]);
+        let pq_secret = zeroize::Zeroizing::new(pq_secret);
+        let signer = NativeV3HybridCheckpointSigner {
+            ed25519: SigningKey::from_bytes(&ed_secret)
+                .verifying_key()
+                .to_bytes(),
+            ml_dsa_65: pq_public.to_vec(),
+        };
+        let payload = NativeV3HybridCheckpointPayload {
+            chain_id: CHAIN.into(),
+            genesis_hash: fixture_digest(&g).unwrap(),
+            checkpoint_hash: fixture_digest(&tip).unwrap(),
+            selected_tip_hash: fixture_digest(&tip).unwrap(),
+            snapshot_sha256: Sha256::digest(snapshot).into(),
+            consensus_digest: fixture_digest(&order.digest).unwrap(),
+            monetary_digest: [15; 32],
+            position: NativeV3PreviousAuthenticatedPosition {
+                height: 1,
+                blue_score: 1,
+                sequence: 1,
+            },
+        };
+        let sign = |payload: NativeV3HybridCheckpointPayload| {
+            let message = dormant_native_v3_hybrid_checkpoint_preimage(&payload, &signer).unwrap();
+            let signature =
+                crate::hybrid_authorization::sign_hybrid(&ed_secret, &pq_secret[..], &message)
+                    .unwrap();
+            (
+                NativeV3HybridCheckpointClaim {
+                    payload: payload.clone(),
+                    signer: signer.clone(),
+                    signature,
+                },
+                NativeV3ExternallyTrustedHybridCheckpointPin {
+                    expected_payload: payload,
+                    signer: signer.clone(),
+                },
+            )
+        };
+        let (claim, pin) = sign(payload.clone());
+        let verified = read_dormant_verified_hybrid_linear_checkpoint_prefix_bytes(
+            &claim,
+            &pin,
+            None,
+            NS,
+            &headers,
+            &snapshot[..],
+            1024,
+        )
+        .unwrap();
+        assert_eq!(verified.bytes(), snapshot);
+        assert!(verified.verdict().snapshot_bytes_verified);
+        assert!(!verified.verdict().full_dag_consensus_verified);
+        assert!(!verified.verdict().monetary_replay_verified);
+        assert!(!verified.verdict().checkpoint_restore_authorized);
+        assert!(!verified.verdict().testnet_or_mainnet_launch_authorized);
+
+        let rejects = |claim: &NativeV3HybridCheckpointClaim,
+                       pin: &NativeV3ExternallyTrustedHybridCheckpointPin,
+                       corpus: &BTreeMap<BlockId, BlockHeaderV3>| {
+            assert!(read_dormant_verified_hybrid_linear_checkpoint_prefix_bytes(
+                claim, pin, None, NS, corpus, NeverRead, 1024,
+            )
+            .is_err());
+        };
+        let mut missing = headers.clone();
+        missing.remove(&g);
+        rejects(&claim, &pin, &missing);
+        let mut forged = claim.clone();
+        forged.signature.ml_dsa_65[0] ^= 1;
+        rejects(&forged, &pin, &headers);
+        let mut wrong_order = payload.clone();
+        wrong_order.consensus_digest[0] ^= 1;
+        let (wrong_claim, wrong_pin) = sign(wrong_order);
+        rejects(&wrong_claim, &wrong_pin, &headers);
+        let mut wrong_position = payload;
+        wrong_position.position.height = 2;
+        let (wrong_claim, wrong_pin) = sign(wrong_position);
+        rejects(&wrong_claim, &wrong_pin, &headers);
     }
 
     #[test]
