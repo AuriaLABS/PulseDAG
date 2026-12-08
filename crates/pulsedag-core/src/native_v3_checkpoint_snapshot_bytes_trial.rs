@@ -1,6 +1,6 @@
 //! DORMANT offline verification of actual snapshot bytes against a separately
-//! pinned Ed25519-signed or hybrid AND checkpoint commitment. This checks ONE bounded byte
-//! stream only. It does not authenticate a complete DAG, prove money/state
+//! pinned Ed25519-signed or hybrid AND checkpoint commitment. This checks ONE
+//! bounded byte stream only. It does not authenticate a complete DAG, prove money/state
 //! equivalence after pruning, provide atomic persistence or allow restoration.
 //! No network, daemon, P2P or miner callsites may depend on this trial.
 
@@ -10,10 +10,11 @@ use sha2::{Digest, Sha256};
 
 use crate::errors::PulseError;
 use crate::native_v3_checkpoint_external_signature::{
-    verify_dormant_native_v3_checkpoint_signature, NativeV3CheckpointSignedClaim,
+    verify_dormant_native_v3_checkpoint_signature,
+    verify_dormant_native_v3_hybrid_checkpoint_signature, NativeV3CheckpointSignedClaim,
     NativeV3DormantSignatureVerdict, NativeV3ExternallyTrustedCheckpointPin,
-    NativeV3PreviousAuthenticatedPosition, NativeV3HybridCheckpointClaim,
-    NativeV3ExternallyTrustedHybridCheckpointPin, verify_dormant_native_v3_hybrid_checkpoint_signature,
+    NativeV3ExternallyTrustedHybridCheckpointPin, NativeV3HybridCheckpointClaim,
+    NativeV3PreviousAuthenticatedPosition,
 };
 
 /// Deliberately small cap: this is not a production checkpoint file loader.
@@ -118,9 +119,15 @@ fn read_verified_snapshot_stream<R: Read>(
     let mut length = 0_u64;
     let mut chunk = [0_u8; READ_CHUNK_BYTES];
     loop {
+        // Request at most one byte beyond the limit to distinguish EOF from
+        // an oversized stream. max_bytes is already bounded to 8 MiB.
+        let requested = chunk.len().min((max_bytes - length + 1) as usize);
         let amount = snapshot
-            .read(&mut chunk)
+            .read(&mut chunk[..requested])
             .map_err(|_| reject("snapshot read I/O error"))?;
+        if amount > requested {
+            return Err(reject("snapshot reader reported invalid byte count"));
+        }
         if amount == 0 {
             break;
         }
@@ -129,9 +136,6 @@ fn read_verified_snapshot_stream<R: Read>(
             .ok_or_else(|| reject("snapshot length overflow"))?;
         if length > max_bytes {
             return Err(reject("snapshot exceeds bounded byte limit"));
-        }
-        if amount > chunk.len() {
-            return Err(reject("snapshot reader reported invalid byte count"));
         }
         sha.update(&chunk[..amount]);
         bytes.extend_from_slice(&chunk[..amount]);
@@ -238,7 +242,14 @@ mod tests {
             expected_payload: payload.clone(),
             signer: signer.clone(),
         };
-        (NativeV3HybridCheckpointClaim { payload, signer, signature }, pin)
+        (
+            NativeV3HybridCheckpointClaim {
+                payload,
+                signer,
+                signature,
+            },
+            pin,
+        )
     }
 
     #[test]
@@ -246,8 +257,13 @@ mod tests {
         let mut source = vec![0x5a_u8; READ_CHUNK_BYTES + 1];
         let (claim, pin) = hybrid_fixture(&source);
         let verified = read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, None, Cursor::new(&source), source.len() as u64,
-        ).unwrap();
+            &claim,
+            &pin,
+            None,
+            Cursor::new(&source),
+            source.len() as u64,
+        )
+        .unwrap();
         assert_eq!(verified.bytes(), source.as_slice());
         source[0] ^= 1;
         assert_eq!(verified.bytes()[0], 0x5a);
@@ -259,8 +275,13 @@ mod tests {
         assert!(!verdict.checkpoint_restore_authorized);
         assert!(!verdict.testnet_or_mainnet_launch_authorized);
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, None, Cursor::new(&source), source.len() as u64,
-        ).is_err());
+            &claim,
+            &pin,
+            None,
+            Cursor::new(&source),
+            source.len() as u64,
+        )
+        .is_err());
     }
 
     #[test]
@@ -275,30 +296,60 @@ mod tests {
         let mut bad = claim.clone();
         bad.signature.ed25519[0] ^= 1;
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad, &pin, None, NeverRead, 1024,
-        ).is_err());
+            &bad,
+            &pin,
+            None,
+            NeverRead,
+            1024,
+        )
+        .is_err());
         let mut bad = claim.clone();
         bad.signature.ml_dsa_65[0] ^= 1;
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad, &pin, None, NeverRead, 1024,
-        ).is_err());
+            &bad,
+            &pin,
+            None,
+            NeverRead,
+            1024,
+        )
+        .is_err());
         let mut bad = claim.clone();
         bad.signature.ml_dsa_65.clear();
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &bad, &pin, None, NeverRead, 1024,
-        ).is_err());
+            &bad,
+            &pin,
+            None,
+            NeverRead,
+            1024,
+        )
+        .is_err());
         let mut wrong_pin = pin.clone();
         wrong_pin.expected_payload.monetary_digest[0] ^= 1;
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &wrong_pin, None, NeverRead, 1024,
-        ).is_err());
+            &claim,
+            &wrong_pin,
+            None,
+            NeverRead,
+            1024,
+        )
+        .is_err());
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, Some(claim.payload.position), NeverRead, 1024,
-        ).is_err());
+            &claim,
+            &pin,
+            Some(claim.payload.position),
+            NeverRead,
+            1024,
+        )
+        .is_err());
         for max in [0, DORMANT_CHECKPOINT_SNAPSHOT_MAX_BYTES + 1] {
             assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-                &claim, &pin, None, NeverRead, max,
-            ).is_err());
+                &claim,
+                &pin,
+                None,
+                NeverRead,
+                max,
+            )
+            .is_err());
         }
     }
 
@@ -312,16 +363,50 @@ mod tests {
             [&bytes[..], &b"x"[..]].concat(),
         ] {
             assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-                &claim, &pin, None, Cursor::new(bad), 1024,
-            ).is_err());
+                &claim,
+                &pin,
+                None,
+                Cursor::new(bad),
+                1024,
+            )
+            .is_err());
         }
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, None, Cursor::new(bytes), 1,
-        ).is_err());
+            &claim,
+            &pin,
+            None,
+            Cursor::new(bytes),
+            1,
+        )
+        .is_err());
+        // Even a long stream must never consume more than the limit plus one.
+        struct CountedRead<'a>(&'a mut usize);
+        impl Read for CountedRead<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(0x5a);
+                *self.0 += buf.len();
+                Ok(buf.len())
+            }
+        }
+        let mut consumed = 0;
+        assert!(read_dormant_verified_hybrid_checkpoint_bytes(
+            &claim,
+            &pin,
+            None,
+            CountedRead(&mut consumed),
+            17,
+        )
+        .is_err());
+        assert_eq!(consumed, 18);
         let (empty, empty_pin) = hybrid_fixture(b"");
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &empty, &empty_pin, None, Cursor::new(b""), 1024,
-        ).is_err());
+            &empty,
+            &empty_pin,
+            None,
+            Cursor::new(b""),
+            1024,
+        )
+        .is_err());
         struct InvalidRead;
         impl Read for InvalidRead {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -329,8 +414,13 @@ mod tests {
             }
         }
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, None, InvalidRead, 1024 * 1024,
-        ).is_err());
+            &claim,
+            &pin,
+            None,
+            InvalidRead,
+            1024 * 1024,
+        )
+        .is_err());
         struct BrokenRead;
         impl Read for BrokenRead {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
@@ -338,8 +428,13 @@ mod tests {
             }
         }
         assert!(read_dormant_verified_hybrid_checkpoint_bytes(
-            &claim, &pin, None, BrokenRead, 1024,
-        ).is_err());
+            &claim,
+            &pin,
+            None,
+            BrokenRead,
+            1024,
+        )
+        .is_err());
     }
 
     #[test]
