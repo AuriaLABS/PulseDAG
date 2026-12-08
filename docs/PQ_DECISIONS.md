@@ -11,7 +11,7 @@ immutable commits:
 
 Where this register and those texts disagree, **this register is current**; the
 proposal texts are kept as history. Code references are to `main` at
-`d126f9db4c3dfbb6d3ba7e5d6d67fd33e87971ed`.
+`3314602654221bc242eb653eb84fd8e22e6cfa17` (#1667).
 
 None of this is a protocol freeze. Public testnet and mainnet are NO-GO, monetary
 mining is OFF, contracts are INACTIVE, and every v3 path below is dormant. The
@@ -34,10 +34,10 @@ independent PQC review (PQ-12) is still required.
 | D4 | `txid` over unsigned bytes (stable), `wtxid` over the signed wire. | Implemented | #1610, #1639 |
 | D5 | Canonical signature bytes. **Superseded by D8** for consensus bytes (raw fixed-size fields behind `auth_suite`). Still current: Ed25519 `verify_strict`, ML-DSA hint canonicity (Wycheproof), AND only, `pqc1` text form for display. | Superseded in part | #1605, #1606, #1618 |
 | D6 | Structural checks before cryptography; Ed25519 first, ML-DSA skipped on failure; numeric limits from PQ-10. | Implemented (order); limits Open | #1606, #1614; limits #1655 |
-| D7 | Carriage and mempool bytes. **Revised by D8 and §2.1:** carried as the D8 wire; the mempool must key by **stable txid** and track witness variants (§2.1 item 3), not by wtxid as first written. Block commitment covers wtxids. | Open (mempool keying) | witness root #1613, #1644 |
+| D7 | Carriage and mempool bytes. **Revised by D8 and §2.1:** carried as the D8 wire; the mempool must key by **stable txid** and track witness variants (§2.1 item 3), not by wtxid as first written. Block commitment covers wtxids. | Implemented (dormant index); live ingress Open | witness root #1613, #1644; mempool #1665 via #1667 |
 | D8 | Single tagged binary codec `bin1`: exact-length decoding, fixed record sizes, provisional caps 64 inputs and 256 outputs. | Implemented | #1618, #1639 |
 | §2.1 | Reward claim as a separate fixed 65-byte record with its own domain; the spend parser never accepts it; one dispatch by input count. | Implemented | #1639; vectors #1644 |
-| §2.1 items 3-6 | Mempool by stable txid; frozen witness-root framing; same rules in block admission, replay, checkpoint, reopen; multiparent and restart equivalence. | Item 4 implemented (#1644); items 3, 5, 6 Open | — |
+| §2.1 items 3-6 | Mempool by stable txid; frozen witness-root framing; same rules in block admission, replay, checkpoint, reopen; multiparent and restart equivalence. | Items 3 and 4 implemented (dormant); live admission, items 5 and 6 Open | #1665 via #1667; #1644 |
 | D9 | Sign `u32le(32) ‖ "PulseDAG:tx-sig:v3:bin1:sha3-512" ‖ SHA3-512(bin1 preimage)` (100 bytes) instead of the preimage. Owner decision 2026-12-06. | Implemented | #1650 via #1654 |
 
 ## PQ-05: hybrid wallet
@@ -60,6 +60,12 @@ independent PQC review (PQ-12) is still required.
 | PQ-08 | Dormant hybrid checkpoint verifier against externally pinned keys, own domain. | Implemented (dormant) | #1642 |
 | PQ-10 | Provisional working values: 128 hybrid authorizations, 786,432 canonical record bytes, 1,024 outputs and 129 records per block at 500 ms (reward claim included). Today they are checked from counts by the offline witness-root inspection of already constructed transactions, before encoding; this is not wire-ingress or allocator protection. Chosen under owner delegation, **not adopted network parameters**; the proposal is non-normative. | Open | #1647; proposal #1655 (non-normative) |
 | PQ-12 | Independent PQC-specific cryptographic review before mainnet. | Open | dossier #1658 (preparation only, non-normative) |
+
+The dormant mempool index in #1667 recomputes stable txid and tracks bounded
+verified witness variants. Its caller must supply an authenticated immutable UTXO
+view, fresh epoch, historical txid uniqueness and authorization budget. Wire-byte
+and metadata caps are not a measured heap bound. There is no live v3 ingress or
+production monetary authority yet.
 
 ## Changing this register
 

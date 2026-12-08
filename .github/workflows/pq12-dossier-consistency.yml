@@ -1,0 +1,143 @@
+name: "PQ-12 review dossier consistency (#1601)"
+
+# Keeps docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md truthful: the recorded review snapshot
+# must describe its own commit exactly, and every vector hash, file, test, script,
+# fuzz target and workflow the dossier cites must still exist. Python stdlib only;
+# no build, no network, no activation. No path filters: a rename anywhere in the
+# repository can break a citation.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  dossier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The recorded snapshot commit is older than HEAD.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Citations and vector hashes hold at this commit
+        run: python3 -I scripts/pq12_review_snapshot.py --check
+
+      - name: Recorded snapshot is self-consistent
+        run: python3 -I scripts/pq12_review_snapshot.py --rev snapshot --check --require-snapshot
+
+      - name: The check detects tampering
+        run: |
+          set -euo pipefail
+          d=docs/PQ12_EXTERNAL_REVIEW_DOSSIER.md
+          # Each case edits one citation with a Python regex (group 1 kept, group 2
+          # replaced: hex values get their last digit flipped, names get a suffix).
+          # An optional 4th argument replaces group 2 with that literal instead; an
+          # optional 5th names the file to edit (default: the dossier).
+          tamper() { # label, regex, checker arguments, [replacement], [file]
+            tmp=$(mktemp -d)
+            git worktree add -q --detach "$tmp" HEAD
+            python3 -I - "$tmp/${5-$d}" "$2" "${4-__flip__}" <<'PY'
+          import re, sys
+          path, pattern, literal = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(path, encoding="utf-8").read()
+          def edit(m):
+              old = m.group(2)
+              if literal == "__dup__":
+                  return m.group(1) + old + old
+              if literal != "__flip__":
+                  return m.group(1) + literal
+              if re.fullmatch(r"[0-9a-f]+", old):
+                  new = old[:-1] + ("0" if old[-1] != "0" else "1")
+              else:
+                  new = old.replace(".", "_typo.", 1) if "." in old else old + "_typo"
+              return m.group(1) + new
+          out, n = re.subn(pattern, edit, text, count=1, flags=re.M)
+          if n != 1:
+              sys.exit(f"tamper pattern matched {n} times: {pattern}")
+          open(path, "w", encoding="utf-8").write(out)
+          PY
+            git -C "$tmp" -c user.name=ci -c user.email=ci@invalid commit -q -am "tamper: $1"
+            rev=$(git -C "$tmp" rev-parse HEAD)
+            if python3 -I scripts/pq12_review_snapshot.py --dossier-rev "$rev" --rev "$rev" $3 > "$tmp.log" 2>&1; then
+              echo "::error::tamper '$1' was not detected"; cat "$tmp.log"; exit 1
+            fi
+            echo "detected: $1 -> $(grep ERROR "$tmp.log" | head -1)"
+            git worktree remove --force "$tmp"
+          }
+          tamper "vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check"
+          tamper "renamed exact test" '(--exact tx_v3_bin::tests::)(golden_d9_signature_message)' "--check"
+          tamper "missing scope file" '(, `)(hybrid_signing\.rs)' "--check"
+          tamper "missing script" '(python3 -I )(scripts/pq04_witness_root_golden\.py)' "--check"
+          tamper "wrong snapshot tree" '^(\| Tree \| `)([0-9a-f]{40})' "--rev snapshot --check --require-snapshot"
+          # Codex review of #1668: each of these used to pass silently.
+          tamper "exact test without its tests module" '(--exact tx_v3_bin::)(tests::)(?=golden_d9)' "--check" ""
+          tamper "malformed vector hash" '(`ml_dsa_65_keygen\.json` \| `)([0-9a-f]{64})' "--check" "not-a-sha"
+          tamper "lib filter naming a missing module" '(--lib hybrid_authorization::)(tests)' "--check" "tests_typo"
+          tamper "script path with extra suffix" '(python3 -I scripts/pq04_witness_root_golden\.py)()' "--check" "yy"
+          # ChatGPT review of #1668: deleted or duplicated rows and the toolchain row.
+          tamper "wrong toolchain row" '(\| Toolchain \| `rust-toolchain\.toml`: Rust `)(1\.91\.0)' "--rev snapshot --check --require-snapshot" "1.92.0"
+          tamper "deleted vector row" '()(^\| `ml_dsa_65_keygen\.json` \| `[0-9a-f]{64}` \|\n)' "--check" ""
+          tamper "deleted scope row" '()(^\| Witness root \| [^\n]*\n)' "--check" ""
+          tamper "deleted evidence citation" '(_golden`)( and `python3 -I scripts/pq04_witness_root_golden\.py`)' "--check" ""
+          tamper "duplicated vector row" '()(^\| `ml_dsa_65_keygen\.json` \| `[0-9a-f]{64}` \|\n)' "--check" "__dup__"
+          tamper "manifest entry dropped" '()(\n    "ml_dsa_65_keygen\.json",)' "--check" "" scripts/pq12_dossier_manifest.json
+          tamper "commented-out test attribute" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "// #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
+          # Codex review of #1668 (0c61970): tests compiled out or ignored.
+          tamper "test gated by cfg(any())" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[cfg(any())] #[test]" crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "ignored test" '()(#\[test\])(?=\n    fn golden_d9_signature_message\(\))' "--check" "#[test] #[ignore]" crates/pulsedag-core/src/tx_v3_bin.rs
+          # Codex review of #1668 (0915c33): the cited module must be the real one.
+          tamper "module moved behind #[path] and re-export" '()(pub mod tx_v3_bin;)' "--check" '#[path = "tx_v3_bin.rs"] pub mod tx_v3_bin_impl; pub use tx_v3_bin_impl as tx_v3_bin;' crates/pulsedag-core/src/lib.rs
+          tamper "cited module declaration gated by cfg" '()(pub mod hybrid_authorization;)' "--check" "#[cfg(any())] pub mod hybrid_authorization;" crates/pulsedag-core/src/lib.rs
+          tamper "cited test module gated by cfg" '()(#\[cfg\(test\)\])(?=\nmod tests \{)' "--check" "#[cfg(all(test, any()))]" crates/pulsedag-core/src/hybrid_authorization.rs
+          # Codex review of #1669: inner attributes gate the whole enclosing scope.
+          tamper "cited source gated by inner cfg" '()(\A)' "--check" $'#![cfg(any())]\n' crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "library root gated by inner cfg" '()(\A)' "--check" $'#![cfg(any())]\n' crates/pulsedag-core/src/lib.rs
+          tamper "inline tests gated by inner cfg" '(mod tests \{)()' "--check" $'\n    #![cfg(any())]\n' crates/pulsedag-core/src/tx_v3_bin.rs
+          tamper "inline tests gated by inner cfg_attr" '(mod tests \{)()' "--check" $'\n    #![cfg_attr(test, cfg(any()))]\n' crates/pulsedag-core/src/hybrid_authorization.rs
+
+      - name: Inner attribute scope and lexer regressions
+        run: |
+          python3 -I - <<'PY'
+          import runpy
+          m = runpy.run_path("scripts/pq12_review_snapshot.py")
+          cases = [
+              ("file cfg", "#![cfg(any())]\n#[test] fn a() {}", [("a", (), "conditional")]),
+              ("file cfg(test)", "#![cfg(test)]\n#[test] fn a() {}", [("a", (), "test")]),
+              ("siblings", "mod a { #![cfg(any())] #[test] fn t() {} } mod b { #[test] fn t() {} }", [("t", ("a",), "conditional"), ("t", ("b",), "test")]),
+              ("nested", "mod a { #![cfg_attr(test, cfg(any()))] mod b { #[test] fn t() {} } }", [("t", ("a", "b"), "conditional")]),
+              ("comments", "# /* comment */ ! [ cfg(any()) ] #[test] fn a() {}", [("a", (), "conditional")]),
+              ("harmless", "#![allow(dead_code)] #[test] fn a() {}", [("a", (), "test")]),
+              ("doc braces", '#![doc = concat!("[", "{")] #[test] fn a() {}', [("a", (), "test")]),
+              ("decoys", '// #![cfg(any())]\nconst X: &str = r#"#![cfg(any())]"#; #[test] fn a() {}', [("a", (), "test")]),
+          ]
+          for name, source, expected in cases:
+              actual = m["rust_functions"](source)
+              if actual != expected:
+                  raise SystemExit(f"{name}: {actual!r} != {expected!r}")
+              print(f"PASS: {name}")
+          for source, expected in [
+              ("#![cfg(any())] pub mod a; pub mod b;", [True, True]),
+              ("#![cfg(test)] pub mod a;", [False]),
+              ("mod a { #![cfg(any())] mod b; } mod c;", [True, False]),
+          ]:
+              declared = m["rust_items"](source)[1]
+              actual = [m["conditional"](attrs) for _, _, attrs in declared]
+              if actual != expected:
+                  raise SystemExit(f"declarations: {actual!r} != {expected!r}")
+              print("PASS: declaration scope")
+          PY
