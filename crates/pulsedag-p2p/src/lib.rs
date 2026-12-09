@@ -6785,6 +6785,23 @@ fn observe_sole_bootstrap_sync_failure(
     }
 }
 
+/// Gossipsub configuration for the real runtime.
+///
+/// Every node publishes with `MessageAuthenticity::Signed`, so `Strict`
+/// validation (author, sequence number and signature required and checked)
+/// accepts all honest traffic. The previous `Permissive` mode also accepted
+/// messages with no author or signature, validating only the fields present:
+/// such a message could carry any sequence number, so it got a fresh default
+/// message id and was forwarded through the mesh. Downstream, with no author,
+/// P2P accounting falls back to the forwarding neighbour, so rate limits and
+/// penalties for an injected message landed on honest forwarders instead of
+/// its origin.
+fn pulsedag_gossipsub_config() -> gossipsub::Config {
+    let mut builder = gossipsub::ConfigBuilder::default();
+    builder.validation_mode(ValidationMode::Strict);
+    builder.build().unwrap_or_default()
+}
+
 async fn run_libp2p_real_runtime(
     cfg: Libp2pConfig,
     local_key: identity::Keypair,
@@ -6793,11 +6810,9 @@ async fn run_libp2p_real_runtime(
     mut outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
 ) {
-    let mut gossip_config = gossipsub::ConfigBuilder::default();
-    gossip_config.validation_mode(ValidationMode::Permissive);
     let gossip = match gossipsub::Behaviour::new(
         MessageAuthenticity::Signed(local_key.clone()),
-        gossip_config.build().unwrap_or_default(),
+        pulsedag_gossipsub_config(),
     ) {
         Ok(v) => v,
         Err(e) => {
@@ -11592,6 +11607,14 @@ mod inventory_tests {
             Ok(InboundEvent::Block { block: received, .. }) if received.hash == block.hash
         ));
         assert_eq!(inner.lock().unwrap().invalid_blocks_received, 0);
+    }
+
+    #[test]
+    fn gossipsub_requires_signed_authored_messages() {
+        assert!(matches!(
+            pulsedag_gossipsub_config().validation_mode(),
+            ValidationMode::Strict
+        ));
     }
 
     #[test]
