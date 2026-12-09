@@ -1,0 +1,72 @@
+name: "Ed25519 consensus edge cases of the hybrid verifier (#1601 audit)"
+
+# Pins the outcome of every Wycheproof and ed25519-speccheck case through
+# verify_hybrid. Ed25519 validity is a consensus rule: a dependency upgrade or a
+# different curve backend (serial on ARM64, SIMD on x86-64) must not change one
+# outcome. Runs on Linux x86-64, Linux ARM64 and Windows x86-64.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/tests/ed25519_consensus_edge_cases.rs"
+      - "crates/pulsedag-core/tests/vectors/ed25519/**"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ed25519-consensus-edge-cases.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/tests/ed25519_consensus_edge_cases.rs"
+      - "crates/pulsedag-core/tests/vectors/ed25519/**"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ed25519-consensus-edge-cases.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  edge-cases:
+    name: Pinned Ed25519 outcomes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Record platform and locked curve crates
+        run: |
+          set -euo pipefail
+          rustc -vV
+          grep -A1 -E '^name = "(curve25519-dalek|ed25519-dalek)"' Cargo.lock
+      - name: Require both pinned tests to run and pass
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-core --test ed25519_consensus_edge_cases 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 2 passed; 0 failed" \
+            || { echo "::error::expected both pinned Ed25519 edge-case tests to pass"; exit 1; }
