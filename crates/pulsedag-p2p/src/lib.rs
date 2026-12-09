@@ -4020,49 +4020,27 @@ fn inbound_block_content_is_bound(block: &Block) -> bool {
     is_canonical_digest_hex(&block.hash) && is_canonical_digest_hex(&block.header.merkle_root)
 }
 
-/// Register `hash` as requested, then enqueue the generic GetBlock with
-/// `enqueue`. Registering first gives a happens-before edge to any response:
-/// the record is in place before the request can leave the node, so a fast
-/// answer under a saturated budget is not dropped for lack of it. If the
-/// enqueue fails (closed channel, backpressure), the previous record is
-/// restored: its old timestamp, or no entry at all. Non-canonical hashes are
-/// never registered, so their answers stay budgeted.
-fn register_generic_getblock_then_enqueue<F>(
-    inner: &Arc<Mutex<InnerState>>,
+/// Undo a registration made in the same critical section as a failed
+/// enqueue: put back the previous timestamp if it is still live, otherwise
+/// remove the entry. Because nothing else can touch the table between the
+/// registration and this call (same lock held throughout), this restores the
+/// table to its prior live state and never grows it past the cap.
+fn restore_generic_getblock_record(
+    state: &mut InnerState,
     hash: &str,
+    previous: Option<u64>,
     now: u64,
-    enqueue: F,
-) -> Result<(), PulseError>
-where
-    F: FnOnce() -> Result<(), PulseError>,
-{
-    if !is_canonical_digest_hex(hash) {
-        return enqueue();
-    }
-    let previous = {
-        let mut guard = inner
-            .lock()
-            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
-        let previous = guard.generic_getblock_requested_at_unix.get(hash).copied();
-        record_generic_getblock_request(&mut guard, hash, now);
-        previous
-    };
-    let result = enqueue();
-    if result.is_err() {
-        if let Ok(mut guard) = inner.lock() {
-            match previous {
-                Some(at) => {
-                    guard
-                        .generic_getblock_requested_at_unix
-                        .insert(hash.to_string(), at);
-                }
-                None => {
-                    guard.generic_getblock_requested_at_unix.remove(hash);
-                }
-            }
+) {
+    match previous {
+        Some(at) if now.saturating_sub(at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS => {
+            state
+                .generic_getblock_requested_at_unix
+                .insert(hash.to_string(), at);
+        }
+        _ => {
+            state.generic_getblock_requested_at_unix.remove(hash);
         }
     }
-    result
 }
 
 /// Remember a hash sent in a generic GetBlock so its answer can bypass the
@@ -8052,6 +8030,55 @@ impl Libp2pHandle {
         Ok(())
     }
 
+    /// Enqueue a generic GetBlock for `hash` and register the hash as
+    /// requested, in one critical section of the state lock. Queue admission,
+    /// registration, the non-blocking send on the unbounded outbound channel
+    /// and any rollback all happen before the lock is released, so no inbound
+    /// dispatch or other request can observe or change the registration in
+    /// between. Queue accounting matches `queue_sync_message_with_policy` in
+    /// required mode (GetBlock is a block-lane message); it is inlined rather
+    /// than called because that helper takes the same lock.
+    fn enqueue_registered_generic_getblock(
+        &self,
+        hash: &PulseHash,
+        now: u64,
+    ) -> Result<(), PulseError> {
+        const KIND: &str = "get-block-broadcast";
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
+        if queue_backpressure_reject(&mut inner, "outbound_queue_backpressure_sync") {
+            return Err(PulseError::Internal(format!(
+                "{KIND} rejected by outbound queue backpressure"
+            )));
+        }
+        inner.queued_messages += 1;
+        inner.queued_block_messages += 1;
+        inner.last_message_kind = Some(KIND.to_string());
+        track_queue_depth_on_enqueue(&mut inner);
+        // Non-canonical hashes are sent but never registered, so their
+        // answers stay budgeted.
+        let registration = is_canonical_digest_hex(hash).then(|| {
+            let previous = inner.generic_getblock_requested_at_unix.get(hash).copied();
+            record_generic_getblock_request(&mut inner, hash, now);
+            previous
+        });
+        if let Err(error) = self
+            .outbound_tx
+            .send(OutboundMessage::GetBlock(hash.clone()))
+        {
+            inner.queued_messages = inner.queued_messages.saturating_sub(1);
+            inner.queued_block_messages = inner.queued_block_messages.saturating_sub(1);
+            if let Some(previous) = registration {
+                restore_generic_getblock_record(&mut inner, hash, previous, now);
+            }
+            return Err(PulseError::Internal(format!("p2p send failed: {error}")));
+        }
+        inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
+        Ok(())
+    }
+
     fn queue_sync_message(&self, msg: OutboundMessage, kind: &str) -> Result<(), PulseError> {
         self.queue_sync_message_with_policy(msg, kind, false)
     }
@@ -8397,18 +8424,7 @@ impl P2pHandle for Libp2pHandle {
         // A direct Noise request must never silently degrade to gossip.
         // Reject before queuing or incrementing request metrics.
         enforce_getblock_legacy_broadcast_policy(DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED)?;
-        register_generic_getblock_then_enqueue(&self.inner, hash, now_unix(), || {
-            self.queue_sync_message_required(
-                OutboundMessage::GetBlock(hash.clone()),
-                "get-block-broadcast",
-            )
-        })?;
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
-        inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
-        Ok(())
+        self.enqueue_registered_generic_getblock(hash, now_unix())
     }
 
     fn request_block_from(
@@ -11888,62 +11904,180 @@ mod inventory_tests {
         );
     }
 
+    fn canonical_hash(i: usize) -> String {
+        format!("{i:064x}")
+    }
+
+    fn closed_handle(inner: &Arc<Mutex<InnerState>>) -> Libp2pHandle {
+        let (handle, outbound_rx) = test_handle(inner);
+        drop(outbound_rx);
+        handle
+    }
+
+    fn requested_at(inner: &Arc<Mutex<InnerState>>, hash: &str) -> Option<u64> {
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .get(hash)
+            .copied()
+    }
+
     #[test]
-    fn generic_getblock_is_registered_before_enqueue_and_restored_on_failure() {
+    fn generic_getblock_send_and_registration_commit_or_roll_back_together() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let hash = canonical_block(6).hash;
+        let (open, mut outbound_rx) = test_handle(&inner);
+        let closed = closed_handle(&inner);
+        let h = canonical_hash(1);
 
-        // The record exists when the request is handed to the transport.
-        register_generic_getblock_then_enqueue(&inner, &hash, 100, || {
+        open.enqueue_registered_generic_getblock(&h, 1_000)
+            .expect("send");
+        assert!(matches!(outbound_rx.try_recv(), Ok(OutboundMessage::GetBlock(x)) if x == h));
+        assert_eq!(requested_at(&inner, &h), Some(1_000));
+
+        // A failed retry restores the live previous timestamp and the queue
+        // accounting, and counts no request.
+        assert!(closed
+            .enqueue_registered_generic_getblock(&h, 1_050)
+            .is_err());
+        assert_eq!(requested_at(&inner, &h), Some(1_000));
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.queued_messages, 1);
+            assert_eq!(guard.queued_block_messages, 1);
+            assert_eq!(guard.getblock_requests_sent_total, 1);
+        }
+
+        // A failed first request leaves no entry.
+        let fresh = canonical_hash(2);
+        assert!(closed
+            .enqueue_registered_generic_getblock(&fresh, 1_050)
+            .is_err());
+        assert_eq!(requested_at(&inner, &fresh), None);
+
+        // A failed retry never restores an expired previous record.
+        let stale = canonical_hash(3);
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .insert(stale.clone(), 1_000);
+        let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
+        assert!(closed
+            .enqueue_registered_generic_getblock(&stale, later)
+            .is_err());
+        assert_eq!(requested_at(&inner, &stale), None);
+
+        // A non-canonical hash is sent but not registered.
+        open.enqueue_registered_generic_getblock(&"generic-recovery".to_string(), 1_000)
+            .expect("send");
+        assert_eq!(requested_at(&inner, "generic-recovery"), None);
+    }
+
+    #[test]
+    fn failed_generic_getblock_retry_and_answer_leave_no_record_in_either_order() {
+        // With registration, send and rollback in one critical section, a
+        // retry and an answer for the same hash are serialized; both orders
+        // must end with the request consumed.
+        for answer_first in [true, false] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            let (open, _outbound_rx) = test_handle(&inner);
+            let closed = closed_handle(&inner);
+            let block = canonical_block(20);
+            open.request_block(&block.hash).expect("send");
+            pin_unique_block_window(&inner, 0);
+
+            if answer_first {
+                assert!(dispatch_generic(&inner, &block).is_some());
+                assert!(closed.request_block(&block.hash).is_err());
+            } else {
+                assert!(closed.request_block(&block.hash).is_err());
+                assert!(dispatch_generic(&inner, &block).is_some());
+            }
             assert_eq!(
-                inner
-                    .lock()
-                    .unwrap()
-                    .generic_getblock_requested_at_unix
-                    .get(&hash),
-                Some(&100),
-                "registered before enqueue"
+                requested_at(&inner, &block.hash),
+                None,
+                "answer_first={answer_first}"
             );
-            Ok(())
-        })
-        .expect("enqueue");
+        }
+    }
 
-        // A failed re-request restores the previous timestamp.
-        let failed = register_generic_getblock_then_enqueue(&inner, &hash, 150, || {
-            Err(PulseError::Internal("backpressure".into()))
-        });
-        assert!(failed.is_err());
-        assert_eq!(
+    #[test]
+    fn failed_generic_getblock_never_overfills_the_table() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let closed = closed_handle(&inner);
+        let len = |inner: &Arc<Mutex<InnerState>>| {
             inner
                 .lock()
                 .unwrap()
                 .generic_getblock_requested_at_unix
-                .get(&hash),
-            Some(&100)
-        );
+                .len()
+        };
+        for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+            record_generic_getblock_request(&mut inner.lock().unwrap(), &canonical_hash(i), 1_000);
+        }
 
-        // A failed first request leaves no entry.
-        let other = canonical_block(7).hash;
-        let failed = register_generic_getblock_then_enqueue(&inner, &other, 150, || {
-            Err(PulseError::Internal("closed".into()))
+        // Full table: a new hash is not tracked, and its failure removes nothing.
+        let new_hash = canonical_hash(MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+        assert!(closed
+            .enqueue_registered_generic_getblock(&new_hash, 1_000)
+            .is_err());
+        assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+        assert_eq!(requested_at(&inner, &new_hash), None);
+
+        // Full table: a failed retry of a tracked hash keeps its old timestamp.
+        assert!(closed
+            .enqueue_registered_generic_getblock(&canonical_hash(0), 1_010)
+            .is_err());
+        assert_eq!(requested_at(&inner, &canonical_hash(0)), Some(1_000));
+        assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+
+        // Everything expired: the retry prunes, then rolls back to nothing.
+        let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
+        assert!(closed
+            .enqueue_registered_generic_getblock(&canonical_hash(0), later)
+            .is_err());
+        assert_eq!(len(&inner), 0);
+    }
+
+    #[test]
+    fn concurrent_generic_getblock_requests_and_answers_keep_invariants() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 200;
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (open, outbound_rx) = test_handle(&inner);
+        let closed = closed_handle(&inner);
+        let blocks: Vec<Block> = (0..4).map(|n| canonical_block(100 + n)).collect();
+        let sent = std::sync::atomic::AtomicU64::new(0);
+
+        std::thread::scope(|scope| {
+            for t in 0..THREADS {
+                let (open, closed, inner, blocks, sent) = (&open, &closed, &inner, &blocks, &sent);
+                scope.spawn(move || {
+                    for round in 0..ROUNDS {
+                        let block = &blocks[(t + round) % blocks.len()];
+                        match (t + round) % 3 {
+                            0 => {
+                                if open.request_block(&block.hash).is_ok() {
+                                    sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                            1 => assert!(closed.request_block(&block.hash).is_err()),
+                            _ => {
+                                dispatch_generic(inner, block);
+                            }
+                        }
+                    }
+                });
+            }
         });
-        assert!(failed.is_err());
-        assert!(!inner
-            .lock()
-            .unwrap()
-            .generic_getblock_requested_at_unix
-            .contains_key(&other));
 
-        // Through the real handle: a closed outbound channel registers nothing.
-        let (handle, outbound_rx) = test_handle(&inner);
+        let guard = inner.lock().unwrap();
+        let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(guard.generic_getblock_requested_at_unix.len() <= blocks.len());
+        assert_eq!(guard.getblock_requests_sent_total, sent);
+        assert_eq!(guard.queued_block_messages, sent as usize);
         drop(outbound_rx);
-        let closed = canonical_block(8).hash;
-        assert!(handle.request_block(&closed).is_err());
-        assert!(!inner
-            .lock()
-            .unwrap()
-            .generic_getblock_requested_at_unix
-            .contains_key(&closed));
     }
 
     #[test]
