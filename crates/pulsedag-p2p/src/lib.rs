@@ -23,6 +23,7 @@ use pulsedag_core::{
     compute_block_hash_v2,
     errors::PulseError,
     rank_sync_candidates,
+    tx::{compute_txid, compute_txid_v2, TRANSACTION_VERSION_V1, TRANSACTION_VERSION_V2},
     types::{
         compute_block_hash, compute_merkle_root, Block, BlockHeader, Hash as PulseHash, Transaction,
     },
@@ -4012,12 +4013,30 @@ fn is_canonical_digest_hex(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
-/// Whether `validate_inbound_block_shape` has bound this block's content to
-/// its hash: the header to the hash and the transactions to the merkle root
-/// are only checked when both are canonical digests. The generic-request
-/// budget bypass requires this, so it fails closed for anything else.
-fn inbound_block_content_is_bound(block: &Block) -> bool {
-    is_canonical_digest_hex(&block.hash) && is_canonical_digest_hex(&block.header.merkle_root)
+/// Whether this block's full content is bound to its hash, as required by the
+/// generic-request budget bypass. It fails closed for anything else.
+///
+/// `validate_inbound_block_shape` binds the header to the hash and the
+/// supplied txids to the merkle root, but only when both are canonical
+/// digests. The merkle root commits to txids, not to transaction bodies, so
+/// each txid is also recomputed from its body with the rule for its version:
+/// v1 txids are chain-independent, v2 txids are bound to `chain_id`. Any
+/// other version is not bound here.
+fn inbound_block_content_is_bound(block: &Block, chain_id: &str) -> bool {
+    is_canonical_digest_hex(&block.hash)
+        && is_canonical_digest_hex(&block.header.merkle_root)
+        && block
+            .transactions
+            .iter()
+            .all(|tx| transaction_body_is_bound(tx, chain_id))
+}
+
+fn transaction_body_is_bound(tx: &Transaction, chain_id: &str) -> bool {
+    match tx.version {
+        TRANSACTION_VERSION_V1 => compute_txid(tx) == tx.txid,
+        TRANSACTION_VERSION_V2 => compute_txid_v2(tx, chain_id).is_ok_and(|txid| txid == tx.txid),
+        _ => false,
+    }
 }
 
 /// Undo a registration made in the same critical section as a failed
@@ -5931,8 +5950,8 @@ fn dispatch_network_message_with_transport_peer(
                     let now = now_unix();
                     let requested_generic = !correlated_request
                         && request_hash.as_ref() == Some(&block.hash)
-                        && inbound_block_content_is_bound(&block)
-                        && generic_getblock_recently_requested(&guard, &block.hash, now);
+                        && generic_getblock_recently_requested(&guard, &block.hash, now)
+                        && inbound_block_content_is_bound(&block, &chain_id);
                     if !correlated_request
                         && !requested_generic
                         && !inbound_block_recently_seen(&guard, &id, now)
@@ -11860,6 +11879,108 @@ mod inventory_tests {
         assert_eq!(
             inner.lock().unwrap().inbound_unique_block_budget_shed_total,
             0
+        );
+    }
+
+    fn txid_bound_transaction(version: u32, nonce: u64) -> Transaction {
+        let mut tx = Transaction {
+            txid: String::new(),
+            version,
+            inputs: vec![pulsedag_core::types::TxInput {
+                previous_output: pulsedag_core::types::OutPoint {
+                    txid: "ab".repeat(32),
+                    index: 0,
+                },
+                public_key: "cd".repeat(32),
+                signature: "ef".repeat(64),
+            }],
+            outputs: vec![pulsedag_core::types::TxOutput {
+                address: "pulse1recipient".into(),
+                amount: 1_000,
+            }],
+            fee: 10,
+            nonce,
+        };
+        tx.txid = match version {
+            TRANSACTION_VERSION_V1 => compute_txid(&tx),
+            _ => compute_txid_v2(&tx, "testnet").expect("v2 txid"),
+        };
+        tx
+    }
+
+    /// `canonical_block` with transactions: hash, merkle root and every txid
+    /// are bound to the block's content.
+    fn canonical_block_with(nonce: u64, transactions: Vec<Transaction>) -> Block {
+        let mut header = canonical_block(nonce).header;
+        header.merkle_root = compute_merkle_root(&transactions);
+        Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions,
+        }
+    }
+
+    #[test]
+    fn generic_exemption_requires_transaction_bodies_bound_to_their_txids() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let requested = canonical_block_with(
+            7,
+            vec![
+                txid_bound_transaction(TRANSACTION_VERSION_V1, 1),
+                txid_bound_transaction(TRANSACTION_VERSION_V2, 2),
+            ],
+        );
+        handle
+            .request_block(&requested.hash)
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        // Each forgery keeps every txid, so the merkle root and block hash
+        // still match and the shape check passes; only the bodies differ.
+        let mut v1_outputs_changed = requested.clone();
+        v1_outputs_changed.transactions[0].outputs[0].amount += 1;
+        let mut v2_nonce_changed = requested.clone();
+        v2_nonce_changed.transactions[1].nonce += 1;
+        // A v2 txid recomputed under another chain id is not this chain's.
+        let mut v2_other_chain = requested.clone();
+        v2_other_chain.transactions[1].txid =
+            compute_txid_v2(&v2_other_chain.transactions[1], "other-chain").unwrap();
+        // Unknown transaction versions are never treated as bound.
+        let mut unknown_version = requested.clone();
+        unknown_version.transactions[0].version = 99;
+        for forged in [v1_outputs_changed, v2_nonce_changed, unknown_version] {
+            assert_eq!(forged.hash, requested.hash);
+            assert!(dispatch_generic(&inner, &forged).is_none());
+        }
+        let v2_other_chain = canonical_block_with(8, v2_other_chain.transactions);
+        handle
+            .request_block(&v2_other_chain.hash)
+            .expect("broadcast getblock");
+        assert!(dispatch_generic(&inner, &v2_other_chain).is_none());
+
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.inbound_unique_block_budget_shed_total, 4);
+            assert!(
+                guard
+                    .generic_getblock_requested_at_unix
+                    .contains_key(&requested.hash),
+                "forged bodies must not consume the request"
+            );
+            assert!(
+                !inbound_block_recently_seen(&guard, &message_id_for_block(&requested), now_unix()),
+                "forged bodies must not mark the requested hash seen"
+            );
+        }
+
+        // The genuine block for the requested hash still bypasses the budget.
+        let delivered = dispatch_generic(&inner, &requested).expect("genuine answer admitted");
+        assert_eq!(delivered.transactions[0].outputs[0].amount, 1_000);
+        assert_eq!(delivered.transactions[1].nonce, 2);
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            4
         );
     }
 
