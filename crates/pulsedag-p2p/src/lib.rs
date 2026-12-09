@@ -1157,6 +1157,8 @@ struct InnerState {
     selected_sync_peer: Option<String>,
     sync_selection_sticky_until_unix: u64,
     getblock_requests_sent_total: u64,
+    /// Hashes we requested with a generic GetBlock, by request time.
+    generic_getblock_requested_at_unix: HashMap<String, u64>,
     // Identity allocator: never decrease on outbound queue rejection.
     peer_addressed_getblock_local_sequence: u64,
     getblock_responses_correlated_total: u64,
@@ -2364,9 +2366,11 @@ const PEER_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
 /// Network-wide cap on new (not recently seen) inbound blocks admitted per
 /// window, summed over all peers. Covers gossip blocks and BlockData that does
-/// not answer one of our own correlated GetBlock requests. Per-peer limits
-/// multiply with the number of peers, and work and difficulty are only
-/// validated by core, after the consumer takes the chain write lock; this cap bounds how many such blocks reach the inbound queue.
+/// not answer one of our own GetBlock requests (correlated peer-addressed, or
+/// a generic request for that hash within GENERIC_GETBLOCK_REQUEST_TTL_SECS).
+/// Per-peer limits multiply with the number of peers, and work and difficulty
+/// are only validated by core, after the consumer takes the chain write lock;
+/// this cap bounds how many such blocks reach the inbound queue.
 ///
 /// Provisional local transport protection, not a consensus rule: it decides
 /// only which messages this node queues now. The value is not measured. The
@@ -2375,6 +2379,14 @@ const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
 /// from `inbound_unique_block_budget_shed_total` under real load.
 const INBOUND_UNIQUE_BLOCK_WINDOW_SECS: u64 = 1;
 const INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW: usize = 64;
+/// How long a hash sent in a generic (broadcast) GetBlock stays "requested",
+/// so that a BlockData answering it bypasses the unique-block budget. Covers
+/// pulsedagd's longest block-request backoff (120 s); a retry refreshes it.
+const GENERIC_GETBLOCK_REQUEST_TTL_SECS: u64 = 120;
+/// Cap on tracked generic GetBlock hashes: twice pulsedagd's limit of 512
+/// pending block requests. Past it, new hashes are not tracked and their
+/// responses fall back to the budget.
+const MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS: usize = 1024;
 const PEER_DIAL_ATTEMPT_WINDOW_SECS: u64 = 60;
 const PEER_MAX_DIAL_ATTEMPTS_PER_WINDOW: usize = 8;
 const PEER_VALID_RELAY_BONUS: i32 = 2;
@@ -3991,6 +4003,25 @@ fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bool {
         .saturating_add(1);
     state.last_drop_reason = Some("inbound_unique_block_budget_exhausted".into());
     false
+}
+
+/// Remember a hash sent in a generic GetBlock so its answer can bypass the
+/// unique-block budget. Expired entries are pruned first; when the table is
+/// still full, a new hash is not tracked (a known hash is always refreshed).
+fn record_generic_getblock_request(state: &mut InnerState, hash: &str, now: u64) {
+    let requested = &mut state.generic_getblock_requested_at_unix;
+    requested.retain(|_, at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS);
+    if requested.contains_key(hash) || requested.len() < MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+        requested.insert(hash.to_string(), now);
+    }
+}
+
+/// Whether `hash` was requested with a generic GetBlock within the TTL.
+fn generic_getblock_recently_requested(state: &InnerState, hash: &str, now: u64) -> bool {
+    state
+        .generic_getblock_requested_at_unix
+        .get(hash)
+        .is_some_and(|at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS)
 }
 
 fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
@@ -5860,15 +5891,26 @@ fn dispatch_network_message_with_transport_peer(
                         guard.unsolicited_blockdata_total =
                             guard.unsolicited_blockdata_total.saturating_add(1);
                     }
-                    // Only responses correlated with our own outstanding
-                    // GetBlock requests bypass the budget: generic and
-                    // unsolicited BlockData are sender-controlled.
+                    // Responses to our own requests bypass the budget: those
+                    // correlated with an outstanding peer-addressed request,
+                    // and generic responses for a hash we recently requested
+                    // by broadcast. Other generic and unsolicited BlockData
+                    // is sender-controlled and stays budgeted.
                     let now = now_unix();
+                    let requested_generic = !correlated_request
+                        && request_hash.as_ref() == Some(&block.hash)
+                        && generic_getblock_recently_requested(&guard, &block.hash, now);
                     if !correlated_request
+                        && !requested_generic
                         && !inbound_block_recently_seen(&guard, &id, now)
                         && !admit_inbound_unique_block(&mut guard, now)
                     {
                         return;
+                    }
+                    if requested_generic {
+                        // One response satisfies the request; later copies
+                        // from other peers are duplicates.
+                        guard.generic_getblock_requested_at_unix.remove(&block.hash);
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -8309,6 +8351,7 @@ impl P2pHandle for Libp2pHandle {
             .lock()
             .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
         inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
+        record_generic_getblock_request(&mut inner, hash, now_unix());
         Ok(())
     }
 
@@ -11615,6 +11658,128 @@ mod inventory_tests {
                 "round {round}"
             );
         }
+    }
+
+    fn generic_block_data_wire(block: &Block) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: None,
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize generic block data")
+    }
+
+    #[test]
+    fn requested_generic_getblock_response_bypasses_saturated_budget() {
+        let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel::<OutboundMessage>();
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let handle = Libp2pHandle {
+            inner: inner.clone(),
+            outbound_tx,
+        };
+        handle
+            .request_block(&"generic-recovery".to_string())
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+
+        // The answer to our own broadcast request is admitted under saturation.
+        let requested = sample_block("generic-recovery");
+        dispatch_network_message(
+            "testnet",
+            &generic_block_data_wire(&requested),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { block, .. }) if block.hash == "generic-recovery"
+        ));
+
+        // A generic response for a hash we never requested is still budgeted.
+        dispatch_network_message(
+            "testnet",
+            &generic_block_data_wire(&sample_block("generic-unrequested")),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        assert!(inbound_rx.try_recv().is_err());
+
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+        assert!(
+            !guard
+                .generic_getblock_requested_at_unix
+                .contains_key("generic-recovery"),
+            "one answer consumes the request"
+        );
+    }
+
+    #[test]
+    fn expired_generic_getblock_request_no_longer_bypasses_budget() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .insert(
+                "generic-expired".into(),
+                now_unix().saturating_sub(GENERIC_GETBLOCK_REQUEST_TTL_SECS + 5),
+            );
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+
+        dispatch_network_message(
+            "testnet",
+            &generic_block_data_wire(&sample_block("generic-expired")),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+
+        assert!(inbound_rx.try_recv().is_err());
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            1
+        );
+    }
+
+    #[test]
+    fn generic_getblock_request_tracking_expires_prunes_and_is_bounded() {
+        let ttl = GENERIC_GETBLOCK_REQUEST_TTL_SECS;
+        let mut state = InnerState::default();
+        record_generic_getblock_request(&mut state, "old", 1_000);
+        assert!(generic_getblock_recently_requested(
+            &state,
+            "old",
+            1_000 + ttl
+        ));
+        assert!(!generic_getblock_recently_requested(
+            &state,
+            "old",
+            1_000 + ttl + 1
+        ));
+        record_generic_getblock_request(&mut state, "new", 1_000 + ttl + 1);
+        assert!(!state.generic_getblock_requested_at_unix.contains_key("old"));
+
+        let mut state = InnerState::default();
+        for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+            record_generic_getblock_request(&mut state, &format!("h{i}"), 5_000);
+        }
+        record_generic_getblock_request(&mut state, "overflow", 5_000);
+        assert!(!state
+            .generic_getblock_requested_at_unix
+            .contains_key("overflow"));
+        assert_eq!(
+            state.generic_getblock_requested_at_unix.len(),
+            MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS
+        );
+        // A known hash is refreshed even when the table is full.
+        record_generic_getblock_request(&mut state, "h0", 5_010);
+        assert_eq!(state.generic_getblock_requested_at_unix["h0"], 5_010);
     }
 
     #[test]
