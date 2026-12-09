@@ -11921,6 +11921,29 @@ mod inventory_tests {
     }
 
     #[test]
+    fn consensus_coinbase_builders_produce_bound_transaction_identities() {
+        // The exemption must accept the coinbase identities the existing
+        // consensus builders derive, for both legacy transaction versions.
+        let v1 = pulsedag_core::mining::build_coinbase_transaction("pulse1miner", 50, 7);
+        let v2 = pulsedag_core::mining_v2::build_coinbase_transaction_v2(
+            "pulse1miner",
+            50,
+            7,
+            "testnet",
+        )
+        .expect("v2 coinbase");
+        assert_eq!(v1.version, TRANSACTION_VERSION_V1);
+        assert_eq!(v2.version, TRANSACTION_VERSION_V2);
+        assert!(transaction_body_is_bound(&v1, "testnet"));
+        assert!(transaction_body_is_bound(&v2, "testnet"));
+        assert!(!transaction_body_is_bound(&v2, "other-chain"));
+
+        let block = canonical_block_with(9, vec![v1, v2]);
+        assert!(inbound_block_content_is_bound(&block, "testnet"));
+        assert!(!inbound_block_content_is_bound(&block, "other-chain"));
+    }
+
+    #[test]
     fn generic_exemption_requires_transaction_bodies_bound_to_their_txids() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let (handle, _outbound_rx) = test_handle(&inner);
