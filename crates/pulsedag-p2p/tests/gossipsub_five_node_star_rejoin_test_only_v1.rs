@@ -14,7 +14,8 @@ const TOPIC_NAME: &str = "offline-five-node-noise-star-sync";
 
 fn new_real_gossip_swarm(key: identity::Keypair, topic: &gossipsub::IdentTopic) -> GossipSwarm {
     let mut config = gossipsub::ConfigBuilder::default();
-    config.validation_mode(ValidationMode::Permissive);
+    // Mirrors the production runtime (`pulsedag_gossipsub_config`).
+    config.validation_mode(ValidationMode::Strict);
     let gossip = gossipsub::Behaviour::new(
         MessageAuthenticity::Signed(key.clone()),
         config.build().expect("valid real Gossipsub config"),
