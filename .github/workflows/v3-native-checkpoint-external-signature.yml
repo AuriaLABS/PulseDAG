@@ -6,6 +6,7 @@ on:
     paths:
       - crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs
       - crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs
+      - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
       - crates/pulsedag-core/src/lib.rs
       - .github/workflows/v3-native-checkpoint-external-signature.yml
       - docs/runbooks/V3_NATIVE_CHECKPOINT_EXTERNAL_SIGNATURE.md
@@ -47,6 +48,11 @@ jobs:
           grep -Fxq 'test native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_rejects_bad_signatures_pin_and_rollback_before_io ... ok' /tmp/hybrid-checkpoint-bytes.log
           grep -Fxq 'test native_v3_checkpoint_snapshot_bytes_trial::tests::hybrid_snapshot_rejects_truncation_overrun_empty_and_reader_errors ... ok' /tmp/hybrid-checkpoint-bytes.log
           grep -Fq 'test result: ok. 3 passed; 0 failed;' /tmp/hybrid-checkpoint-bytes.log
+      - name: Hybrid retained ancestry and before-I/O rejection
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib native_gd08_linear_monetary_trial_v3::tests::hybrid_linear_checkpoint_requires_retained_ancestry_and_both_signatures -- --exact --format pretty | tee /tmp/hybrid-checkpoint-prefix.log
+          grep -Fxq 'test native_gd08_linear_monetary_trial_v3::tests::hybrid_linear_checkpoint_requires_retained_ancestry_and_both_signatures ... ok' /tmp/hybrid-checkpoint-prefix.log
       - name: Strict Clippy for core including dormant signature tests
         run: cargo clippy --locked -p pulsedag-core --all-targets -- -D warnings
       - name: No native-v3 checkpoint restore/runtime callsite
@@ -71,7 +77,13 @@ jobs:
             exit 1
           fi
           if git grep -n -F 'read_dormant_verified_hybrid_checkpoint_bytes' -- '*.rs' |
-             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:'; then
+             grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:' |
+             grep -v -E '^crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3\.rs:[0-9]+:    crate::native_v3_checkpoint_snapshot_bytes_trial::read_dormant_verified_hybrid_checkpoint_bytes\($'; then
             echo "::error::Hybrid checkpoint byte reader wired outside dormant module"
+            exit 1
+          fi
+          if git grep -n -F 'read_dormant_verified_hybrid_linear_checkpoint_prefix_bytes' -- '*.rs' |
+             grep -v -F 'crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs:'; then
+            echo "::error::Hybrid checkpoint prefix reader wired outside dormant module"
             exit 1
           fi
