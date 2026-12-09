@@ -4022,13 +4022,23 @@ fn is_canonical_digest_hex(value: &str) -> bool {
 /// each txid is also recomputed from its body with the rule for its version:
 /// v1 txids are chain-independent, v2 txids are bound to `chain_id`. Any
 /// other version is not bound here.
+///
+/// The merkle tree pairs an odd last node with itself, so appending copies of
+/// trailing txids (`[A, B, C]` -> `[A, B, C, C]`, or `[A..F]` ->
+/// `[A..F, E, F]`) keeps the root. Core rejects such blocks as duplicate
+/// transactions, so txids must also be unique. With unique txids and
+/// domain-separated leaves and parents, the root fixes the exact transaction
+/// list, so a bound block has the same content as the block that was mined.
 fn inbound_block_content_is_bound(block: &Block, chain_id: &str) -> bool {
-    is_canonical_digest_hex(&block.hash)
-        && is_canonical_digest_hex(&block.header.merkle_root)
-        && block
-            .transactions
-            .iter()
-            .all(|tx| transaction_body_is_bound(tx, chain_id))
+    if !is_canonical_digest_hex(&block.hash) || !is_canonical_digest_hex(&block.header.merkle_root)
+    {
+        return false;
+    }
+    let mut txids = HashSet::with_capacity(block.transactions.len());
+    block
+        .transactions
+        .iter()
+        .all(|tx| txids.insert(tx.txid.as_str()) && transaction_body_is_bound(tx, chain_id))
 }
 
 fn transaction_body_is_bound(tx: &Transaction, chain_id: &str) -> bool {
@@ -11941,6 +11951,71 @@ mod inventory_tests {
         let block = canonical_block_with(9, vec![v1, v2]);
         assert!(inbound_block_content_is_bound(&block, "testnet"));
         assert!(!inbound_block_content_is_bound(&block, "other-chain"));
+    }
+
+    #[test]
+    fn generic_exemption_rejects_root_preserving_duplicate_transactions() {
+        let txs = |n: u64| -> Vec<Transaction> {
+            (0..n)
+                .map(|i| txid_bound_transaction(TRANSACTION_VERSION_V1, 100 + i))
+                .collect()
+        };
+        let three = txs(3);
+        let six = txs(6);
+        let mut odd_leaf_duplicated = three.clone();
+        odd_leaf_duplicated.push(three[2].clone());
+        let mut odd_subtree_duplicated = six.clone();
+        odd_subtree_duplicated.extend([six[4].clone(), six[5].clone()]);
+
+        for (nonce, genuine, forged_txs) in [
+            (20, three, odd_leaf_duplicated),
+            (21, six, odd_subtree_duplicated),
+        ] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            let (handle, _outbound_rx) = test_handle(&inner);
+            let requested = canonical_block_with(nonce, genuine);
+            let mut forged = requested.clone();
+            forged.transactions = forged_txs;
+            // Every txid is genuine and the tree self-pairs the odd tail, so
+            // the root, the header and the hash are all unchanged.
+            assert_eq!(
+                compute_merkle_root(&forged.transactions),
+                requested.header.merkle_root
+            );
+            assert!(validate_inbound_block_shape(&forged, "testnet").is_ok());
+
+            handle
+                .request_block(&requested.hash)
+                .expect("broadcast getblock");
+            pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+            assert!(dispatch_generic(&inner, &forged).is_none());
+            {
+                let guard = inner.lock().unwrap();
+                assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+                assert!(
+                    guard
+                        .generic_getblock_requested_at_unix
+                        .contains_key(&requested.hash),
+                    "a duplicate-transaction forgery must not consume the request"
+                );
+                assert!(
+                    !inbound_block_recently_seen(
+                        &guard,
+                        &message_id_for_block(&requested),
+                        now_unix()
+                    ),
+                    "a duplicate-transaction forgery must not mark the hash seen"
+                );
+            }
+
+            let delivered = dispatch_generic(&inner, &requested).expect("genuine answer admitted");
+            assert_eq!(delivered.transactions.len(), requested.transactions.len());
+            assert_eq!(
+                inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+                1
+            );
+        }
     }
 
     #[test]
