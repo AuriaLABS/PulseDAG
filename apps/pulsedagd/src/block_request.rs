@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use pulsedag_p2p::messages::BlockHeaderAnnouncement;
 
@@ -136,6 +136,10 @@ pub struct BlockRequestTracker {
     reopened_total_by_hash: HashMap<String, u64>,
     reopen_reason_by_hash: HashMap<String, String>,
     terminal_at_unix_by_hash: HashMap<String, u64>,
+    /// Hashes whose request ended (resolved, expired, dropped or exhausted)
+    /// since the last `take_ended_requests`, so the daemon can release their
+    /// p2p GetBlock registrations.
+    ended_requests: BTreeSet<String>,
 }
 
 impl BlockRequestTracker {
@@ -195,6 +199,7 @@ impl BlockRequestTracker {
             reopened_total_by_hash: HashMap::new(),
             reopen_reason_by_hash: HashMap::new(),
             terminal_at_unix_by_hash: HashMap::new(),
+            ended_requests: BTreeSet::new(),
         }
     }
 
@@ -933,6 +938,23 @@ impl BlockRequestTracker {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        let outcome = self.retry_after_peer_failure_inner(hash, now_unix, peers);
+        if !outcome.retry {
+            self.ended_requests.insert(hash.to_string());
+        }
+        outcome
+    }
+
+    fn retry_after_peer_failure_inner<I, S>(
+        &mut self,
+        hash: &str,
+        now_unix: u64,
+        peers: I,
+    ) -> BlockRequestPeerRetryOutcome
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let peers = peers.into_iter().map(Into::into).collect::<Vec<_>>();
         if peers.is_empty() {
             self.note_request_dropped(hash, now_unix);
@@ -1141,6 +1163,7 @@ impl BlockRequestTracker {
     }
 
     pub fn resolve(&mut self, hash: &str) {
+        self.ended_requests.insert(hash.to_string());
         self.pending.remove(hash);
         self.backoff_by_hash.remove(hash);
         self.not_found_by_hash.remove(hash);
@@ -1148,6 +1171,18 @@ impl BlockRequestTracker {
         self.requested_by_hash.remove(hash);
         self.request_state_by_hash.remove(hash);
         self.exhausted_hashes.remove(hash);
+    }
+
+    /// Hashes whose request ended since the last call and that are not
+    /// pending again, in sorted order. A hash re-requested before this call
+    /// is skipped, so releasing the result never drops a live request's
+    /// registration.
+    pub fn take_ended_requests(&mut self) -> Vec<String> {
+        let ended = std::mem::take(&mut self.ended_requests);
+        ended
+            .into_iter()
+            .filter(|hash| !self.pending.contains_key(hash))
+            .collect()
     }
 
     pub fn pending_hashes(&self) -> Vec<String> {
@@ -1194,6 +1229,7 @@ impl BlockRequestTracker {
             };
             if req.retry_count >= self.retry_limit {
                 self.pending.remove(&hash);
+                self.ended_requests.insert(hash.clone());
                 result.expired.push(hash);
             } else {
                 req.retry_count = req.retry_count.saturating_add(1);
@@ -1367,6 +1403,72 @@ mod tests {
                 height,
             },
         }
+    }
+
+    #[test]
+    fn ended_requests_cover_every_terminal_transition_once() {
+        let peers = || ["peer-a".to_string()];
+        // Each terminal transition is exercised on its own tracker, so a
+        // hash is reported only because of the transition under test.
+        let ended_after = |transition: &dyn Fn(&mut BlockRequestTracker)| {
+            let mut tracker = BlockRequestTracker::with_limits(10, 1, 8, 8);
+            assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+            assert!(tracker.take_ended_requests().is_empty());
+            transition(&mut tracker);
+            let ended = tracker.take_ended_requests();
+            // Drained once: empty until the next transition.
+            assert!(tracker.take_ended_requests().is_empty());
+            ended
+        };
+        let h = vec!["h".to_string()];
+
+        assert_eq!(ended_after(&|t| t.resolve("h")), h, "resolved");
+        assert_eq!(
+            ended_after(&|t| {
+                // retry_limit 1: the first timeout retries, the second expires.
+                assert!(t.drain_timeouts(110).expired.is_empty());
+                assert_eq!(t.drain_timeouts(140).expired, vec!["h".to_string()]);
+            }),
+            h,
+            "expired"
+        );
+        assert_eq!(
+            ended_after(&|t| assert!(!t.note_not_found("h", 101, peers()).retry)),
+            h,
+            "all peers exhausted"
+        );
+        assert_eq!(
+            ended_after(&|t| {
+                assert!(
+                    !t.note_not_found("h", 101, std::iter::empty::<String>())
+                        .retry
+                )
+            }),
+            h,
+            "no peers left"
+        );
+        assert_eq!(
+            ended_after(&|t| { assert!(!t.retry_after_timeout("h", 101, peers()).retry) }),
+            h,
+            "timed out on the only peer"
+        );
+        // A retry that is sent again is not an ended request.
+        assert!(ended_after(&|t| {
+            assert!(t.note_not_found("h", 101, ["peer-a", "peer-b"]).retry)
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn ended_requests_skip_hashes_pending_again() {
+        let mut tracker = BlockRequestTracker::with_limits(10, 2, 8, 8);
+        let peers = || ["peer-a".to_string()];
+        assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+        tracker.resolve("h");
+        // Re-requested before the daemon drains: releasing would drop the
+        // live request's registration, so it is not reported.
+        assert!(tracker.should_issue_getblock_for_peers("h", 101, peers()));
+        assert!(tracker.take_ended_requests().is_empty());
     }
 
     #[test]
