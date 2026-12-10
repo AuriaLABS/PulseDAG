@@ -23,6 +23,7 @@ use pulsedag_core::{
     compute_block_hash_v2,
     errors::PulseError,
     rank_sync_candidates,
+    tx::{compute_txid, compute_txid_v2, TRANSACTION_VERSION_V1, TRANSACTION_VERSION_V2},
     types::{
         compute_block_hash, compute_merkle_root, Block, BlockHeader, Hash as PulseHash, Transaction,
     },
@@ -1157,6 +1158,8 @@ struct InnerState {
     selected_sync_peer: Option<String>,
     sync_selection_sticky_until_unix: u64,
     getblock_requests_sent_total: u64,
+    /// Hashes we requested with a generic GetBlock, by request time.
+    generic_getblock_requested_at_unix: HashMap<String, u64>,
     // Identity allocator: never decrease on outbound queue rejection.
     peer_addressed_getblock_local_sequence: u64,
     getblock_responses_correlated_total: u64,
@@ -2364,9 +2367,11 @@ const PEER_INBOUND_RATE_WINDOW_SECS: u64 = 1;
 const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
 /// Network-wide cap on new (not recently seen) inbound blocks admitted per
 /// window, summed over all peers. Covers gossip blocks and BlockData that does
-/// not answer one of our own correlated GetBlock requests. Per-peer limits
-/// multiply with the number of peers, and work and difficulty are only
-/// validated by core, after the consumer takes the chain write lock; this cap bounds how many such blocks reach the inbound queue.
+/// not answer one of our own GetBlock requests (correlated peer-addressed, or
+/// a generic request for that hash within GENERIC_GETBLOCK_REQUEST_TTL_SECS).
+/// Per-peer limits multiply with the number of peers, and work and difficulty
+/// are only validated by core, after the consumer takes the chain write lock;
+/// this cap bounds how many such blocks reach the inbound queue.
 ///
 /// Provisional local transport protection, not a consensus rule: it decides
 /// only which messages this node queues now. The value is not measured. The
@@ -2375,6 +2380,14 @@ const PEER_MAX_INBOUND_MESSAGES_PER_WINDOW: usize = 192;
 /// from `inbound_unique_block_budget_shed_total` under real load.
 const INBOUND_UNIQUE_BLOCK_WINDOW_SECS: u64 = 1;
 const INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW: usize = 64;
+/// How long a hash sent in a generic (broadcast) GetBlock stays "requested",
+/// so that a BlockData answering it bypasses the unique-block budget. Covers
+/// pulsedagd's longest block-request backoff (120 s); a retry refreshes it.
+const GENERIC_GETBLOCK_REQUEST_TTL_SECS: u64 = 120;
+/// Cap on tracked generic GetBlock hashes: twice pulsedagd's limit of 512
+/// pending block requests. Past it, new hashes are not tracked and their
+/// responses fall back to the budget.
+const MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS: usize = 1024;
 const PEER_DIAL_ATTEMPT_WINDOW_SECS: u64 = 60;
 const PEER_MAX_DIAL_ATTEMPTS_PER_WINDOW: usize = 8;
 const PEER_VALID_RELAY_BONUS: i32 = 2;
@@ -3993,6 +4006,91 @@ fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bool {
     false
 }
 
+/// 64 lowercase-or-uppercase hex characters: the shape of a SHA-256 block
+/// hash or merkle root. Only such values are bound to content by
+/// `validate_inbound_block_shape`.
+fn is_canonical_digest_hex(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// Whether this block's full content is bound to its hash, as required by the
+/// generic-request budget bypass. It fails closed for anything else.
+///
+/// `validate_inbound_block_shape` binds the header to the hash and the
+/// supplied txids to the merkle root, but only when both are canonical
+/// digests. The merkle root commits to txids, not to transaction bodies, so
+/// each txid is also recomputed from its body with the rule for its version:
+/// v1 txids are chain-independent, v2 txids are bound to `chain_id`. Any
+/// other version is not bound here.
+///
+/// The merkle tree pairs an odd last node with itself, so appending copies of
+/// trailing txids (`[A, B, C]` -> `[A, B, C, C]`, or `[A..F]` ->
+/// `[A..F, E, F]`) keeps the root. Core rejects such blocks as duplicate
+/// transactions, so txids must also be unique. With unique txids and
+/// domain-separated leaves and parents, the root fixes the exact transaction
+/// list, so a bound block has the same content as the block that was mined.
+fn inbound_block_content_is_bound(block: &Block, chain_id: &str) -> bool {
+    if !is_canonical_digest_hex(&block.hash) || !is_canonical_digest_hex(&block.header.merkle_root)
+    {
+        return false;
+    }
+    let mut txids = HashSet::with_capacity(block.transactions.len());
+    block
+        .transactions
+        .iter()
+        .all(|tx| txids.insert(tx.txid.as_str()) && transaction_body_is_bound(tx, chain_id))
+}
+
+fn transaction_body_is_bound(tx: &Transaction, chain_id: &str) -> bool {
+    match tx.version {
+        TRANSACTION_VERSION_V1 => compute_txid(tx) == tx.txid,
+        TRANSACTION_VERSION_V2 => compute_txid_v2(tx, chain_id).is_ok_and(|txid| txid == tx.txid),
+        _ => false,
+    }
+}
+
+/// Undo a registration made in the same critical section as a failed
+/// enqueue: put back the previous timestamp if it is still live, otherwise
+/// remove the entry. Because nothing else can touch the table between the
+/// registration and this call (same lock held throughout), this restores the
+/// table to its prior live state and never grows it past the cap.
+fn restore_generic_getblock_record(
+    state: &mut InnerState,
+    hash: &str,
+    previous: Option<u64>,
+    now: u64,
+) {
+    match previous {
+        Some(at) if now.saturating_sub(at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS => {
+            state
+                .generic_getblock_requested_at_unix
+                .insert(hash.to_string(), at);
+        }
+        _ => {
+            state.generic_getblock_requested_at_unix.remove(hash);
+        }
+    }
+}
+
+/// Remember a hash sent in a generic GetBlock so its answer can bypass the
+/// unique-block budget. Expired entries are pruned first; when the table is
+/// still full, a new hash is not tracked (a known hash is always refreshed).
+fn record_generic_getblock_request(state: &mut InnerState, hash: &str, now: u64) {
+    let requested = &mut state.generic_getblock_requested_at_unix;
+    requested.retain(|_, at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS);
+    if requested.contains_key(hash) || requested.len() < MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+        requested.insert(hash.to_string(), now);
+    }
+}
+
+/// Whether `hash` was requested with a generic GetBlock within the TTL.
+fn generic_getblock_recently_requested(state: &InnerState, hash: &str, now: u64) -> bool {
+    state
+        .generic_getblock_requested_at_unix
+        .get(hash)
+        .is_some_and(|at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS)
+}
+
 fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
     trim_old_entries(
         &mut state.outbound_tx_seen_at_unix,
@@ -4735,20 +4833,14 @@ fn validate_inbound_block_shape(block: &Block, chain_id: &str) -> Result<(), &'s
             return Err("invalid_parent_set");
         }
     }
-    let looks_canonical_hash =
-        block.hash.len() == 64 && block.hash.chars().all(|ch| ch.is_ascii_hexdigit());
-    if looks_canonical_hash
+    // inbound_block_content_is_bound relies on these two checks running for
+    // exactly the values is_canonical_digest_hex accepts.
+    if is_canonical_digest_hex(&block.hash)
         && protocol_block_hash(&block.header, chain_id).as_deref() != Some(block.hash.as_str())
     {
         return Err("block_hash_mismatch");
     }
-    let looks_canonical_merkle = block.header.merkle_root.len() == 64
-        && block
-            .header
-            .merkle_root
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit());
-    if looks_canonical_merkle
+    if is_canonical_digest_hex(&block.header.merkle_root)
         && compute_merkle_root(&block.transactions) != block.header.merkle_root
     {
         return Err("merkle_root_mismatch");
@@ -5860,15 +5952,27 @@ fn dispatch_network_message_with_transport_peer(
                         guard.unsolicited_blockdata_total =
                             guard.unsolicited_blockdata_total.saturating_add(1);
                     }
-                    // Only responses correlated with our own outstanding
-                    // GetBlock requests bypass the budget: generic and
-                    // unsolicited BlockData are sender-controlled.
+                    // Responses to our own requests bypass the budget: those
+                    // correlated with an outstanding peer-addressed request,
+                    // and generic responses for a hash we recently requested
+                    // by broadcast. Other generic and unsolicited BlockData
+                    // is sender-controlled and stays budgeted.
                     let now = now_unix();
+                    let requested_generic = !correlated_request
+                        && request_hash.as_ref() == Some(&block.hash)
+                        && generic_getblock_recently_requested(&guard, &block.hash, now)
+                        && inbound_block_content_is_bound(&block, &chain_id);
                     if !correlated_request
+                        && !requested_generic
                         && !inbound_block_recently_seen(&guard, &id, now)
                         && !admit_inbound_unique_block(&mut guard, now)
                     {
                         return;
+                    }
+                    if requested_generic {
+                        // One response satisfies the request; later copies
+                        // from other peers are duplicates.
+                        guard.generic_getblock_requested_at_unix.remove(&block.hash);
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -7970,6 +8074,55 @@ impl Libp2pHandle {
         Ok(())
     }
 
+    /// Enqueue a generic GetBlock for `hash` and register the hash as
+    /// requested, in one critical section of the state lock. Queue admission,
+    /// registration, the non-blocking send on the unbounded outbound channel
+    /// and any rollback all happen before the lock is released, so no inbound
+    /// dispatch or other request can observe or change the registration in
+    /// between. Queue accounting matches `queue_sync_message_with_policy` in
+    /// required mode (GetBlock is a block-lane message); it is inlined rather
+    /// than called because that helper takes the same lock.
+    fn enqueue_registered_generic_getblock(
+        &self,
+        hash: &PulseHash,
+        now: u64,
+    ) -> Result<(), PulseError> {
+        const KIND: &str = "get-block-broadcast";
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
+        if queue_backpressure_reject(&mut inner, "outbound_queue_backpressure_sync") {
+            return Err(PulseError::Internal(format!(
+                "{KIND} rejected by outbound queue backpressure"
+            )));
+        }
+        inner.queued_messages += 1;
+        inner.queued_block_messages += 1;
+        inner.last_message_kind = Some(KIND.to_string());
+        track_queue_depth_on_enqueue(&mut inner);
+        // Non-canonical hashes are sent but never registered, so their
+        // answers stay budgeted.
+        let registration = is_canonical_digest_hex(hash).then(|| {
+            let previous = inner.generic_getblock_requested_at_unix.get(hash).copied();
+            record_generic_getblock_request(&mut inner, hash, now);
+            previous
+        });
+        if let Err(error) = self
+            .outbound_tx
+            .send(OutboundMessage::GetBlock(hash.clone()))
+        {
+            inner.queued_messages = inner.queued_messages.saturating_sub(1);
+            inner.queued_block_messages = inner.queued_block_messages.saturating_sub(1);
+            if let Some(previous) = registration {
+                restore_generic_getblock_record(&mut inner, hash, previous, now);
+            }
+            return Err(PulseError::Internal(format!("p2p send failed: {error}")));
+        }
+        inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
+        Ok(())
+    }
+
     fn queue_sync_message(&self, msg: OutboundMessage, kind: &str) -> Result<(), PulseError> {
         self.queue_sync_message_with_policy(msg, kind, false)
     }
@@ -8315,16 +8468,7 @@ impl P2pHandle for Libp2pHandle {
         // A direct Noise request must never silently degrade to gossip.
         // Reject before queuing or incrementing request metrics.
         enforce_getblock_legacy_broadcast_policy(DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED)?;
-        self.queue_sync_message_required(
-            OutboundMessage::GetBlock(hash.clone()),
-            "get-block-broadcast",
-        )?;
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
-        inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
-        Ok(())
+        self.enqueue_registered_generic_getblock(hash, now_unix())
     }
 
     fn request_block_from(
@@ -11638,6 +11782,600 @@ mod inventory_tests {
                 "round {round}"
             );
         }
+    }
+
+    fn generic_block_data_wire(block: &Block) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: None,
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize generic block data")
+    }
+
+    /// A v1 block whose hash and merkle root are canonical digests of its own
+    /// content, so validate_inbound_block_shape binds both, unlike the
+    /// sample_block identifiers.
+    fn canonical_block(nonce: u64) -> Block {
+        let mut header = sample_block("unused").header;
+        header.version = BLOCK_HEADER_VERSION_V1;
+        header.parents = vec!["22".repeat(32)];
+        header.nonce = nonce;
+        header.merkle_root = compute_merkle_root(&[]);
+        Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions: vec![],
+        }
+    }
+
+    fn test_handle(
+        inner: &Arc<Mutex<InnerState>>,
+    ) -> (Libp2pHandle, mpsc::UnboundedReceiver<OutboundMessage>) {
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<OutboundMessage>();
+        (
+            Libp2pHandle {
+                inner: inner.clone(),
+                outbound_tx,
+            },
+            outbound_rx,
+        )
+    }
+
+    fn dispatch_generic(inner: &Arc<Mutex<InnerState>>, block: &Block) -> Option<Block> {
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        dispatch_network_message(
+            "testnet",
+            &generic_block_data_wire(block),
+            Some("peer-a"),
+            inner,
+            &inbound_tx,
+        );
+        match inbound_rx.try_recv() {
+            Ok(InboundEvent::Block { block, .. }) => Some(block),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn requested_generic_getblock_response_bypasses_saturated_budget() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let requested = canonical_block(1);
+        handle
+            .request_block(&requested.hash)
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        // The answer to our own broadcast request is admitted under saturation.
+        let delivered = dispatch_generic(&inner, &requested).expect("requested answer admitted");
+        assert_eq!(delivered.hash, requested.hash);
+
+        // A canonical generic response for a hash we never requested is budgeted.
+        assert!(dispatch_generic(&inner, &canonical_block(2)).is_none());
+
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+        assert!(
+            !guard
+                .generic_getblock_requested_at_unix
+                .contains_key(&requested.hash),
+            "one answer consumes the request"
+        );
+    }
+
+    #[test]
+    fn requested_generic_exemption_requires_content_bound_to_requested_hash() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let requested = canonical_block(3);
+        handle
+            .request_block(&requested.hash)
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        // Requested hash, different header: the hash no longer matches content.
+        let mut wrong_header = requested.clone();
+        wrong_header.header.timestamp += 1;
+        assert!(dispatch_generic(&inner, &wrong_header).is_none());
+
+        // Requested hash, header intact, different body: merkle mismatch.
+        let mut wrong_body = requested.clone();
+        wrong_body.transactions = vec![Transaction {
+            txid: "tx-not-in-merkle-root".into(),
+            version: 1,
+            inputs: vec![],
+            outputs: vec![],
+            fee: 10,
+            nonce: 1,
+        }];
+        assert!(dispatch_generic(&inner, &wrong_body).is_none());
+
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.invalid_blocks_received, 2);
+            assert_eq!(
+                guard.last_drop_reason.as_deref(),
+                Some("invalid_block_data_merkle_root_mismatch")
+            );
+            assert!(
+                guard
+                    .generic_getblock_requested_at_unix
+                    .contains_key(&requested.hash),
+                "malformed answers must not consume the request"
+            );
+        }
+
+        // The genuine block for the requested hash still gets through.
+        assert!(dispatch_generic(&inner, &requested).is_some());
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            0
+        );
+    }
+
+    fn txid_bound_transaction(version: u32, nonce: u64) -> Transaction {
+        let mut tx = Transaction {
+            txid: String::new(),
+            version,
+            inputs: vec![pulsedag_core::types::TxInput {
+                previous_output: pulsedag_core::types::OutPoint {
+                    txid: "ab".repeat(32),
+                    index: 0,
+                },
+                public_key: "cd".repeat(32),
+                signature: "ef".repeat(64),
+            }],
+            outputs: vec![pulsedag_core::types::TxOutput {
+                address: "pulse1recipient".into(),
+                amount: 1_000,
+            }],
+            fee: 10,
+            nonce,
+        };
+        tx.txid = match version {
+            TRANSACTION_VERSION_V1 => compute_txid(&tx),
+            _ => compute_txid_v2(&tx, "testnet").expect("v2 txid"),
+        };
+        tx
+    }
+
+    /// `canonical_block` with transactions: hash, merkle root and every txid
+    /// are bound to the block's content.
+    fn canonical_block_with(nonce: u64, transactions: Vec<Transaction>) -> Block {
+        let mut header = canonical_block(nonce).header;
+        header.merkle_root = compute_merkle_root(&transactions);
+        Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions,
+        }
+    }
+
+    #[test]
+    fn consensus_coinbase_builders_produce_bound_transaction_identities() {
+        // The exemption must accept the coinbase identities the existing
+        // consensus builders derive, for both legacy transaction versions.
+        let v1 = pulsedag_core::mining::build_coinbase_transaction("pulse1miner", 50, 7);
+        let v2 = pulsedag_core::mining_v2::build_coinbase_transaction_v2(
+            "pulse1miner",
+            50,
+            7,
+            "testnet",
+        )
+        .expect("v2 coinbase");
+        assert_eq!(v1.version, TRANSACTION_VERSION_V1);
+        assert_eq!(v2.version, TRANSACTION_VERSION_V2);
+        assert!(transaction_body_is_bound(&v1, "testnet"));
+        assert!(transaction_body_is_bound(&v2, "testnet"));
+        assert!(!transaction_body_is_bound(&v2, "other-chain"));
+
+        let block = canonical_block_with(9, vec![v1, v2]);
+        assert!(inbound_block_content_is_bound(&block, "testnet"));
+        assert!(!inbound_block_content_is_bound(&block, "other-chain"));
+    }
+
+    #[test]
+    fn generic_exemption_rejects_root_preserving_duplicate_transactions() {
+        let txs = |n: u64| -> Vec<Transaction> {
+            (0..n)
+                .map(|i| txid_bound_transaction(TRANSACTION_VERSION_V1, 100 + i))
+                .collect()
+        };
+        let three = txs(3);
+        let six = txs(6);
+        let mut odd_leaf_duplicated = three.clone();
+        odd_leaf_duplicated.push(three[2].clone());
+        let mut odd_subtree_duplicated = six.clone();
+        odd_subtree_duplicated.extend([six[4].clone(), six[5].clone()]);
+
+        for (nonce, genuine, forged_txs) in [
+            (20, three, odd_leaf_duplicated),
+            (21, six, odd_subtree_duplicated),
+        ] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            let (handle, _outbound_rx) = test_handle(&inner);
+            let requested = canonical_block_with(nonce, genuine);
+            let mut forged = requested.clone();
+            forged.transactions = forged_txs;
+            // Every txid is genuine and the tree self-pairs the odd tail, so
+            // the root, the header and the hash are all unchanged.
+            assert_eq!(
+                compute_merkle_root(&forged.transactions),
+                requested.header.merkle_root
+            );
+            assert!(validate_inbound_block_shape(&forged, "testnet").is_ok());
+
+            handle
+                .request_block(&requested.hash)
+                .expect("broadcast getblock");
+            pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+            assert!(dispatch_generic(&inner, &forged).is_none());
+            {
+                let guard = inner.lock().unwrap();
+                assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
+                assert!(
+                    guard
+                        .generic_getblock_requested_at_unix
+                        .contains_key(&requested.hash),
+                    "a duplicate-transaction forgery must not consume the request"
+                );
+                assert!(
+                    !inbound_block_recently_seen(
+                        &guard,
+                        &message_id_for_block(&requested),
+                        now_unix()
+                    ),
+                    "a duplicate-transaction forgery must not mark the hash seen"
+                );
+            }
+
+            let delivered = dispatch_generic(&inner, &requested).expect("genuine answer admitted");
+            assert_eq!(delivered.transactions.len(), requested.transactions.len());
+            assert_eq!(
+                inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn generic_exemption_requires_transaction_bodies_bound_to_their_txids() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let requested = canonical_block_with(
+            7,
+            vec![
+                txid_bound_transaction(TRANSACTION_VERSION_V1, 1),
+                txid_bound_transaction(TRANSACTION_VERSION_V2, 2),
+            ],
+        );
+        handle
+            .request_block(&requested.hash)
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        // Each forgery keeps every txid, so the merkle root and block hash
+        // still match and the shape check passes; only the bodies differ.
+        let mut v1_outputs_changed = requested.clone();
+        v1_outputs_changed.transactions[0].outputs[0].amount += 1;
+        let mut v2_nonce_changed = requested.clone();
+        v2_nonce_changed.transactions[1].nonce += 1;
+        // A v2 txid recomputed under another chain id is not this chain's.
+        let mut v2_other_chain = requested.clone();
+        v2_other_chain.transactions[1].txid =
+            compute_txid_v2(&v2_other_chain.transactions[1], "other-chain").unwrap();
+        // Unknown transaction versions are never treated as bound.
+        let mut unknown_version = requested.clone();
+        unknown_version.transactions[0].version = 99;
+        for forged in [v1_outputs_changed, v2_nonce_changed, unknown_version] {
+            assert_eq!(forged.hash, requested.hash);
+            assert!(dispatch_generic(&inner, &forged).is_none());
+        }
+        let v2_other_chain = canonical_block_with(8, v2_other_chain.transactions);
+        handle
+            .request_block(&v2_other_chain.hash)
+            .expect("broadcast getblock");
+        assert!(dispatch_generic(&inner, &v2_other_chain).is_none());
+
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.inbound_unique_block_budget_shed_total, 4);
+            assert!(
+                guard
+                    .generic_getblock_requested_at_unix
+                    .contains_key(&requested.hash),
+                "forged bodies must not consume the request"
+            );
+            assert!(
+                !inbound_block_recently_seen(&guard, &message_id_for_block(&requested), now_unix()),
+                "forged bodies must not mark the requested hash seen"
+            );
+        }
+
+        // The genuine block for the requested hash still bypasses the budget.
+        let delivered = dispatch_generic(&inner, &requested).expect("genuine answer admitted");
+        assert_eq!(delivered.transactions[0].outputs[0].amount, 1_000);
+        assert_eq!(delivered.transactions[1].nonce, 2);
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            4
+        );
+    }
+
+    #[test]
+    fn generic_exemption_fails_closed_for_noncanonical_hash_or_merkle_root() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, mut outbound_rx) = test_handle(&inner);
+
+        // A non-canonical hash is still requested, but never registered.
+        handle
+            .request_block(&"generic-recovery".to_string())
+            .expect("broadcast getblock");
+        assert!(matches!(
+            outbound_rx.try_recv(),
+            Ok(OutboundMessage::GetBlock(hash)) if hash == "generic-recovery"
+        ));
+        assert!(inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .is_empty());
+
+        // A canonical hash over a non-canonical merkle root leaves the body
+        // unbound, so its answer is not exempt even though it was requested.
+        let mut header = canonical_block(5).header;
+        header.merkle_root = "mr".into();
+        let unbound_body = Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions: vec![],
+        };
+        handle
+            .request_block(&unbound_body.hash)
+            .expect("broadcast getblock");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        assert!(dispatch_generic(&inner, &sample_block("generic-recovery")).is_none());
+        assert!(dispatch_generic(&inner, &unbound_body).is_none());
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            2
+        );
+    }
+
+    fn canonical_hash(i: usize) -> String {
+        format!("{i:064x}")
+    }
+
+    fn closed_handle(inner: &Arc<Mutex<InnerState>>) -> Libp2pHandle {
+        let (handle, outbound_rx) = test_handle(inner);
+        drop(outbound_rx);
+        handle
+    }
+
+    fn requested_at(inner: &Arc<Mutex<InnerState>>, hash: &str) -> Option<u64> {
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .get(hash)
+            .copied()
+    }
+
+    #[test]
+    fn generic_getblock_send_and_registration_commit_or_roll_back_together() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (open, mut outbound_rx) = test_handle(&inner);
+        let closed = closed_handle(&inner);
+        let h = canonical_hash(1);
+
+        open.enqueue_registered_generic_getblock(&h, 1_000)
+            .expect("send");
+        assert!(matches!(outbound_rx.try_recv(), Ok(OutboundMessage::GetBlock(x)) if x == h));
+        assert_eq!(requested_at(&inner, &h), Some(1_000));
+
+        // A failed retry restores the live previous timestamp and the queue
+        // accounting, and counts no request.
+        assert!(closed
+            .enqueue_registered_generic_getblock(&h, 1_050)
+            .is_err());
+        assert_eq!(requested_at(&inner, &h), Some(1_000));
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.queued_messages, 1);
+            assert_eq!(guard.queued_block_messages, 1);
+            assert_eq!(guard.getblock_requests_sent_total, 1);
+        }
+
+        // A failed first request leaves no entry.
+        let fresh = canonical_hash(2);
+        assert!(closed
+            .enqueue_registered_generic_getblock(&fresh, 1_050)
+            .is_err());
+        assert_eq!(requested_at(&inner, &fresh), None);
+
+        // A failed retry never restores an expired previous record.
+        let stale = canonical_hash(3);
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .insert(stale.clone(), 1_000);
+        let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
+        assert!(closed
+            .enqueue_registered_generic_getblock(&stale, later)
+            .is_err());
+        assert_eq!(requested_at(&inner, &stale), None);
+
+        // A non-canonical hash is sent but not registered.
+        open.enqueue_registered_generic_getblock(&"generic-recovery".to_string(), 1_000)
+            .expect("send");
+        assert_eq!(requested_at(&inner, "generic-recovery"), None);
+    }
+
+    #[test]
+    fn failed_generic_getblock_retry_and_answer_leave_no_record_in_either_order() {
+        // With registration, send and rollback in one critical section, a
+        // retry and an answer for the same hash are serialized; both orders
+        // must end with the request consumed.
+        for answer_first in [true, false] {
+            let inner = Arc::new(Mutex::new(InnerState::default()));
+            let (open, _outbound_rx) = test_handle(&inner);
+            let closed = closed_handle(&inner);
+            let block = canonical_block(20);
+            open.request_block(&block.hash).expect("send");
+            pin_unique_block_window(&inner, 0);
+
+            if answer_first {
+                assert!(dispatch_generic(&inner, &block).is_some());
+                assert!(closed.request_block(&block.hash).is_err());
+            } else {
+                assert!(closed.request_block(&block.hash).is_err());
+                assert!(dispatch_generic(&inner, &block).is_some());
+            }
+            assert_eq!(
+                requested_at(&inner, &block.hash),
+                None,
+                "answer_first={answer_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_generic_getblock_never_overfills_the_table() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let closed = closed_handle(&inner);
+        let len = |inner: &Arc<Mutex<InnerState>>| {
+            inner
+                .lock()
+                .unwrap()
+                .generic_getblock_requested_at_unix
+                .len()
+        };
+        for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+            record_generic_getblock_request(&mut inner.lock().unwrap(), &canonical_hash(i), 1_000);
+        }
+
+        // Full table: a new hash is not tracked, and its failure removes nothing.
+        let new_hash = canonical_hash(MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+        assert!(closed
+            .enqueue_registered_generic_getblock(&new_hash, 1_000)
+            .is_err());
+        assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+        assert_eq!(requested_at(&inner, &new_hash), None);
+
+        // Full table: a failed retry of a tracked hash keeps its old timestamp.
+        assert!(closed
+            .enqueue_registered_generic_getblock(&canonical_hash(0), 1_010)
+            .is_err());
+        assert_eq!(requested_at(&inner, &canonical_hash(0)), Some(1_000));
+        assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
+
+        // Everything expired: the retry prunes, then rolls back to nothing.
+        let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
+        assert!(closed
+            .enqueue_registered_generic_getblock(&canonical_hash(0), later)
+            .is_err());
+        assert_eq!(len(&inner), 0);
+    }
+
+    #[test]
+    fn concurrent_generic_getblock_requests_and_answers_keep_invariants() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 200;
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (open, outbound_rx) = test_handle(&inner);
+        let closed = closed_handle(&inner);
+        let blocks: Vec<Block> = (0..4).map(|n| canonical_block(100 + n)).collect();
+        let sent = std::sync::atomic::AtomicU64::new(0);
+
+        std::thread::scope(|scope| {
+            for t in 0..THREADS {
+                let (open, closed, inner, blocks, sent) = (&open, &closed, &inner, &blocks, &sent);
+                scope.spawn(move || {
+                    for round in 0..ROUNDS {
+                        let block = &blocks[(t + round) % blocks.len()];
+                        match (t + round) % 3 {
+                            0 => {
+                                if open.request_block(&block.hash).is_ok() {
+                                    sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                            1 => assert!(closed.request_block(&block.hash).is_err()),
+                            _ => {
+                                dispatch_generic(inner, block);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let guard = inner.lock().unwrap();
+        let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(guard.generic_getblock_requested_at_unix.len() <= blocks.len());
+        assert_eq!(guard.getblock_requests_sent_total, sent);
+        assert_eq!(guard.queued_block_messages, sent as usize);
+        drop(outbound_rx);
+    }
+
+    #[test]
+    fn expired_generic_getblock_request_no_longer_bypasses_budget() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let expired = canonical_block(4);
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_requested_at_unix
+            .insert(
+                expired.hash.clone(),
+                now_unix().saturating_sub(GENERIC_GETBLOCK_REQUEST_TTL_SECS + 5),
+            );
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+
+        assert!(dispatch_generic(&inner, &expired).is_none());
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_budget_shed_total,
+            1
+        );
+    }
+
+    #[test]
+    fn generic_getblock_request_tracking_expires_prunes_and_is_bounded() {
+        let ttl = GENERIC_GETBLOCK_REQUEST_TTL_SECS;
+        let mut state = InnerState::default();
+        record_generic_getblock_request(&mut state, "old", 1_000);
+        assert!(generic_getblock_recently_requested(
+            &state,
+            "old",
+            1_000 + ttl
+        ));
+        assert!(!generic_getblock_recently_requested(
+            &state,
+            "old",
+            1_000 + ttl + 1
+        ));
+        record_generic_getblock_request(&mut state, "new", 1_000 + ttl + 1);
+        assert!(!state.generic_getblock_requested_at_unix.contains_key("old"));
+
+        let mut state = InnerState::default();
+        for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+            record_generic_getblock_request(&mut state, &format!("h{i}"), 5_000);
+        }
+        record_generic_getblock_request(&mut state, "overflow", 5_000);
+        assert!(!state
+            .generic_getblock_requested_at_unix
+            .contains_key("overflow"));
+        assert_eq!(
+            state.generic_getblock_requested_at_unix.len(),
+            MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS
+        );
+        // A known hash is refreshed even when the table is full.
+        record_generic_getblock_request(&mut state, "h0", 5_010);
+        assert_eq!(state.generic_getblock_requested_at_unix["h0"], 5_010);
     }
 
     #[test]
