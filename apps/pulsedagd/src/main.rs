@@ -4,6 +4,7 @@ mod block_protocol;
 mod block_request;
 mod compact_relay;
 mod config;
+mod dependency_evidence;
 mod direct_getblock_authority;
 mod fast_sync_bootstrap;
 #[allow(dead_code)]
@@ -3382,10 +3383,17 @@ async fn main() -> Result<()> {
                             final_quiescence_higher_tip_requests.remove(&hash);
                         let final_same_height_expired =
                             final_quiescence_same_height_tip_requests.remove(&hash);
-                        let missing_parent_still_needed = {
+                        let (missing_parent_still_needed, dependency_backed) = {
                             let guard = chain.read().await;
-                            guard.orphan_parent_index.contains_key(&hash)
-                                && !guard.dag.blocks.contains_key(&hash)
+                            let needed = guard.orphan_parent_index.contains_key(&hash)
+                                && !guard.dag.blocks.contains_key(&hash);
+                            let backed = needed
+                                && dependency_evidence::parent_has_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &hash,
+                                );
+                            (needed, backed)
                         };
                         if missing_parent_still_needed
                             && block_requests.should_issue_getblock_for_peers(
@@ -3401,12 +3409,16 @@ async fn main() -> Result<()> {
                                     .and_then(|req| req.peer.clone());
                                 let send_result = if let Some(peer) = selected_peer.as_deref() {
                                     p2p.request_block_from(peer, &hash).map(|_| ())
-                                } else {
+                                } else if dependency_backed {
                                     p2p.request_block_for_dependency(&hash).map(|registration| {
                                         if let Some(id) = registration {
                                             block_requests.note_dependency_registration(&hash, id);
                                         }
                                     })
+                                } else {
+                                    // Needed only by orphans without PoW evidence:
+                                    // sent, but the answer stays budgeted.
+                                    p2p.request_block_broadcast(&hash)
                                 };
                                 if let Err(e) = send_result {
                                     warn!(error = %e, block_hash = %hash, requested_peer = ?selected_peer, "failed restarting expired missing-parent GetBlock request");
@@ -3971,7 +3983,20 @@ async fn main() -> Result<()> {
                             active_peers.clone(),
                         ) {
                             if let Some(ref p2p) = p2p {
-                                match p2p.request_block_for_dependency(&parent) {
+                                let dependency_backed = {
+                                    let guard = chain.read().await;
+                                    dependency_evidence::parent_has_dependency_evidence(
+                                        &guard,
+                                        p2p_protocol_identity.as_ref(),
+                                        &parent,
+                                    )
+                                };
+                                let request = if dependency_backed {
+                                    p2p.request_block_for_dependency(&parent)
+                                } else {
+                                    p2p.request_block(&parent).map(|()| None)
+                                };
+                                match request {
                                     Ok(Some(id)) => {
                                         block_requests.note_dependency_registration(&parent, id)
                                     }
@@ -5985,6 +6010,12 @@ async fn main() -> Result<()> {
                                 .cloned()
                                 .collect::<Vec<_>>();
                             let mut missing_parent_requests_issued = 0u64;
+                            let inbound_dependency_evidence =
+                                dependency_evidence::header_is_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &block.header,
+                                );
                             for parent in &missing_parent_candidates {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6052,14 +6083,25 @@ async fn main() -> Result<()> {
                                         ) => p2p_handle
                                             .request_block_from(peer_id, parent)
                                             .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
-                                            .request_block_for_dependency(parent)
-                                            .map(|registration| {
-                                                if let Some(id) = registration {
-                                                    block_requests
-                                                        .note_dependency_registration(parent, id);
-                                                }
-                                            }),
+                                        ActivatedV2MissingParentFetchRoute::Generic => {
+                                            if inbound_dependency_evidence
+                                                && block.header.parents.contains(parent)
+                                            {
+                                                p2p_handle.request_block_for_dependency(parent)
+                                            } else {
+                                                p2p_handle.request_block(parent).map(|()| None)
+                                            }
+                                            .map(
+                                                |registration| {
+                                                    if let Some(id) = registration {
+                                                        block_requests
+                                                            .note_dependency_registration(
+                                                                parent, id,
+                                                            );
+                                                    }
+                                                },
+                                            )
+                                        }
                                         ActivatedV2MissingParentFetchRoute::Suppressed => continue,
                                     }
                                 } else {
@@ -6521,6 +6563,12 @@ async fn main() -> Result<()> {
                                 .as_ref()
                                 .map(|session| session.peer_id.clone());
                             let mut missing_parent_requests_issued = 0usize;
+                            let inbound_dependency_evidence =
+                                dependency_evidence::header_is_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &block.header,
+                                );
                             for parent in &missing_parents {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6584,28 +6632,36 @@ async fn main() -> Result<()> {
                                     continue;
                                 }
 
-                                let request_result = if let Some(ref p2p_handle) = p2p {
-                                    match &missing_parent_route {
-                                        ActivatedV2MissingParentFetchRoute::SelectedPeer(
-                                            peer_id,
-                                        ) => p2p_handle
-                                            .request_block_from(peer_id, parent)
-                                            .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
-                                            .request_block_for_dependency(parent)
-                                            .map(|registration| {
-                                                if let Some(id) = registration {
-                                                    block_requests
-                                                        .note_dependency_registration(parent, id);
+                                let request_result =
+                                    if let Some(ref p2p_handle) = p2p {
+                                        match &missing_parent_route {
+                                            ActivatedV2MissingParentFetchRoute::SelectedPeer(
+                                                peer_id,
+                                            ) => p2p_handle
+                                                .request_block_from(peer_id, parent)
+                                                .map(|_| ()),
+                                            ActivatedV2MissingParentFetchRoute::Generic => {
+                                                if inbound_dependency_evidence {
+                                                    p2p_handle.request_block_for_dependency(parent)
+                                                } else {
+                                                    p2p_handle.request_block(parent).map(|()| None)
                                                 }
-                                            }),
-                                        ActivatedV2MissingParentFetchRoute::Suppressed => {
-                                            continue;
+                                                .map(|registration| {
+                                                    if let Some(id) = registration {
+                                                        block_requests
+                                                            .note_dependency_registration(
+                                                                parent, id,
+                                                            );
+                                                    }
+                                                })
+                                            }
+                                            ActivatedV2MissingParentFetchRoute::Suppressed => {
+                                                continue;
+                                            }
                                         }
-                                    }
-                                } else {
-                                    continue;
-                                };
+                                    } else {
+                                        continue;
+                                    };
 
                                 let mut request_sent = false;
                                 match request_result {
