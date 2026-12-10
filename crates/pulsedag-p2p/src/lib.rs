@@ -742,6 +742,25 @@ pub trait P2pHandle: Send + Sync {
     fn request_block(&self, hash: &PulseHash) -> Result<(), PulseError> {
         self.request_block_broadcast(hash)
     }
+    /// Broadcast GetBlock for a block another received block depends on (a
+    /// missing parent). Unlike `request_block`, the request is registered so
+    /// a content-bound generic answer may bypass the inbound block budget.
+    /// Requests whose only justification is a peer's claim (inventory, tips,
+    /// headers, compact fallbacks) must use `request_block` instead.
+    ///
+    /// Returns the registration id, or `None` when nothing was registered
+    /// (unsupported handle, non-canonical hash or full table).
+    fn request_block_for_dependency(&self, hash: &PulseHash) -> Result<Option<u64>, PulseError> {
+        self.request_block(hash).map(|()| None)
+    }
+    /// Drop the generic GetBlock registration `id` for `hash` because its
+    /// request ended (the block arrived by another path, or the request
+    /// ended without an answer). A newer registration of the same hash has
+    /// a different id and is kept. The registration TTL remains the
+    /// backstop.
+    fn release_generic_getblock(&self, _hash: &PulseHash, _id: u64) -> Result<(), PulseError> {
+        Ok(())
+    }
     fn request_block_from(
         &self,
         _peer_id: &str,
@@ -1159,7 +1178,9 @@ struct InnerState {
     sync_selection_sticky_until_unix: u64,
     getblock_requests_sent_total: u64,
     /// Hashes we requested with a generic GetBlock, by request time.
-    generic_getblock_requested_at_unix: HashMap<String, u64>,
+    generic_getblock_registrations: HashMap<String, GenericGetblockRegistration>,
+    generic_getblock_next_registration_id: u64,
+    generic_getblock_released_total: u64,
     // Identity allocator: never decrease on outbound queue rejection.
     peer_addressed_getblock_local_sequence: u64,
     getblock_responses_correlated_total: u64,
@@ -4049,25 +4070,37 @@ fn transaction_body_is_bound(tx: &Transaction, chain_id: &str) -> bool {
     }
 }
 
+/// A generic GetBlock registration. `id` is unique per registration (a
+/// refresh gets a new one), so a release for a request that already ended
+/// can never remove a newer registration of the same hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GenericGetblockRegistration {
+    requested_at_unix: u64,
+    id: u64,
+}
+
 /// Undo a registration made in the same critical section as a failed
-/// enqueue: put back the previous timestamp if it is still live, otherwise
-/// remove the entry. Because nothing else can touch the table between the
+/// enqueue: put back the previous registration if it is still live,
+/// otherwise remove the entry. Because nothing else can touch the table between the
 /// registration and this call (same lock held throughout), this restores the
 /// table to its prior live state and never grows it past the cap.
 fn restore_generic_getblock_record(
     state: &mut InnerState,
     hash: &str,
-    previous: Option<u64>,
+    previous: Option<GenericGetblockRegistration>,
     now: u64,
 ) {
     match previous {
-        Some(at) if now.saturating_sub(at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS => {
+        Some(previous)
+            if now.saturating_sub(previous.requested_at_unix)
+                <= GENERIC_GETBLOCK_REQUEST_TTL_SECS =>
+        {
             state
-                .generic_getblock_requested_at_unix
-                .insert(hash.to_string(), at);
+                .generic_getblock_registrations
+                .insert(hash.to_string(), previous);
         }
         _ => {
-            state.generic_getblock_requested_at_unix.remove(hash);
+            state.generic_getblock_registrations.remove(hash);
         }
     }
 }
@@ -4075,20 +4108,37 @@ fn restore_generic_getblock_record(
 /// Remember a hash sent in a generic GetBlock so its answer can bypass the
 /// unique-block budget. Expired entries are pruned first; when the table is
 /// still full, a new hash is not tracked (a known hash is always refreshed).
-fn record_generic_getblock_request(state: &mut InnerState, hash: &str, now: u64) {
-    let requested = &mut state.generic_getblock_requested_at_unix;
-    requested.retain(|_, at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS);
-    if requested.contains_key(hash) || requested.len() < MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
-        requested.insert(hash.to_string(), now);
+/// Returns the new registration id, or `None` when the hash was not tracked.
+fn record_generic_getblock_request(state: &mut InnerState, hash: &str, now: u64) -> Option<u64> {
+    let requested = &mut state.generic_getblock_registrations;
+    requested.retain(|_, registration| {
+        now.saturating_sub(registration.requested_at_unix) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS
+    });
+    if !requested.contains_key(hash) && requested.len() >= MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
+        return None;
     }
+    state.generic_getblock_next_registration_id = state
+        .generic_getblock_next_registration_id
+        .saturating_add(1);
+    let id = state.generic_getblock_next_registration_id;
+    state.generic_getblock_registrations.insert(
+        hash.to_string(),
+        GenericGetblockRegistration {
+            requested_at_unix: now,
+            id,
+        },
+    );
+    Some(id)
 }
 
 /// Whether `hash` was requested with a generic GetBlock within the TTL.
 fn generic_getblock_recently_requested(state: &InnerState, hash: &str, now: u64) -> bool {
     state
-        .generic_getblock_requested_at_unix
+        .generic_getblock_registrations
         .get(hash)
-        .is_some_and(|at| now.saturating_sub(*at) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS)
+        .is_some_and(|registration| {
+            now.saturating_sub(registration.requested_at_unix) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS
+        })
 }
 
 fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
@@ -5972,7 +6022,7 @@ fn dispatch_network_message_with_transport_peer(
                     if requested_generic {
                         // One response satisfies the request; later copies
                         // from other peers are duplicates.
-                        guard.generic_getblock_requested_at_unix.remove(&block.hash);
+                        guard.generic_getblock_registrations.remove(&block.hash);
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -8082,11 +8132,12 @@ impl Libp2pHandle {
     /// between. Queue accounting matches `queue_sync_message_with_policy` in
     /// required mode (GetBlock is a block-lane message); it is inlined rather
     /// than called because that helper takes the same lock.
-    fn enqueue_registered_generic_getblock(
+    fn enqueue_generic_getblock(
         &self,
         hash: &PulseHash,
         now: u64,
-    ) -> Result<(), PulseError> {
+        register: bool,
+    ) -> Result<Option<u64>, PulseError> {
         const KIND: &str = "get-block-broadcast";
         let mut inner = self
             .inner
@@ -8101,12 +8152,14 @@ impl Libp2pHandle {
         inner.queued_block_messages += 1;
         inner.last_message_kind = Some(KIND.to_string());
         track_queue_depth_on_enqueue(&mut inner);
-        // Non-canonical hashes are sent but never registered, so their
-        // answers stay budgeted.
-        let registration = is_canonical_digest_hex(hash).then(|| {
-            let previous = inner.generic_getblock_requested_at_unix.get(hash).copied();
-            record_generic_getblock_request(&mut inner, hash, now);
-            previous
+        // Only dependency requests register. Unregistered requests never
+        // touch an existing registration, so retrying or re-announcing a
+        // hash neither upgrades nor refreshes it. Non-canonical hashes are
+        // sent but never registered, so their answers stay budgeted.
+        let registration = (register && is_canonical_digest_hex(hash)).then(|| {
+            let previous = inner.generic_getblock_registrations.get(hash).copied();
+            let id = record_generic_getblock_request(&mut inner, hash, now);
+            (previous, id)
         });
         if let Err(error) = self
             .outbound_tx
@@ -8114,13 +8167,13 @@ impl Libp2pHandle {
         {
             inner.queued_messages = inner.queued_messages.saturating_sub(1);
             inner.queued_block_messages = inner.queued_block_messages.saturating_sub(1);
-            if let Some(previous) = registration {
+            if let Some((previous, _)) = registration {
                 restore_generic_getblock_record(&mut inner, hash, previous, now);
             }
             return Err(PulseError::Internal(format!("p2p send failed: {error}")));
         }
         inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
-        Ok(())
+        Ok(registration.and_then(|(_, id)| id))
     }
 
     fn queue_sync_message(&self, msg: OutboundMessage, kind: &str) -> Result<(), PulseError> {
@@ -8468,7 +8521,30 @@ impl P2pHandle for Libp2pHandle {
         // A direct Noise request must never silently degrade to gossip.
         // Reject before queuing or incrementing request metrics.
         enforce_getblock_legacy_broadcast_policy(DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED)?;
-        self.enqueue_registered_generic_getblock(hash, now_unix())
+        self.enqueue_generic_getblock(hash, now_unix(), false)
+            .map(|_| ())
+    }
+
+    fn request_block_for_dependency(&self, hash: &PulseHash) -> Result<Option<u64>, PulseError> {
+        enforce_getblock_legacy_broadcast_policy(DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED)?;
+        self.enqueue_generic_getblock(hash, now_unix(), true)
+    }
+
+    fn release_generic_getblock(&self, hash: &PulseHash, id: u64) -> Result<(), PulseError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
+        if inner
+            .generic_getblock_registrations
+            .get(hash)
+            .is_some_and(|registration| registration.id == id)
+        {
+            inner.generic_getblock_registrations.remove(hash);
+            inner.generic_getblock_released_total =
+                inner.generic_getblock_released_total.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn request_block_from(
@@ -11839,12 +11915,172 @@ mod inventory_tests {
     }
 
     #[test]
+    fn claim_only_generic_requests_never_register_or_refresh() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, mut outbound_rx) = test_handle(&inner);
+        let announced = canonical_block(30);
+        let needed = canonical_block(31);
+
+        // A request justified only by a peer's claim is sent but not
+        // registered, so its answer stays budgeted.
+        handle.request_block(&announced.hash).expect("send");
+        assert!(matches!(
+            outbound_rx.try_recv(),
+            Ok(OutboundMessage::GetBlock(hash)) if hash == announced.hash
+        ));
+        assert!(!inner
+            .lock()
+            .unwrap()
+            .generic_getblock_registrations
+            .contains_key(&announced.hash));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        assert!(dispatch_generic(&inner, &announced).is_none());
+
+        // An unregistered retry of a dependency request inherits its
+        // registration without refreshing it.
+        handle
+            .request_block_for_dependency(&needed.hash)
+            .expect("send");
+        let registered_at = requested_at(&inner, &needed.hash).expect("registered");
+        inner
+            .lock()
+            .unwrap()
+            .generic_getblock_registrations
+            .insert(needed.hash.clone(), registration_at(registered_at - 30));
+        handle.request_block(&needed.hash).expect("retry");
+        assert_eq!(requested_at(&inner, &needed.hash), Some(registered_at - 30));
+        assert!(dispatch_generic(&inner, &needed).is_some());
+    }
+
+    #[test]
+    fn released_generic_request_no_longer_bypasses_budget() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let block = canonical_block(32);
+        let id = handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send")
+            .expect("registered");
+        // A wrong id, a repeated release or an unknown hash is a no-op.
+        handle
+            .release_generic_getblock(&block.hash, id + 1)
+            .expect("release");
+        assert!(requested_at(&inner, &block.hash).is_some());
+        handle
+            .release_generic_getblock(&block.hash, id)
+            .expect("release");
+        handle
+            .release_generic_getblock(&block.hash, id)
+            .expect("release");
+        handle
+            .release_generic_getblock(&canonical_hash(999), id)
+            .expect("release");
+        {
+            let guard = inner.lock().unwrap();
+            assert!(guard.generic_getblock_registrations.is_empty());
+            assert_eq!(guard.generic_getblock_released_total, 1);
+        }
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        assert!(dispatch_generic(&inner, &block).is_none());
+    }
+
+    #[test]
+    fn ended_dependency_release_follows_registration_ownership() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let block = canonical_block(34);
+
+        // dependency -> terminal -> claim-only reopen: the reopen does not
+        // own a registration, so releasing the ended one removes it and the
+        // claim-only answer stays budgeted.
+        let ended = handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send")
+            .expect("registered");
+        handle
+            .request_block(&block.hash)
+            .expect("claim-only reopen");
+        handle
+            .release_generic_getblock(&block.hash, ended)
+            .expect("release");
+        assert!(requested_at(&inner, &block.hash).is_none());
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        assert!(dispatch_generic(&inner, &block).is_none());
+
+        // dependency -> terminal -> new dependency: the stale release keeps
+        // the new registration, whose own release then removes it.
+        let ended = handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send")
+            .expect("registered");
+        let reopened = handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send")
+            .expect("registered");
+        assert_ne!(ended, reopened);
+        handle
+            .release_generic_getblock(&block.hash, ended)
+            .expect("stale release");
+        assert_eq!(
+            registration_of(&inner, &block.hash).map(|r| r.id),
+            Some(reopened)
+        );
+        assert!(
+            dispatch_generic(&inner, &block).is_some(),
+            "reopened request keeps the exemption"
+        );
+
+        // A failed new dependency send restores the ended registration, and
+        // the ended release still removes it.
+        let other = canonical_block(35);
+        let ended = handle
+            .request_block_for_dependency(&other.hash)
+            .expect("send")
+            .expect("registered");
+        let closed = closed_handle(&inner);
+        assert!(closed.request_block_for_dependency(&other.hash).is_err());
+        assert_eq!(
+            registration_of(&inner, &other.hash).map(|r| r.id),
+            Some(ended)
+        );
+        handle
+            .release_generic_getblock(&other.hash, ended)
+            .expect("release");
+        assert!(requested_at(&inner, &other.hash).is_none());
+    }
+
+    #[test]
+    fn claim_only_request_flood_cannot_occupy_registration_capacity() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        for i in 0..(MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS * 2) {
+            handle.request_block(&canonical_hash(i)).expect("send");
+            // The swarm would drain the outbound queue; model that so the
+            // flood is limited by registration, not by queue backpressure.
+            let mut guard = inner.lock().unwrap();
+            guard.queued_messages = 0;
+            guard.queued_block_messages = 0;
+        }
+        assert!(inner
+            .lock()
+            .unwrap()
+            .generic_getblock_registrations
+            .is_empty());
+        let needed = canonical_block(33);
+        handle
+            .request_block_for_dependency(&needed.hash)
+            .expect("send");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        assert!(dispatch_generic(&inner, &needed).is_some());
+    }
+
+    #[test]
     fn requested_generic_getblock_response_bypasses_saturated_budget() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let (handle, _outbound_rx) = test_handle(&inner);
         let requested = canonical_block(1);
         handle
-            .request_block(&requested.hash)
+            .request_block_for_dependency(&requested.hash)
             .expect("broadcast getblock");
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
@@ -11859,7 +12095,7 @@ mod inventory_tests {
         assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
         assert!(
             !guard
-                .generic_getblock_requested_at_unix
+                .generic_getblock_registrations
                 .contains_key(&requested.hash),
             "one answer consumes the request"
         );
@@ -11871,7 +12107,7 @@ mod inventory_tests {
         let (handle, _outbound_rx) = test_handle(&inner);
         let requested = canonical_block(3);
         handle
-            .request_block(&requested.hash)
+            .request_block_for_dependency(&requested.hash)
             .expect("broadcast getblock");
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
@@ -11901,7 +12137,7 @@ mod inventory_tests {
             );
             assert!(
                 guard
-                    .generic_getblock_requested_at_unix
+                    .generic_getblock_registrations
                     .contains_key(&requested.hash),
                 "malformed answers must not consume the request"
             );
@@ -12008,7 +12244,7 @@ mod inventory_tests {
             assert!(validate_inbound_block_shape(&forged, "testnet").is_ok());
 
             handle
-                .request_block(&requested.hash)
+                .request_block_for_dependency(&requested.hash)
                 .expect("broadcast getblock");
             pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
@@ -12018,7 +12254,7 @@ mod inventory_tests {
                 assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
                 assert!(
                     guard
-                        .generic_getblock_requested_at_unix
+                        .generic_getblock_registrations
                         .contains_key(&requested.hash),
                     "a duplicate-transaction forgery must not consume the request"
                 );
@@ -12053,7 +12289,7 @@ mod inventory_tests {
             ],
         );
         handle
-            .request_block(&requested.hash)
+            .request_block_for_dependency(&requested.hash)
             .expect("broadcast getblock");
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
@@ -12076,7 +12312,7 @@ mod inventory_tests {
         }
         let v2_other_chain = canonical_block_with(8, v2_other_chain.transactions);
         handle
-            .request_block(&v2_other_chain.hash)
+            .request_block_for_dependency(&v2_other_chain.hash)
             .expect("broadcast getblock");
         assert!(dispatch_generic(&inner, &v2_other_chain).is_none());
 
@@ -12085,7 +12321,7 @@ mod inventory_tests {
             assert_eq!(guard.inbound_unique_block_budget_shed_total, 4);
             assert!(
                 guard
-                    .generic_getblock_requested_at_unix
+                    .generic_getblock_registrations
                     .contains_key(&requested.hash),
                 "forged bodies must not consume the request"
             );
@@ -12112,7 +12348,7 @@ mod inventory_tests {
 
         // A non-canonical hash is still requested, but never registered.
         handle
-            .request_block(&"generic-recovery".to_string())
+            .request_block_for_dependency(&"generic-recovery".to_string())
             .expect("broadcast getblock");
         assert!(matches!(
             outbound_rx.try_recv(),
@@ -12121,7 +12357,7 @@ mod inventory_tests {
         assert!(inner
             .lock()
             .unwrap()
-            .generic_getblock_requested_at_unix
+            .generic_getblock_registrations
             .is_empty());
 
         // A canonical hash over a non-canonical merkle root leaves the body
@@ -12134,7 +12370,7 @@ mod inventory_tests {
             transactions: vec![],
         };
         handle
-            .request_block(&unbound_body.hash)
+            .request_block_for_dependency(&unbound_body.hash)
             .expect("broadcast getblock");
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
@@ -12157,12 +12393,26 @@ mod inventory_tests {
     }
 
     fn requested_at(inner: &Arc<Mutex<InnerState>>, hash: &str) -> Option<u64> {
+        registration_of(inner, hash).map(|registration| registration.requested_at_unix)
+    }
+
+    fn registration_of(
+        inner: &Arc<Mutex<InnerState>>,
+        hash: &str,
+    ) -> Option<GenericGetblockRegistration> {
         inner
             .lock()
             .unwrap()
-            .generic_getblock_requested_at_unix
+            .generic_getblock_registrations
             .get(hash)
             .copied()
+    }
+
+    fn registration_at(requested_at_unix: u64) -> GenericGetblockRegistration {
+        GenericGetblockRegistration {
+            requested_at_unix,
+            id: 0,
+        }
     }
 
     #[test]
@@ -12172,16 +12422,14 @@ mod inventory_tests {
         let closed = closed_handle(&inner);
         let h = canonical_hash(1);
 
-        open.enqueue_registered_generic_getblock(&h, 1_000)
+        open.enqueue_generic_getblock(&h, 1_000, true)
             .expect("send");
         assert!(matches!(outbound_rx.try_recv(), Ok(OutboundMessage::GetBlock(x)) if x == h));
         assert_eq!(requested_at(&inner, &h), Some(1_000));
 
         // A failed retry restores the live previous timestamp and the queue
         // accounting, and counts no request.
-        assert!(closed
-            .enqueue_registered_generic_getblock(&h, 1_050)
-            .is_err());
+        assert!(closed.enqueue_generic_getblock(&h, 1_050, true).is_err());
         assert_eq!(requested_at(&inner, &h), Some(1_000));
         {
             let guard = inner.lock().unwrap();
@@ -12193,7 +12441,7 @@ mod inventory_tests {
         // A failed first request leaves no entry.
         let fresh = canonical_hash(2);
         assert!(closed
-            .enqueue_registered_generic_getblock(&fresh, 1_050)
+            .enqueue_generic_getblock(&fresh, 1_050, true)
             .is_err());
         assert_eq!(requested_at(&inner, &fresh), None);
 
@@ -12202,16 +12450,16 @@ mod inventory_tests {
         inner
             .lock()
             .unwrap()
-            .generic_getblock_requested_at_unix
-            .insert(stale.clone(), 1_000);
+            .generic_getblock_registrations
+            .insert(stale.clone(), registration_at(1_000));
         let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
         assert!(closed
-            .enqueue_registered_generic_getblock(&stale, later)
+            .enqueue_generic_getblock(&stale, later, true)
             .is_err());
         assert_eq!(requested_at(&inner, &stale), None);
 
         // A non-canonical hash is sent but not registered.
-        open.enqueue_registered_generic_getblock(&"generic-recovery".to_string(), 1_000)
+        open.enqueue_generic_getblock(&"generic-recovery".to_string(), 1_000, true)
             .expect("send");
         assert_eq!(requested_at(&inner, "generic-recovery"), None);
     }
@@ -12226,14 +12474,15 @@ mod inventory_tests {
             let (open, _outbound_rx) = test_handle(&inner);
             let closed = closed_handle(&inner);
             let block = canonical_block(20);
-            open.request_block(&block.hash).expect("send");
+            open.request_block_for_dependency(&block.hash)
+                .expect("send");
             pin_unique_block_window(&inner, 0);
 
             if answer_first {
                 assert!(dispatch_generic(&inner, &block).is_some());
-                assert!(closed.request_block(&block.hash).is_err());
+                assert!(closed.request_block_for_dependency(&block.hash).is_err());
             } else {
-                assert!(closed.request_block(&block.hash).is_err());
+                assert!(closed.request_block_for_dependency(&block.hash).is_err());
                 assert!(dispatch_generic(&inner, &block).is_some());
             }
             assert_eq!(
@@ -12249,11 +12498,7 @@ mod inventory_tests {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let closed = closed_handle(&inner);
         let len = |inner: &Arc<Mutex<InnerState>>| {
-            inner
-                .lock()
-                .unwrap()
-                .generic_getblock_requested_at_unix
-                .len()
+            inner.lock().unwrap().generic_getblock_registrations.len()
         };
         for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
             record_generic_getblock_request(&mut inner.lock().unwrap(), &canonical_hash(i), 1_000);
@@ -12262,14 +12507,14 @@ mod inventory_tests {
         // Full table: a new hash is not tracked, and its failure removes nothing.
         let new_hash = canonical_hash(MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
         assert!(closed
-            .enqueue_registered_generic_getblock(&new_hash, 1_000)
+            .enqueue_generic_getblock(&new_hash, 1_000, true)
             .is_err());
         assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
         assert_eq!(requested_at(&inner, &new_hash), None);
 
         // Full table: a failed retry of a tracked hash keeps its old timestamp.
         assert!(closed
-            .enqueue_registered_generic_getblock(&canonical_hash(0), 1_010)
+            .enqueue_generic_getblock(&canonical_hash(0), 1_010, true)
             .is_err());
         assert_eq!(requested_at(&inner, &canonical_hash(0)), Some(1_000));
         assert_eq!(len(&inner), MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS);
@@ -12277,7 +12522,7 @@ mod inventory_tests {
         // Everything expired: the retry prunes, then rolls back to nothing.
         let later = 1_000 + GENERIC_GETBLOCK_REQUEST_TTL_SECS + 1;
         assert!(closed
-            .enqueue_registered_generic_getblock(&canonical_hash(0), later)
+            .enqueue_generic_getblock(&canonical_hash(0), later, true)
             .is_err());
         assert_eq!(len(&inner), 0);
     }
@@ -12300,11 +12545,11 @@ mod inventory_tests {
                         let block = &blocks[(t + round) % blocks.len()];
                         match (t + round) % 3 {
                             0 => {
-                                if open.request_block(&block.hash).is_ok() {
+                                if open.request_block_for_dependency(&block.hash).is_ok() {
                                     sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
                             }
-                            1 => assert!(closed.request_block(&block.hash).is_err()),
+                            1 => assert!(closed.request_block_for_dependency(&block.hash).is_err()),
                             _ => {
                                 dispatch_generic(inner, block);
                             }
@@ -12316,7 +12561,7 @@ mod inventory_tests {
 
         let guard = inner.lock().unwrap();
         let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(guard.generic_getblock_requested_at_unix.len() <= blocks.len());
+        assert!(guard.generic_getblock_registrations.len() <= blocks.len());
         assert_eq!(guard.getblock_requests_sent_total, sent);
         assert_eq!(guard.queued_block_messages, sent as usize);
         drop(outbound_rx);
@@ -12326,14 +12571,10 @@ mod inventory_tests {
     fn expired_generic_getblock_request_no_longer_bypasses_budget() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let expired = canonical_block(4);
-        inner
-            .lock()
-            .unwrap()
-            .generic_getblock_requested_at_unix
-            .insert(
-                expired.hash.clone(),
-                now_unix().saturating_sub(GENERIC_GETBLOCK_REQUEST_TTL_SECS + 5),
-            );
+        inner.lock().unwrap().generic_getblock_registrations.insert(
+            expired.hash.clone(),
+            registration_at(now_unix().saturating_sub(GENERIC_GETBLOCK_REQUEST_TTL_SECS + 5)),
+        );
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
 
         assert!(dispatch_generic(&inner, &expired).is_none());
@@ -12359,7 +12600,7 @@ mod inventory_tests {
             1_000 + ttl + 1
         ));
         record_generic_getblock_request(&mut state, "new", 1_000 + ttl + 1);
-        assert!(!state.generic_getblock_requested_at_unix.contains_key("old"));
+        assert!(!state.generic_getblock_registrations.contains_key("old"));
 
         let mut state = InnerState::default();
         for i in 0..MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS {
@@ -12367,15 +12608,18 @@ mod inventory_tests {
         }
         record_generic_getblock_request(&mut state, "overflow", 5_000);
         assert!(!state
-            .generic_getblock_requested_at_unix
+            .generic_getblock_registrations
             .contains_key("overflow"));
         assert_eq!(
-            state.generic_getblock_requested_at_unix.len(),
+            state.generic_getblock_registrations.len(),
             MAX_TRACKED_GENERIC_GETBLOCK_REQUESTS
         );
         // A known hash is refreshed even when the table is full.
         record_generic_getblock_request(&mut state, "h0", 5_010);
-        assert_eq!(state.generic_getblock_requested_at_unix["h0"], 5_010);
+        assert_eq!(
+            state.generic_getblock_registrations["h0"].requested_at_unix,
+            5_010
+        );
     }
 
     #[test]

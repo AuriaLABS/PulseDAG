@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use pulsedag_p2p::messages::BlockHeaderAnnouncement;
 
@@ -109,6 +110,22 @@ struct RequestBackoff {
     failures: u8,
 }
 
+/// Releases a p2p generic GetBlock registration `(hash, id)`.
+pub type RegistrationRelease = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+#[derive(Clone)]
+struct RegistrationReleaseSink(RegistrationRelease);
+
+impl std::fmt::Debug for RegistrationReleaseSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RegistrationReleaseSink")
+    }
+}
+
+/// Upper bound on ended dependency registrations awaiting release; matches
+/// the p2p registration table size.
+pub const MAX_ENDED_DEPENDENCY_REGISTRATIONS: usize = 1024;
+
 #[derive(Debug, Clone)]
 pub struct BlockRequestTracker {
     pub pending: HashMap<String, PendingBlockRequest>,
@@ -136,6 +153,17 @@ pub struct BlockRequestTracker {
     reopened_total_by_hash: HashMap<String, u64>,
     reopen_reason_by_hash: HashMap<String, String>,
     terminal_at_unix_by_hash: HashMap<String, u64>,
+    /// p2p GetBlock registration id of each pending dependency request.
+    /// Keys are always pending hashes, so this is bounded by `max_pending`.
+    dependency_registrations: HashMap<String, u64>,
+    /// Called synchronously when a dependency request ends, so its
+    /// registration is retired before any later reopen or answer.
+    registration_release: Option<RegistrationReleaseSink>,
+    /// Without a release sink: registrations whose request ended since the
+    /// last `take_ended_registrations`. Bounded by
+    /// `MAX_ENDED_DEPENDENCY_REGISTRATIONS`.
+    ended_registrations: BTreeSet<(String, u64)>,
+    ended_registrations_dropped: u64,
 }
 
 impl BlockRequestTracker {
@@ -195,6 +223,10 @@ impl BlockRequestTracker {
             reopened_total_by_hash: HashMap::new(),
             reopen_reason_by_hash: HashMap::new(),
             terminal_at_unix_by_hash: HashMap::new(),
+            dependency_registrations: HashMap::new(),
+            registration_release: None,
+            ended_registrations: BTreeSet::new(),
+            ended_registrations_dropped: 0,
         }
     }
 
@@ -933,6 +965,23 @@ impl BlockRequestTracker {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        let outcome = self.retry_after_peer_failure_inner(hash, now_unix, peers);
+        if !outcome.retry {
+            self.end_dependency_registration(hash);
+        }
+        outcome
+    }
+
+    fn retry_after_peer_failure_inner<I, S>(
+        &mut self,
+        hash: &str,
+        now_unix: u64,
+        peers: I,
+    ) -> BlockRequestPeerRetryOutcome
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let peers = peers.into_iter().map(Into::into).collect::<Vec<_>>();
         if peers.is_empty() {
             self.note_request_dropped(hash, now_unix);
@@ -1141,6 +1190,7 @@ impl BlockRequestTracker {
     }
 
     pub fn resolve(&mut self, hash: &str) {
+        self.end_dependency_registration(hash);
         self.pending.remove(hash);
         self.backoff_by_hash.remove(hash);
         self.not_found_by_hash.remove(hash);
@@ -1148,6 +1198,52 @@ impl BlockRequestTracker {
         self.requested_by_hash.remove(hash);
         self.request_state_by_hash.remove(hash);
         self.exhausted_hashes.remove(hash);
+    }
+
+    /// Remember the p2p registration id of a dependency request that was
+    /// just sent. Only pending requests are tracked; a newer id for the same
+    /// hash replaces the old one, which the refresh already superseded.
+    pub fn note_dependency_registration(&mut self, hash: &str, id: u64) {
+        if self.pending.contains_key(hash) {
+            self.dependency_registrations.insert(hash.to_string(), id);
+        }
+    }
+
+    /// Release ended dependency registrations synchronously, inside the
+    /// call that ends the request: the registration is gone before the
+    /// caller can reopen the hash or dispatch another answer.
+    pub fn set_registration_release(&mut self, release: RegistrationRelease) {
+        self.registration_release = Some(RegistrationReleaseSink(release));
+    }
+
+    fn end_dependency_registration(&mut self, hash: &str) {
+        let Some(id) = self.dependency_registrations.remove(hash) else {
+            return;
+        };
+        if let Some(release) = &self.registration_release {
+            (release.0)(hash, id);
+            return;
+        }
+        if self.ended_registrations.len() < MAX_ENDED_DEPENDENCY_REGISTRATIONS {
+            self.ended_registrations.insert((hash.to_string(), id));
+        } else {
+            // The registration TTL in p2p is the backstop.
+            self.ended_registrations_dropped = self.ended_registrations_dropped.saturating_add(1);
+        }
+    }
+
+    /// Registrations whose dependency request ended since the last call,
+    /// each reported once. Releasing them is safe even if the hash was
+    /// requested again: a newer registration has a different id.
+    pub fn take_ended_registrations(&mut self) -> Vec<(String, u64)> {
+        std::mem::take(&mut self.ended_registrations)
+            .into_iter()
+            .collect()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn ended_registrations_dropped(&self) -> u64 {
+        self.ended_registrations_dropped
     }
 
     pub fn pending_hashes(&self) -> Vec<String> {
@@ -1194,6 +1290,7 @@ impl BlockRequestTracker {
             };
             if req.retry_count >= self.retry_limit {
                 self.pending.remove(&hash);
+                self.end_dependency_registration(&hash);
                 result.expired.push(hash);
             } else {
                 req.retry_count = req.retry_count.saturating_add(1);
@@ -1367,6 +1464,185 @@ mod tests {
                 height,
             },
         }
+    }
+
+    #[test]
+    fn ended_registrations_cover_every_terminal_transition_once() {
+        let peers = || ["peer-a".to_string()];
+        // Each terminal transition is exercised on its own tracker, so a
+        // registration is reported only because of the transition under test.
+        let ended_after = |transition: &dyn Fn(&mut BlockRequestTracker)| {
+            let mut tracker = BlockRequestTracker::with_limits(10, 1, 8, 8);
+            assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+            tracker.note_dependency_registration("h", 7);
+            assert!(tracker.take_ended_registrations().is_empty());
+            transition(&mut tracker);
+            let ended = tracker.take_ended_registrations();
+            // Drained once: empty until the next transition.
+            assert!(tracker.take_ended_registrations().is_empty());
+            ended
+        };
+        let h = vec![("h".to_string(), 7)];
+
+        assert_eq!(ended_after(&|t| t.resolve("h")), h, "resolved");
+        assert_eq!(
+            ended_after(&|t| {
+                // retry_limit 1: the first timeout retries, the second expires.
+                assert!(t.drain_timeouts(110).expired.is_empty());
+                assert_eq!(t.drain_timeouts(140).expired, vec!["h".to_string()]);
+            }),
+            h,
+            "expired"
+        );
+        assert_eq!(
+            ended_after(&|t| assert!(!t.note_not_found("h", 101, peers()).retry)),
+            h,
+            "all peers exhausted"
+        );
+        assert_eq!(
+            ended_after(&|t| {
+                assert!(
+                    !t.note_not_found("h", 101, std::iter::empty::<String>())
+                        .retry
+                )
+            }),
+            h,
+            "no peers left"
+        );
+        assert_eq!(
+            ended_after(&|t| { assert!(!t.retry_after_timeout("h", 101, peers()).retry) }),
+            h,
+            "timed out on the only peer"
+        );
+        // A retry that is sent again keeps its registration (inherits it).
+        assert!(ended_after(&|t| {
+            assert!(t.note_not_found("h", 101, ["peer-a", "peer-b"]).retry)
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn only_dependency_registrations_are_tracked_and_ended() {
+        let mut tracker = BlockRequestTracker::with_limits(10, 2, 8, 8);
+        let peers = || ["peer-a".to_string()];
+        // High-volume resolves of blocks that were never requested, and
+        // claim-only requests without a registration, leave nothing to
+        // release.
+        for i in 0..10_000 {
+            tracker.resolve(&format!("applied-{i}"));
+        }
+        assert!(tracker.should_issue_getblock_for_peers("claim", 100, peers()));
+        tracker.resolve("claim");
+        // A registration noted for a hash that is not pending is ignored.
+        tracker.note_dependency_registration("not-pending", 1);
+        tracker.resolve("not-pending");
+        assert!(tracker.take_ended_registrations().is_empty());
+
+        // A genuine dependency registration is still released.
+        assert!(tracker.should_issue_getblock_for_peers("dep", 100, peers()));
+        tracker.note_dependency_registration("dep", 2);
+        tracker.resolve("dep");
+        assert_eq!(
+            tracker.take_ended_registrations(),
+            vec![("dep".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn ended_registrations_keep_ownership_across_reopen() {
+        let peers = || ["peer-a".to_string()];
+        // dependency -> terminal -> claim-only reopen before the drain: the
+        // ended registration is still reported, so its exemption is released.
+        let mut tracker = BlockRequestTracker::with_limits(10, 2, 8, 8);
+        assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+        tracker.note_dependency_registration("h", 1);
+        tracker.resolve("h");
+        assert!(tracker.should_issue_getblock_for_peers("h", 101, peers()));
+        assert_eq!(
+            tracker.take_ended_registrations(),
+            vec![("h".to_string(), 1)]
+        );
+        tracker.resolve("h");
+        assert!(tracker.take_ended_registrations().is_empty());
+
+        // dependency -> terminal -> new dependency before the drain: the old
+        // id is reported (p2p ignores it, the new id differs) and the new
+        // one is reported only when its own request ends.
+        let mut tracker = BlockRequestTracker::with_limits(10, 2, 8, 8);
+        assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+        tracker.note_dependency_registration("h", 1);
+        tracker.resolve("h");
+        assert!(tracker.should_issue_getblock_for_peers("h", 101, peers()));
+        tracker.note_dependency_registration("h", 2);
+        assert_eq!(
+            tracker.take_ended_registrations(),
+            vec![("h".to_string(), 1)]
+        );
+        tracker.resolve("h");
+        assert_eq!(
+            tracker.take_ended_registrations(),
+            vec![("h".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn release_sink_retires_registration_inside_the_terminal_call() {
+        use std::sync::{Arc, Mutex};
+        let peers = || ["peer-a".to_string()];
+        let released = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+        let mut tracker = BlockRequestTracker::with_limits(10, 1, 8, 8);
+        let sink = released.clone();
+        tracker.set_registration_release(Arc::new(move |hash: &str, id: u64| {
+            sink.lock().unwrap().push((hash.to_string(), id));
+        }));
+        let released_now = || std::mem::take(&mut *released.lock().unwrap());
+
+        // Each terminal transition retires the registration before it
+        // returns, so nothing can reopen the hash or dispatch an answer
+        // against it in between.
+        assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+        tracker.note_dependency_registration("h", 1);
+        assert!(!tracker.note_not_found("h", 101, peers()).retry);
+        assert_eq!(released_now(), vec![("h".to_string(), 1)]);
+
+        // Clearing the exhausted state and reopening as claim-only owns
+        // nothing, so neither step releases anything again.
+        tracker.resolve("h");
+        assert!(tracker.should_issue_getblock_for_peers("h", 200, ["peer-b"]));
+        tracker.resolve("h");
+        assert!(released_now().is_empty());
+
+        // A new dependency registration is retired by its own terminal call.
+        assert!(tracker.should_issue_getblock_for_peers("h", 300, ["peer-c"]));
+        tracker.note_dependency_registration("h", 2);
+        tracker.resolve("h");
+        assert_eq!(released_now(), vec![("h".to_string(), 2)]);
+
+        // Expiry is synchronous too, and nothing is left for the tick drain.
+        assert!(tracker.should_issue_getblock_for_peers("e", 400, peers()));
+        tracker.note_dependency_registration("e", 3);
+        assert!(tracker.drain_timeouts(410).expired.is_empty());
+        assert_eq!(tracker.drain_timeouts(440).expired, vec!["e".to_string()]);
+        assert_eq!(released_now(), vec![("e".to_string(), 3)]);
+        assert!(tracker.take_ended_registrations().is_empty());
+    }
+
+    #[test]
+    fn ended_registrations_are_bounded() {
+        let peers = || ["peer-a".to_string()];
+        let total = super::MAX_ENDED_DEPENDENCY_REGISTRATIONS + 10;
+        let mut tracker = BlockRequestTracker::with_limits(10, 2, total, total);
+        for i in 0..total {
+            let hash = format!("dep-{i}");
+            assert!(tracker.should_issue_getblock_for_peers(&hash, 100, peers()));
+            tracker.note_dependency_registration(&hash, i as u64);
+            tracker.resolve(&hash);
+        }
+        assert_eq!(tracker.ended_registrations_dropped(), 10);
+        assert_eq!(
+            tracker.take_ended_registrations().len(),
+            super::MAX_ENDED_DEPENDENCY_REGISTRATIONS
+        );
     }
 
     #[test]

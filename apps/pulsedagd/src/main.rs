@@ -2949,6 +2949,16 @@ async fn main() -> Result<()> {
                 MAX_INFLIGHT_BLOCK_REQUESTS,
                 MAX_INFLIGHT_BLOCK_REQUESTS_PER_PEER,
             );
+            if let Some(ref p2p) = p2p {
+                // Retire a dependency request's GetBlock registration in the
+                // same call that ends the request, before any reopen.
+                let p2p = p2p.clone();
+                block_requests.set_registration_release(Arc::new(move |hash: &str, id: u64| {
+                    if let Err(e) = p2p.release_generic_getblock(&hash.to_string(), id) {
+                        warn!(error = %e, block_hash = %hash, "failed releasing generic GetBlock registration");
+                    }
+                }));
+            }
             let mut fetch_scheduler =
                 DependencyAwareFetchScheduler::with_limit(MAX_FETCH_SCHEDULER_QUEUE_DEPTH);
             let mut frontier_fetch_scheduler =
@@ -3246,6 +3256,16 @@ async fn main() -> Result<()> {
                     }
                 }
 
+                // Release p2p GetBlock registrations of requests that ended
+                // since the last tick (resolved, expired, dropped or exhausted).
+                let ended_registrations = block_requests.take_ended_registrations();
+                if let Some(ref p2p) = p2p {
+                    for (hash, id) in &ended_registrations {
+                        if let Err(e) = p2p.release_generic_getblock(hash, *id) {
+                            warn!(error = %e, block_hash = %hash, "failed releasing generic GetBlock registration");
+                        }
+                    }
+                }
                 let timed_out = block_requests.drain_timeouts(now);
                 let timed_out_count = timed_out
                     .retryable
@@ -3382,7 +3402,11 @@ async fn main() -> Result<()> {
                                 let send_result = if let Some(peer) = selected_peer.as_deref() {
                                     p2p.request_block_from(peer, &hash).map(|_| ())
                                 } else {
-                                    p2p.request_block_broadcast(&hash)
+                                    p2p.request_block_for_dependency(&hash).map(|registration| {
+                                        if let Some(id) = registration {
+                                            block_requests.note_dependency_registration(&hash, id);
+                                        }
+                                    })
                                 };
                                 if let Err(e) = send_result {
                                     warn!(error = %e, block_hash = %hash, requested_peer = ?selected_peer, "failed restarting expired missing-parent GetBlock request");
@@ -3947,8 +3971,14 @@ async fn main() -> Result<()> {
                             active_peers.clone(),
                         ) {
                             if let Some(ref p2p) = p2p {
-                                if let Err(e) = p2p.request_block(&parent) {
-                                    warn!(error = %e, missing_parent = %parent, "failed issuing recovery-tick orphan-root GetBlock request");
+                                match p2p.request_block_for_dependency(&parent) {
+                                    Ok(Some(id)) => {
+                                        block_requests.note_dependency_registration(&parent, id)
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        warn!(error = %e, missing_parent = %parent, "failed issuing recovery-tick orphan-root GetBlock request");
+                                    }
                                 }
                             }
                             tick.roots_requested = tick.roots_requested.saturating_add(1);
@@ -6022,9 +6052,14 @@ async fn main() -> Result<()> {
                                         ) => p2p_handle
                                             .request_block_from(peer_id, parent)
                                             .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => {
-                                            p2p_handle.request_block(parent)
-                                        }
+                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
+                                            .request_block_for_dependency(parent)
+                                            .map(|registration| {
+                                                if let Some(id) = registration {
+                                                    block_requests
+                                                        .note_dependency_registration(parent, id);
+                                                }
+                                            }),
                                         ActivatedV2MissingParentFetchRoute::Suppressed => continue,
                                     }
                                 } else {
@@ -6556,9 +6591,14 @@ async fn main() -> Result<()> {
                                         ) => p2p_handle
                                             .request_block_from(peer_id, parent)
                                             .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => {
-                                            p2p_handle.request_block(parent)
-                                        }
+                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
+                                            .request_block_for_dependency(parent)
+                                            .map(|registration| {
+                                                if let Some(id) = registration {
+                                                    block_requests
+                                                        .note_dependency_registration(parent, id);
+                                                }
+                                            }),
                                         ActivatedV2MissingParentFetchRoute::Suppressed => {
                                             continue;
                                         }
