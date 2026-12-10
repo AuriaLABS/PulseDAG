@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use pulsedag_p2p::messages::BlockHeaderAnnouncement;
 
@@ -109,6 +110,18 @@ struct RequestBackoff {
     failures: u8,
 }
 
+/// Releases a p2p generic GetBlock registration `(hash, id)`.
+pub type RegistrationRelease = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+#[derive(Clone)]
+struct RegistrationReleaseSink(RegistrationRelease);
+
+impl std::fmt::Debug for RegistrationReleaseSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RegistrationReleaseSink")
+    }
+}
+
 /// Upper bound on ended dependency registrations awaiting release; matches
 /// the p2p registration table size.
 pub const MAX_ENDED_DEPENDENCY_REGISTRATIONS: usize = 1024;
@@ -143,9 +156,12 @@ pub struct BlockRequestTracker {
     /// p2p GetBlock registration id of each pending dependency request.
     /// Keys are always pending hashes, so this is bounded by `max_pending`.
     dependency_registrations: HashMap<String, u64>,
-    /// Registrations whose request ended (resolved, expired, dropped or
-    /// exhausted) since the last `take_ended_registrations`, so the daemon
-    /// can release them. Bounded by `MAX_ENDED_DEPENDENCY_REGISTRATIONS`.
+    /// Called synchronously when a dependency request ends, so its
+    /// registration is retired before any later reopen or answer.
+    registration_release: Option<RegistrationReleaseSink>,
+    /// Without a release sink: registrations whose request ended since the
+    /// last `take_ended_registrations`. Bounded by
+    /// `MAX_ENDED_DEPENDENCY_REGISTRATIONS`.
     ended_registrations: BTreeSet<(String, u64)>,
     ended_registrations_dropped: u64,
 }
@@ -208,6 +224,7 @@ impl BlockRequestTracker {
             reopen_reason_by_hash: HashMap::new(),
             terminal_at_unix_by_hash: HashMap::new(),
             dependency_registrations: HashMap::new(),
+            registration_release: None,
             ended_registrations: BTreeSet::new(),
             ended_registrations_dropped: 0,
         }
@@ -1192,10 +1209,21 @@ impl BlockRequestTracker {
         }
     }
 
+    /// Release ended dependency registrations synchronously, inside the
+    /// call that ends the request: the registration is gone before the
+    /// caller can reopen the hash or dispatch another answer.
+    pub fn set_registration_release(&mut self, release: RegistrationRelease) {
+        self.registration_release = Some(RegistrationReleaseSink(release));
+    }
+
     fn end_dependency_registration(&mut self, hash: &str) {
         let Some(id) = self.dependency_registrations.remove(hash) else {
             return;
         };
+        if let Some(release) = &self.registration_release {
+            (release.0)(hash, id);
+            return;
+        }
         if self.ended_registrations.len() < MAX_ENDED_DEPENDENCY_REGISTRATIONS {
             self.ended_registrations.insert((hash.to_string(), id));
         } else {
@@ -1555,6 +1583,48 @@ mod tests {
             tracker.take_ended_registrations(),
             vec![("h".to_string(), 2)]
         );
+    }
+
+    #[test]
+    fn release_sink_retires_registration_inside_the_terminal_call() {
+        use std::sync::{Arc, Mutex};
+        let peers = || ["peer-a".to_string()];
+        let released = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+        let mut tracker = BlockRequestTracker::with_limits(10, 1, 8, 8);
+        let sink = released.clone();
+        tracker.set_registration_release(Arc::new(move |hash: &str, id: u64| {
+            sink.lock().unwrap().push((hash.to_string(), id));
+        }));
+        let released_now = || std::mem::take(&mut *released.lock().unwrap());
+
+        // Each terminal transition retires the registration before it
+        // returns, so nothing can reopen the hash or dispatch an answer
+        // against it in between.
+        assert!(tracker.should_issue_getblock_for_peers("h", 100, peers()));
+        tracker.note_dependency_registration("h", 1);
+        assert!(!tracker.note_not_found("h", 101, peers()).retry);
+        assert_eq!(released_now(), vec![("h".to_string(), 1)]);
+
+        // Clearing the exhausted state and reopening as claim-only owns
+        // nothing, so neither step releases anything again.
+        tracker.resolve("h");
+        assert!(tracker.should_issue_getblock_for_peers("h", 200, ["peer-b"]));
+        tracker.resolve("h");
+        assert!(released_now().is_empty());
+
+        // A new dependency registration is retired by its own terminal call.
+        assert!(tracker.should_issue_getblock_for_peers("h", 300, ["peer-c"]));
+        tracker.note_dependency_registration("h", 2);
+        tracker.resolve("h");
+        assert_eq!(released_now(), vec![("h".to_string(), 2)]);
+
+        // Expiry is synchronous too, and nothing is left for the tick drain.
+        assert!(tracker.should_issue_getblock_for_peers("e", 400, peers()));
+        tracker.note_dependency_registration("e", 3);
+        assert!(tracker.drain_timeouts(410).expired.is_empty());
+        assert_eq!(tracker.drain_timeouts(440).expired, vec!["e".to_string()]);
+        assert_eq!(released_now(), vec![("e".to_string(), 3)]);
+        assert!(tracker.take_ended_registrations().is_empty());
     }
 
     #[test]

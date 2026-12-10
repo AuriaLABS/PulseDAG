@@ -2949,6 +2949,16 @@ async fn main() -> Result<()> {
                 MAX_INFLIGHT_BLOCK_REQUESTS,
                 MAX_INFLIGHT_BLOCK_REQUESTS_PER_PEER,
             );
+            if let Some(ref p2p) = p2p {
+                // Retire a dependency request's GetBlock registration in the
+                // same call that ends the request, before any reopen.
+                let p2p = p2p.clone();
+                block_requests.set_registration_release(Arc::new(move |hash: &str, id: u64| {
+                    if let Err(e) = p2p.release_generic_getblock(&hash.to_string(), id) {
+                        warn!(error = %e, block_hash = %hash, "failed releasing generic GetBlock registration");
+                    }
+                }));
+            }
             let mut fetch_scheduler =
                 DependencyAwareFetchScheduler::with_limit(MAX_FETCH_SCHEDULER_QUEUE_DEPTH);
             let mut frontier_fetch_scheduler =
