@@ -191,7 +191,7 @@ fn parent_confirmed_txids(chain: &ChainState, parents: &[String]) -> HashSet<Str
 /// The block a legacy template's transaction selection is sized against:
 /// the candidate with only `coinbase_txs`, using the final 64-character state
 /// root that `refresh_block_consensus_ids_with_state` writes later, so the
-/// selected block cannot exceed the consensus budget after finalization.
+/// selected block cannot exceed the budget after finalization.
 fn legacy_template_selection_base(
     parents: &[String],
     height: u64,
@@ -591,8 +591,10 @@ pub async fn post_mining_template<S: RpcStateLike>(
     )];
     let (ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
     let header_difficulty = lifecycle.difficulty;
-    // Select the dependency-ordered transactions that fit the consensus
-    // block-size budget (#1683); the rest stays in the mempool. Size the
+    // Select the dependency-ordered transactions that fit the block-size
+    // budget (#1683); the rest stays in the mempool. On the legacy v1 path
+    // the budget is local mining policy, not a consensus rule: it keeps
+    // locally built blocks within the gossip transport limit. Size the
     // base with the final 64-character state root, which
     // refresh_block_consensus_ids_with_state writes later.
     let base = legacy_template_selection_base(&parents, height, header_difficulty, &txs);

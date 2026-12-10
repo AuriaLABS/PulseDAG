@@ -1,33 +1,43 @@
-//! Consensus block-size budget for the legacy and activated-v2 block paths
-//! (#1683).
+//! Block-size budget for activated-v2 (and monetary-v3) blocks (#1683).
 //!
 //! Blocks travel over the network as `serde_json` inside a gossipsub
 //! message, and gossipsub drops any message above its `max_transmit_size`.
 //! A valid block that does not fit can be accepted by the node that mined it
-//! and never reach anyone else. This module bounds blocks in consensus so
-//! that every valid block has a wire encoding of at most
+//! and never reach anyone else. This module bounds blocks so that every
+//! block within budget has a wire encoding of at most
 //! [`MAX_BLOCK_WIRE_JSON_BYTES`], which the p2p layer uses as its message
 //! limit.
 //!
-//! A block must satisfy all of:
+//! A block within budget satisfies all of:
 //! - at most [`MAX_BLOCK_TRANSACTIONS`] transactions, coinbase included;
 //! - [`block_consensus_size`] at most [`MAX_BLOCK_CONSENSUS_BYTES`]. The size
-//!   is measured with the existing frozen canonical encodings
+//!   is that of the existing frozen canonical encodings
 //!   (`canonical_block_header_bytes`, `canonical_transaction_bytes`, the
 //!   latter for every transaction version), plus each length-prefixed txid
-//!   and the length-prefixed block hash, which JSON also carries;
+//!   and the length-prefixed block hash, which JSON also carries. It is
+//!   computed arithmetically, with checked addition, and stops as soon as
+//!   the limit is exceeded, so rejected inputs allocate nothing;
 //! - every string field is printable ASCII other than `"` and `\`
 //!   ([`is_wire_safe_string`]), so `serde_json` copies it byte for byte and
 //!   JSON size is bounded by the canonical size (see
 //!   [`MAX_BLOCK_WIRE_JSON_BYTES`]).
 //!
-//! The checks are syntactic and cheap, so they run before any other block
-//! validation. They are not gated by height: a block above these limits
-//! could never propagate on any existing network.
+//! # Version gate
+//!
+//! The rule is a consensus rule only under protocol identities for which
+//! [`block_size_budget_applies`] is true: block-header protocol version 2 or
+//! later, i.e. the activated-v2 identity and the monetary-v3 paths built on
+//! it. Those protocols have not been activated on any released network.
+//! Legacy v1 (historical) block validation does not apply it, so the
+//! accepted history of existing chains is unchanged. On legacy chains the
+//! RPC template applies the same budget only as local mining policy, so
+//! locally built templates stay within the transport limit.
+//!
+//! The limits are provisional and pending owner approval.
 
 use crate::errors::PulseError;
-use crate::tx::canonical_transaction_bytes;
-use crate::types::{canonical_block_header_bytes, Block, Transaction};
+use crate::protocol::{ProtocolActivationIdentity, BLOCK_HEADER_VERSION_V2};
+use crate::types::{Block, BlockHeader, Transaction};
 
 /// Maximum transactions per block, coinbase included. Provisional.
 pub const MAX_BLOCK_TRANSACTIONS: usize = 1024;
@@ -76,27 +86,112 @@ pub fn transaction_is_wire_safe(transaction: &Transaction) -> bool {
             .all(|output| is_wire_safe_string(&output.address))
 }
 
-fn transaction_consensus_size(transaction: &Transaction) -> usize {
-    canonical_transaction_bytes(transaction)
-        .len()
-        .saturating_add(4)
-        .saturating_add(transaction.txid.len())
+/// Canonical domain tag lengths, kept in step with `tx.rs` and `types.rs`
+/// by `arithmetic_sizes_match_the_canonical_encoders`.
+const TX_DOMAIN_LEN: usize = b"PulseDAG:tx:v1".len();
+const HEADER_DOMAIN_LEN: usize = b"PulseDAG:block-header:v1".len();
+/// u32 length prefix of a canonical string or byte field.
+const PREFIX: usize = 4;
+
+/// Running size with checked addition that gives up once `limit` is
+/// exceeded.
+struct Budget {
+    size: usize,
+    limit: usize,
+}
+
+impl Budget {
+    fn add(&mut self, bytes: usize) -> Option<()> {
+        self.size = self
+            .size
+            .checked_add(bytes)
+            .filter(|size| *size <= self.limit)?;
+        Some(())
+    }
+
+    fn add_str(&mut self, value: &str) -> Option<()> {
+        self.add(PREFIX)?;
+        self.add(value.len())
+    }
+}
+
+fn add_header(budget: &mut Budget, header: &BlockHeader) -> Option<()> {
+    budget.add(PREFIX + HEADER_DOMAIN_LEN)?;
+    budget.add(4 + 4)?; // version, parent count
+    for parent in &header.parents {
+        budget.add_str(parent)?;
+    }
+    budget.add(8 + 4 + 8)?; // timestamp, difficulty, nonce
+    budget.add_str(&header.merkle_root)?;
+    budget.add_str(&header.state_root)?;
+    budget.add(8 + 8) // blue score, height
+}
+
+fn add_transaction(budget: &mut Budget, transaction: &Transaction) -> Option<()> {
+    budget.add(PREFIX + TX_DOMAIN_LEN)?;
+    budget.add(4 + 4)?; // version, input count
+    for input in &transaction.inputs {
+        budget.add_str(&input.previous_output.txid)?;
+        budget.add(4)?; // output index
+        budget.add_str(&input.public_key)?;
+        budget.add_str(&input.signature)?;
+    }
+    budget.add(4)?; // output count
+    for output in &transaction.outputs {
+        budget.add_str(&output.address)?;
+        budget.add(8)?; // amount
+    }
+    budget.add(8 + 8)?; // fee, nonce
+    budget.add_str(&transaction.txid)
+}
+
+fn add_block(budget: &mut Budget, block: &Block) -> Option<()> {
+    add_header(budget, &block.header)?;
+    budget.add_str(&block.hash)?;
+    for transaction in &block.transactions {
+        add_transaction(budget, transaction)?;
+    }
+    Some(())
+}
+
+/// [`block_consensus_size`] if it is at most `limit`, computed without
+/// allocating and stopping at the first field that exceeds it.
+pub fn block_consensus_size_within(block: &Block, limit: usize) -> Option<usize> {
+    let mut budget = Budget { size: 0, limit };
+    add_block(&mut budget, block)?;
+    Some(budget.size)
+}
+
+fn transaction_consensus_size_within(transaction: &Transaction, limit: usize) -> Option<usize> {
+    let mut budget = Budget { size: 0, limit };
+    add_transaction(&mut budget, transaction)?;
+    Some(budget.size)
 }
 
 /// Consensus size of `block`: canonical header, length-prefixed block hash,
 /// and for each transaction its canonical bytes plus length-prefixed txid.
+/// Saturates at `usize::MAX`.
 pub fn block_consensus_size(block: &Block) -> usize {
-    canonical_block_header_bytes(&block.header)
-        .len()
-        .saturating_add(4)
-        .saturating_add(block.hash.len())
-        .saturating_add(
-            block
-                .transactions
-                .iter()
-                .map(transaction_consensus_size)
-                .fold(0usize, usize::saturating_add),
-        )
+    block_consensus_size_within(block, usize::MAX).unwrap_or(usize::MAX)
+}
+
+/// Whether the block-size budget is a consensus rule under `identity`. See
+/// the module's version-gate section.
+pub fn block_size_budget_applies(identity: &ProtocolActivationIdentity) -> bool {
+    identity.block_header_protocol_version >= BLOCK_HEADER_VERSION_V2
+}
+
+/// Apply [`validate_block_size_budget`] when [`block_size_budget_applies`]
+/// to `identity`; otherwise accept.
+pub fn validate_block_size_budget_for_protocol(
+    block: &Block,
+    identity: &ProtocolActivationIdentity,
+) -> Result<(), PulseError> {
+    if block_size_budget_applies(identity) {
+        validate_block_size_budget(block)
+    } else {
+        Ok(())
+    }
 }
 
 fn block_strings(block: &Block) -> impl Iterator<Item = &str> {
@@ -129,16 +224,15 @@ pub fn validate_block_size_budget(block: &Block) -> Result<(), PulseError> {
             block.transactions.len()
         )));
     }
+    if block_consensus_size_within(block, MAX_BLOCK_CONSENSUS_BYTES).is_none() {
+        return Err(block_size_error(format!(
+            "block consensus size exceeds maximum {MAX_BLOCK_CONSENSUS_BYTES}"
+        )));
+    }
     if let Some(field) = block_strings(block).find(|value| !is_wire_safe_string(value)) {
         let shown: String = field.chars().take(16).collect();
         return Err(block_size_error(format!(
             "block contains a string field that is not printable ASCII without quote or backslash: {shown:?}"
-        )));
-    }
-    let size = block_consensus_size(block);
-    if size > MAX_BLOCK_CONSENSUS_BYTES {
-        return Err(block_size_error(format!(
-            "block consensus size {size} exceeds maximum {MAX_BLOCK_CONSENSUS_BYTES}"
         )));
     }
     Ok(())
@@ -156,10 +250,14 @@ pub fn block_budget_prefix_len(base: &Block, candidates: &[Transaction]) -> usiz
     for (index, transaction) in candidates.iter().enumerate() {
         let wire_safe = transaction_is_wire_safe(transaction);
         let count = base.transactions.len().saturating_add(index);
-        let next_size = size.saturating_add(transaction_consensus_size(transaction));
-        if !wire_safe || count >= MAX_BLOCK_TRANSACTIONS || next_size > MAX_BLOCK_CONSENSUS_BYTES {
+        let next_size = MAX_BLOCK_CONSENSUS_BYTES
+            .checked_sub(size)
+            .and_then(|room| transaction_consensus_size_within(transaction, room))
+            .map(|added| size + added);
+        let Some(next_size) = next_size.filter(|_| wire_safe && count < MAX_BLOCK_TRANSACTIONS)
+        else {
             return index;
-        }
+        };
         size = next_size;
     }
     candidates.len()
@@ -187,10 +285,16 @@ pub fn select_within_block_budget(base: &Block, candidates: &[Transaction]) -> V
             skipped.insert(transaction.txid.as_str());
             continue;
         }
-        let next_size = size.saturating_add(transaction_consensus_size(transaction));
-        if count >= MAX_BLOCK_TRANSACTIONS || next_size > MAX_BLOCK_CONSENSUS_BYTES {
+        if count >= MAX_BLOCK_TRANSACTIONS {
             break;
         }
+        let Some(added) = MAX_BLOCK_CONSENSUS_BYTES
+            .checked_sub(size)
+            .and_then(|room| transaction_consensus_size_within(transaction, room))
+        else {
+            break;
+        };
+        let next_size = size + added;
         count += 1;
         size = next_size;
         selected.push(transaction.clone());
@@ -201,7 +305,71 @@ pub fn select_within_block_budget(base: &Block, candidates: &[Transaction]) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{BlockHeader, OutPoint, TxInput, TxOutput};
+    use crate::tx::canonical_transaction_bytes;
+    use crate::types::{canonical_block_header_bytes, OutPoint, TxInput, TxOutput};
+
+    /// Reference size from the allocating canonical encoders.
+    fn transaction_consensus_size(transaction: &Transaction) -> usize {
+        canonical_transaction_bytes(transaction).len() + 4 + transaction.txid.len()
+    }
+
+    fn reference_block_size(block: &Block) -> usize {
+        canonical_block_header_bytes(&block.header).len()
+            + 4
+            + block.hash.len()
+            + block
+                .transactions
+                .iter()
+                .map(transaction_consensus_size)
+                .sum::<usize>()
+    }
+
+    #[test]
+    fn arithmetic_sizes_match_the_canonical_encoders() {
+        let mut header = header();
+        for parents in [0usize, 1, 7] {
+            header.parents = (0..parents).map(|i| format!("{i:064x}")).collect();
+            for shape in [(0, 0, 0), (1, 1, 0), (1, 2, 40), (5, 3, 300), (0, 9, 1)] {
+                let mut candidate =
+                    block((0..4).map(|i| tx(i, shape.0, shape.1, shape.2)).collect());
+                candidate.header = header.clone();
+                let expected = reference_block_size(&candidate);
+                assert_eq!(
+                    block_consensus_size(&candidate),
+                    expected,
+                    "{parents} {shape:?}"
+                );
+                assert_eq!(
+                    block_consensus_size_within(&candidate, expected),
+                    Some(expected)
+                );
+                assert_eq!(block_consensus_size_within(&candidate, expected - 1), None);
+                for transaction in &candidate.transactions {
+                    assert_eq!(
+                        transaction_consensus_size_within(transaction, usize::MAX),
+                        Some(transaction_consensus_size(transaction))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn budget_applies_only_from_block_header_protocol_v2() {
+        let state = crate::genesis::init_chain_state("pulsedag-testnet".into());
+        let legacy = crate::ProtocolActivationIdentity::legacy_from_state(&state);
+        let activated = crate::ProtocolActivationIdentity::activated_v2(
+            state.chain_id.clone(),
+            state.dag.genesis_hash.clone(),
+            crate::GHOSTDAG_V1_ORDERING_VERSION,
+        );
+        assert!(!block_size_budget_applies(&legacy));
+        assert!(block_size_budget_applies(&activated));
+        let mut over = block(vec![tx(0, 1, 1, 8)]);
+        over.transactions[0].outputs[0].address.push('"');
+        assert!(validate_block_size_budget_for_protocol(&over, &legacy).is_ok());
+        assert!(validate_block_size_budget_for_protocol(&over, &activated).is_err());
+    }
 
     fn header() -> BlockHeader {
         BlockHeader {
@@ -500,10 +668,16 @@ mod tests {
         }
     }
 
-    /// The budget is enforced by every live block validation path, before
-    /// any check that needs chain context.
+    fn is_budget_rejection(result: &Result<(), PulseError>) -> bool {
+        matches!(result, Err(PulseError::InvalidBlock(message))
+            if message.contains("maximum") || message.contains("printable ASCII"))
+    }
+
+    /// The budget is enforced by every activated-v2 block validation path
+    /// (shared by the monetary-v3 paths), before any check that needs chain
+    /// context, and is not applied by legacy v1 validation.
     #[test]
-    fn every_live_validation_path_enforces_the_budget() {
+    fn budget_is_enforced_by_activated_v2_paths_and_not_by_legacy_v1() {
         let legacy_state = crate::genesis::init_chain_state("pulsedag-testnet".into());
         let v2_state = crate::genesis::init_chain_state("pulsedag-testnet-v2".into());
         let identity = crate::ProtocolActivationIdentity::activated_v2(
@@ -516,12 +690,14 @@ mod tests {
                 .map(|i| tx(i, 0, 0, 0))
                 .collect(),
         );
+        let too_large = block(vec![tx(0, 1, 1, MAX_BLOCK_CONSENSUS_BYTES)]);
         let mut unsafe_string = block(vec![tx(0, 1, 1, 8)]);
         unsafe_string.transactions[0].outputs[0].address.push('"');
-        for candidate in [&too_many, &unsafe_string] {
-            assert_budget_rejection(
-                crate::validation::validate_block(candidate, &legacy_state),
-                "legacy validate_block",
+        for candidate in [&too_many, &too_large, &unsafe_string] {
+            let legacy = crate::validation::validate_block(candidate, &legacy_state);
+            assert!(
+                !is_budget_rejection(&legacy),
+                "legacy v1 applied the budget: {legacy:?}"
             );
             assert_budget_rejection(
                 crate::network_block_v2::validate_network_block_envelope(
@@ -538,22 +714,204 @@ mod tests {
         }
     }
 
+    mod monetary_v3 {
+        use super::*;
+        use crate::{
+            accept::AcceptSource, build_monetary_mining_template_v3, compute_block_hash_v2,
+            compute_txid_v2, current_ts, finalize_monetary_mining_template_v3,
+            genesis_v3::init_chain_state_v3, monetary_v3::MonetaryCadenceSegment,
+            network_block_v2::ActivatedV2P2pDisposition, ordering_v2::GHOSTDAG_V1_ORDERING_VERSION,
+            ChainState, ProtocolActivationIdentity, TRANSACTION_VERSION_V2,
+        };
+
+        const ONE_SECOND: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
+            activation_score: 0,
+            target_interval_ns: 1_000_000_000,
+        }];
+
+        fn setup(name: &str) -> (ChainState, ProtocolActivationIdentity, u64) {
+            let frozen_ts = current_ts().saturating_sub(10).max(1);
+            let state = init_chain_state_v3(name.into(), frozen_ts).unwrap();
+            let identity = ProtocolActivationIdentity::activated_v2(
+                state.chain_id.clone(),
+                state.dag.genesis_hash.clone(),
+                GHOSTDAG_V1_ORDERING_VERSION,
+            );
+            let timestamp = state.dag.blocks[&state.dag.genesis_hash]
+                .header
+                .timestamp
+                .saturating_add(1);
+            (state, identity, timestamp)
+        }
+
+        fn ordinary(i: u64, chain_id: &str) -> Transaction {
+            let mut transaction = tx(i, 1, 2, 64);
+            transaction.version = TRANSACTION_VERSION_V2;
+            transaction.fee = 1;
+            transaction.txid = compute_txid_v2(&transaction, chain_id).unwrap();
+            transaction
+        }
+
+        /// A finalized v3 candidate (valid reward claim, real roots and
+        /// hash) with `extra` ordinary transactions appended after the fact.
+        fn over_budget_candidate(
+            state: &ChainState,
+            identity: &ProtocolActivationIdentity,
+            timestamp: u64,
+        ) -> Block {
+            let template = build_monetary_mining_template_v3(
+                state,
+                identity,
+                &ONE_SECOND,
+                "pulse1monetaryminer",
+                1,
+                timestamp,
+                vec![],
+            )
+            .unwrap();
+            let mut block =
+                finalize_monetary_mining_template_v3(state, identity, &ONE_SECOND, &template)
+                    .unwrap()
+                    .block;
+            block.transactions.extend(
+                (0..MAX_BLOCK_TRANSACTIONS as u64).map(|i| ordinary(i, &identity.chain_id)),
+            );
+            block.header.merkle_root = crate::types::compute_merkle_root(&block.transactions);
+            block.hash = compute_block_hash_v2(&block.header, &identity.chain_id).unwrap();
+            block
+        }
+
+        #[test]
+        fn monetary_v3_template_selection_stays_within_the_budget() {
+            let (state, identity, timestamp) = setup("monetary-v3-block-budget-template");
+            let candidates: Vec<_> = (0..3_000)
+                .map(|i| ordinary(i, &identity.chain_id))
+                .collect();
+            let template = build_monetary_mining_template_v3(
+                &state,
+                &identity,
+                &ONE_SECOND,
+                "pulse1monetaryminer",
+                1,
+                timestamp,
+                candidates.clone(),
+            )
+            .unwrap();
+            let included = template.transactions.len() - 1;
+            assert!(included > 0 && included < candidates.len(), "{included}");
+            let txids =
+                |txs: &[Transaction]| txs.iter().map(|t| t.txid.clone()).collect::<Vec<_>>();
+            assert_eq!(
+                txids(&template.transactions[1..]),
+                txids(&candidates[..included])
+            );
+            assert_eq!(template.eligible_fees_atoms, included as u64);
+            // The block finalized from this template, with real-length roots
+            // and hash, is within budget; one more transaction would not be.
+            let mut block = Block {
+                hash: String::new(),
+                header: BlockHeader {
+                    version: crate::protocol::BLOCK_HEADER_VERSION_V2,
+                    parents: template.parents.clone(),
+                    timestamp,
+                    difficulty: template.difficulty,
+                    nonce: u64::MAX,
+                    merkle_root: template.merkle_root.clone(),
+                    state_root: "ab".repeat(32),
+                    blue_score: template.blue_score,
+                    height: template.height,
+                },
+                transactions: template.transactions.clone(),
+            };
+            block.hash = compute_block_hash_v2(&block.header, &identity.chain_id).unwrap();
+            validate_block_size_budget(&block).unwrap();
+            block.transactions.push(candidates[included].clone());
+            assert!(validate_block_size_budget(&block).is_err());
+        }
+
+        #[test]
+        fn monetary_v3_mined_submission_rejects_over_budget_blocks_before_persisting() {
+            let (mut state, identity, timestamp) = setup("monetary-v3-block-budget-mined");
+            let block = over_budget_candidate(&state, &identity, timestamp);
+            let before = bincode::serialize(&state).unwrap();
+            let mut persisted = false;
+            let error = crate::accept_monetary_v3_mined_block_atomically(
+                block,
+                &mut state,
+                AcceptSource::Rpc,
+                &identity,
+                &ONE_SECOND,
+                |_, _| {
+                    persisted = true;
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("maximum"), "{error}");
+            assert!(!persisted);
+            assert_eq!(bincode::serialize(&state).unwrap(), before);
+        }
+
+        #[test]
+        fn monetary_v3_p2p_paths_reject_over_budget_blocks() {
+            let (mut state, identity, timestamp) = setup("monetary-v3-block-budget-p2p");
+            let block = over_budget_candidate(&state, &identity, timestamp);
+            match crate::preflight_monetary_v3_p2p_block(&block, &state, &identity, &ONE_SECOND) {
+                ActivatedV2P2pDisposition::Rejected(
+                    crate::accept::BlockAcceptanceResult::Malformed,
+                ) => {}
+                other => panic!("expected a malformed-block rejection, got {other:?}"),
+            }
+            let error =
+                crate::prepare_monetary_v3_p2p_block_state(&block, &state, &identity, &ONE_SECOND)
+                    .unwrap_err();
+            assert!(error.to_string().contains("maximum"), "{error}");
+            let before = bincode::serialize(&state).unwrap();
+            let accepted = crate::accept_monetary_v3_p2p_block_atomically(
+                block,
+                &mut state,
+                AcceptSource::P2p,
+                &identity,
+                &ONE_SECOND,
+                |_, _| panic!("over-budget block persisted"),
+                |_| panic!("over-budget block broadcast"),
+            )
+            .unwrap();
+            assert_eq!(
+                accepted.result,
+                crate::accept::BlockAcceptanceResult::Malformed
+            );
+            assert!(!accepted.persisted && !accepted.broadcast);
+            assert_eq!(bincode::serialize(&state).unwrap(), before);
+        }
+    }
+
     #[test]
-    fn mempool_never_admits_transactions_no_block_can_contain() {
-        use crate::accept::{accept_transaction_with_result, AcceptSource, TxAcceptanceResult};
+    fn protocol_mempool_never_admits_transactions_no_block_can_contain() {
+        use crate::accept::{
+            accept_transaction_with_result, accept_transaction_with_result_for_protocol,
+            AcceptSource, TxAcceptanceResult,
+        };
         let mut state = crate::genesis::init_chain_state("pulsedag-testnet".into());
-        // Unfunded, so a wire-safe version would be kept as an orphan; the
-        // unsafe one must not be kept anywhere.
+        let identity = crate::ProtocolActivationIdentity::activated_v2(
+            state.chain_id.clone(),
+            state.dag.genesis_hash.clone(),
+            crate::GHOSTDAG_V1_ORDERING_VERSION,
+        );
         let mut unsafe_tx = tx(7, 1, 1, 8);
+        unsafe_tx.version = crate::TRANSACTION_VERSION_V2;
         unsafe_tx.outputs[0].address.push('"');
-        unsafe_tx.txid = crate::tx::compute_txid(&unsafe_tx);
-        let result =
-            accept_transaction_with_result(unsafe_tx.clone(), &mut state, AcceptSource::P2p);
+        unsafe_tx.txid = crate::tx::compute_txid_v2(&unsafe_tx, &identity.chain_id).unwrap();
+        let result = accept_transaction_with_result_for_protocol(
+            unsafe_tx.clone(),
+            &mut state,
+            AcceptSource::P2p,
+            &identity,
+        );
         assert!(
-            matches!(
-                result,
-                TxAcceptanceResult::Invalid(_) | TxAcceptanceResult::Rejected(_)
-            ),
+            matches!(&result, TxAcceptanceResult::Invalid(reason) | TxAcceptanceResult::Rejected(reason)
+                if reason.contains("printable ASCII")),
             "{result:?}"
         );
         assert!(!state.mempool.transactions.contains_key(&unsafe_tx.txid));
@@ -562,10 +920,16 @@ mod tests {
             .orphan_transactions
             .contains_key(&unsafe_tx.txid));
 
-        let mut safe_tx = tx(8, 1, 1, 8);
-        safe_tx.txid = crate::tx::compute_txid(&safe_tx);
-        let result = accept_transaction_with_result(safe_tx, &mut state, AcceptSource::P2p);
-        assert!(matches!(result, TxAcceptanceResult::Orphan), "{result:?}");
+        // Legacy v1 admission is unchanged by the budget.
+        let mut legacy_tx = tx(8, 1, 1, 8);
+        legacy_tx.outputs[0].address.push('"');
+        legacy_tx.txid = crate::tx::compute_txid(&legacy_tx);
+        let result = accept_transaction_with_result(legacy_tx, &mut state, AcceptSource::P2p);
+        assert!(
+            !matches!(&result, TxAcceptanceResult::Invalid(reason) | TxAcceptanceResult::Rejected(reason)
+                if reason.contains("printable ASCII")),
+            "{result:?}"
+        );
     }
 
     #[test]
