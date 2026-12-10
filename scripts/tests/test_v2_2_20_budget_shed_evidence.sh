@@ -8,7 +8,8 @@ SCRIPT="$ROOT_DIR/scripts/v2_2_20_private_5n_4m_rehearsal.sh"
 
 # Load only the function under test; the script itself runs a rehearsal.
 eval "$(awk '/^budget_shed_node_json\(\)\{/,/^}/' "$SCRIPT")"
-declare -F budget_shed_node_json >/dev/null
+eval "$(awk '/^generic_getblock_counters_json\(\)\{/,/^}/' "$SCRIPT")"
+declare -F budget_shed_node_json generic_getblock_counters_json >/dev/null
 
 check(){
   local expected="$1"; shift
@@ -39,15 +40,29 @@ jq -e '.shed_delta_during_quiescence == 4 and .pre_quiescence_shed_total == 3
 out="$(budget_shed_node_json n1 9 2 0 0 0 1)"
 jq -e '.shed_delta_during_quiescence == null' <<<"$out" >/dev/null
 
-# Generic GetBlock registration counters are passed through as reported;
-# absent or malformed input becomes null and never changes the assessment.
-out="$(budget_shed_node_json n2 3 7 2 0 0 1 \
-  '{"registered_total":5,"exempt_answers_total":3,"released_total":2,"registrations_live":0}')"
-jq -e '.assessment == "shed_recovered" and .generic_getblock.exempt_answers_total == 3
-  and .generic_getblock.registrations_live == 0' <<<"$out" >/dev/null
+# Generic GetBlock registration counters: pre/post samples, strict schema,
+# deltas only when comparable. Never changes the assessment.
+c(){ printf '{"registrations_committed_total":%s,"registrations_consumed_total":%s,"exempt_saturated_deliveries_total":%s,"released_total":%s,"registrations_held":%s}' "$@"; }
+out="$(budget_shed_node_json n2 3 7 2 0 0 1 "$(c 5 3 1 2 0)" "$(c 9 6 4 3 1)")"
+jq -e '.assessment == "shed_recovered" and .generic_getblock.status == "observed"
+  and .generic_getblock.delta_during_quiescence == {"registrations_committed_total":4,
+    "registrations_consumed_total":3,"exempt_saturated_deliveries_total":3,"released_total":1}
+  and .generic_getblock.post_quiescence.registrations_held == 1' <<<"$out" >/dev/null
+# A counter that went down means a restart: inconclusive, no delta.
+out="$(budget_shed_node_json n2 3 7 2 0 0 1 "$(c 5 3 1 2 0)" "$(c 9 2 4 3 0)")"
+jq -e '.generic_getblock.status == "inconclusive" and .generic_getblock.reason == "reset"
+  and .generic_getblock.delta_during_quiescence == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null
+# A held gauge going down is not a reset.
+out="$(budget_shed_node_json n2 3 7 2 0 0 1 "$(c 5 3 1 2 4)" "$(c 5 3 1 2 0)")"
+jq -e '.generic_getblock.status == "observed"' <<<"$out" >/dev/null
+# Missing samples, missing fields, negative, fractional or string values.
+for bad in "" "null" "not-json" '{"registrations_committed_total":1}' "$(c -1 0 0 0 0)" "$(c 1.5 0 0 0 0)" "$(c '"3"' 0 0 0 0)"; do
+  out="$(budget_shed_node_json n2 3 7 2 0 0 1 "$(c 1 1 1 1 1)" "$bad")"
+  jq -e '.generic_getblock.status == "inconclusive" and .generic_getblock.reason == "missing"
+    and .generic_getblock.post_quiescence == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null || {
+    echo "expected missing for post sample: $bad" >&2; echo "$out" >&2; exit 1; }
+done
 out="$(budget_shed_node_json n2 3 7 2 0 0 1)"
-jq -e '.generic_getblock == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null
-out="$(budget_shed_node_json n2 3 7 2 0 0 1 'not-json')"
-jq -e '.generic_getblock == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null
+jq -e '.generic_getblock.status == "inconclusive" and .generic_getblock.reason == "missing"' <<<"$out" >/dev/null
 
 echo "PASS: budget shed evidence classification"

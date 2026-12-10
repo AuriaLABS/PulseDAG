@@ -640,15 +640,25 @@ pub struct P2pStatus {
     /// New inbound blocks dropped because the network-wide unique-block
     /// budget for the current window was exhausted.
     pub inbound_unique_block_budget_shed_total: u64,
-    /// Dependency GetBlock registrations created (refreshes included).
-    pub generic_getblock_registered_total: u64,
-    /// Registrations consumed by a content-bound generic answer, which then
-    /// bypassed the inbound block budget.
-    pub generic_getblock_exempt_answers_total: u64,
+    /// Dependency GetBlock registrations committed: the GetBlock was queued
+    /// and the registration kept (refreshes included). A failed send counts
+    /// nothing, although it still consumes a registration id.
+    pub generic_getblock_registrations_committed_total: u64,
+    /// Registrations consumed by a content-bound generic answer for the
+    /// requested hash. Counted at consumption, before duplicate suppression
+    /// and regardless of the budget, so it is not a delivery count.
+    pub generic_getblock_registrations_consumed_total: u64,
+    /// Non-duplicate answers delivered to the node through the registration
+    /// exemption while the ordinary unique-block budget window was
+    /// exhausted, i.e. answers the budget alone would have shed. Observed
+    /// only: the budget is not touched.
+    pub generic_getblock_exempt_saturated_deliveries_total: u64,
     /// Registrations retired because their request ended.
     pub generic_getblock_released_total: u64,
-    /// Registrations currently held (expired entries are pruned lazily).
-    pub generic_getblock_registrations_live: u64,
+    /// Registrations held right now. Expired entries are pruned lazily, so
+    /// this can include registrations past their TTL; it is not a count of
+    /// live requests.
+    pub generic_getblock_registrations_held: u64,
 }
 
 pub trait P2pHandle: Send + Sync {
@@ -1190,7 +1200,9 @@ struct InnerState {
     generic_getblock_registrations: HashMap<String, GenericGetblockRegistration>,
     generic_getblock_next_registration_id: u64,
     generic_getblock_released_total: u64,
-    generic_getblock_exempt_answers_total: u64,
+    generic_getblock_registrations_committed_total: u64,
+    generic_getblock_registrations_consumed_total: u64,
+    generic_getblock_exempt_saturated_deliveries_total: u64,
     // Identity allocator: never decrease on outbound queue rejection.
     peer_addressed_getblock_local_sequence: u64,
     getblock_responses_correlated_total: u64,
@@ -2029,10 +2041,14 @@ impl P2pHandle for MemoryP2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
-            generic_getblock_registered_total: inner.generic_getblock_next_registration_id,
-            generic_getblock_exempt_answers_total: inner.generic_getblock_exempt_answers_total,
+            generic_getblock_registrations_committed_total: inner
+                .generic_getblock_registrations_committed_total,
+            generic_getblock_registrations_consumed_total: inner
+                .generic_getblock_registrations_consumed_total,
+            generic_getblock_exempt_saturated_deliveries_total: inner
+                .generic_getblock_exempt_saturated_deliveries_total,
             generic_getblock_released_total: inner.generic_getblock_released_total,
-            generic_getblock_registrations_live: inner.generic_getblock_registrations.len() as u64,
+            generic_getblock_registrations_held: inner.generic_getblock_registrations.len() as u64,
         })
     }
 }
@@ -4016,6 +4032,15 @@ fn inbound_block_recently_seen(state: &InnerState, id: &str, now: u64) -> bool {
         .is_some_and(|entry| now.saturating_sub(entry.last_seen_unix) <= MESSAGE_DEDUP_WINDOW_SECS)
 }
 
+/// Whether the current unique-block budget window is exhausted, without
+/// touching it. A window that has already elapsed is not exhausted: the next
+/// admission would reset it.
+fn unique_block_budget_window_exhausted(state: &InnerState, now: u64) -> bool {
+    now.saturating_sub(state.inbound_unique_block_window_started_unix)
+        < INBOUND_UNIQUE_BLOCK_WINDOW_SECS
+        && state.inbound_unique_block_window_count >= INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW
+}
+
 /// Admit one new inbound block against the network-wide unique-block budget.
 ///
 /// Duplicates never reach this (the caller checks first), so blocks re-gossiped
@@ -5983,6 +6008,9 @@ fn dispatch_network_message_with_transport_peer(
                     return;
                 }
                 let id = message_id_for_block(&block);
+                // Set when this answer is delivered only because of a generic
+                // registration while the ordinary budget was exhausted.
+                let mut exempt_saturated_delivery = false;
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
                     let mut correlated_request = false;
@@ -6022,6 +6050,8 @@ fn dispatch_network_message_with_transport_peer(
                     // by broadcast. Other generic and unsolicited BlockData
                     // is sender-controlled and stays budgeted.
                     let now = now_unix();
+                    // Read before admission, which may change the window.
+                    let budget_exhausted = unique_block_budget_window_exhausted(&guard, now);
                     let requested_generic = !correlated_request
                         && request_hash.as_ref() == Some(&block.hash)
                         && generic_getblock_recently_requested(&guard, &block.hash, now)
@@ -6037,8 +6067,8 @@ fn dispatch_network_message_with_transport_peer(
                         // One response satisfies the request; later copies
                         // from other peers are duplicates.
                         guard.generic_getblock_registrations.remove(&block.hash);
-                        guard.generic_getblock_exempt_answers_total = guard
-                            .generic_getblock_exempt_answers_total
+                        guard.generic_getblock_registrations_consumed_total = guard
+                            .generic_getblock_registrations_consumed_total
                             .saturating_add(1);
                     }
                     let duplicate_block = !mark_inbound_block_seen(
@@ -6057,6 +6087,7 @@ fn dispatch_network_message_with_transport_peer(
                             return;
                         }
                     }
+                    exempt_saturated_delivery = requested_generic && budget_exhausted;
                     guard.inbound_messages += 1;
                     guard.last_message_kind = Some("block-data".into());
                     if let Some(peer) = source_peer {
@@ -6075,10 +6106,19 @@ fn dispatch_network_message_with_transport_peer(
                     }
                 }
                 let direct_peer = transport_peer.or(source_peer);
-                let _ = inbound_tx.send(InboundEvent::Block {
-                    peer_id: direct_peer.map(str::to_string),
-                    block,
-                });
+                let delivered = inbound_tx
+                    .send(InboundEvent::Block {
+                        peer_id: direct_peer.map(str::to_string),
+                        block,
+                    })
+                    .is_ok();
+                if delivered && exempt_saturated_delivery {
+                    if let Ok(mut guard) = inner.lock() {
+                        guard.generic_getblock_exempt_saturated_deliveries_total = guard
+                            .generic_getblock_exempt_saturated_deliveries_total
+                            .saturating_add(1);
+                    }
+                }
             } else {
                 let mut deliver_missing = request_id.is_none();
                 if let Some(request_id_ref) = request_id.as_ref() {
@@ -8190,7 +8230,13 @@ impl Libp2pHandle {
             return Err(PulseError::Internal(format!("p2p send failed: {error}")));
         }
         inner.getblock_requests_sent_total = inner.getblock_requests_sent_total.saturating_add(1);
-        Ok(registration.and_then(|(_, id)| id))
+        let committed = registration.and_then(|(_, id)| id);
+        if committed.is_some() {
+            inner.generic_getblock_registrations_committed_total = inner
+                .generic_getblock_registrations_committed_total
+                .saturating_add(1);
+        }
+        Ok(committed)
     }
 
     fn queue_sync_message(&self, msg: OutboundMessage, kind: &str) -> Result<(), PulseError> {
@@ -9079,10 +9125,14 @@ impl P2pHandle for Libp2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
-            generic_getblock_registered_total: inner.generic_getblock_next_registration_id,
-            generic_getblock_exempt_answers_total: inner.generic_getblock_exempt_answers_total,
+            generic_getblock_registrations_committed_total: inner
+                .generic_getblock_registrations_committed_total,
+            generic_getblock_registrations_consumed_total: inner
+                .generic_getblock_registrations_consumed_total,
+            generic_getblock_exempt_saturated_deliveries_total: inner
+                .generic_getblock_exempt_saturated_deliveries_total,
             generic_getblock_released_total: inner.generic_getblock_released_total,
-            generic_getblock_registrations_live: inner.generic_getblock_registrations.len() as u64,
+            generic_getblock_registrations_held: inner.generic_getblock_registrations.len() as u64,
         })
     }
 }
@@ -12070,20 +12120,22 @@ mod inventory_tests {
         assert!(requested_at(&inner, &other.hash).is_none());
     }
 
+    fn telemetry(handle: &Libp2pHandle) -> (u64, u64, u64, u64, u64) {
+        let status = handle.status().expect("status");
+        (
+            status.generic_getblock_registrations_committed_total,
+            status.generic_getblock_registrations_consumed_total,
+            status.generic_getblock_exempt_saturated_deliveries_total,
+            status.generic_getblock_released_total,
+            status.generic_getblock_registrations_held,
+        )
+    }
+
     #[test]
     fn generic_getblock_registration_telemetry_tracks_lifecycle() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let (handle, _outbound_rx) = test_handle(&inner);
-        let counters = || {
-            let status = handle.status().expect("status");
-            (
-                status.generic_getblock_registered_total,
-                status.generic_getblock_exempt_answers_total,
-                status.generic_getblock_released_total,
-                status.generic_getblock_registrations_live,
-            )
-        };
-        assert_eq!(counters(), (0, 0, 0, 0));
+        assert_eq!(telemetry(&handle), (0, 0, 0, 0, 0));
 
         let answered = canonical_block(40);
         let released = canonical_block(41);
@@ -12097,17 +12149,112 @@ mod inventory_tests {
             .request_block_for_dependency(&released.hash)
             .expect("send")
             .expect("registered");
-        // Claim-only requests are not counted as registrations.
-        assert_eq!(counters(), (2, 0, 0, 2));
+        // Claim-only requests are not registrations.
+        assert_eq!(telemetry(&handle), (2, 0, 0, 0, 2));
 
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
         assert!(dispatch_generic(&inner, &answered).is_some());
-        assert_eq!(counters(), (2, 1, 0, 1));
+        assert_eq!(telemetry(&handle), (2, 1, 1, 0, 1));
 
         handle
             .release_generic_getblock(&released.hash, id)
             .expect("release");
-        assert_eq!(counters(), (2, 1, 1, 0));
+        assert_eq!(telemetry(&handle), (2, 1, 1, 1, 0));
+    }
+
+    #[test]
+    fn committed_registrations_exclude_failed_sends() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let refreshed = canonical_block(43);
+        handle
+            .request_block_for_dependency(&refreshed.hash)
+            .expect("send");
+        let closed = closed_handle(&inner);
+        // Failed refresh of a held registration, and failed new registration.
+        assert!(closed
+            .request_block_for_dependency(&refreshed.hash)
+            .is_err());
+        assert!(closed
+            .request_block_for_dependency(&canonical_block(44).hash)
+            .is_err());
+        let (committed, _, _, _, held) = telemetry(&handle);
+        assert_eq!((committed, held), (1, 1));
+        // The id allocator still moved: ids stay monotonic across failures.
+        assert!(inner.lock().unwrap().generic_getblock_next_registration_id >= 3);
+    }
+
+    #[test]
+    fn saturated_exempt_delivery_counts_only_delivered_nonduplicate_answers_under_exhaustion() {
+        // Unsaturated: consumed, delivered, but the budget alone would have
+        // admitted it, so it is not a saturated exempt delivery.
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let block = canonical_block(45);
+        handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send");
+        pin_unique_block_window(&inner, 0);
+        assert!(dispatch_generic(&inner, &block).is_some());
+        assert_eq!(telemetry(&handle).1, 1);
+        assert_eq!(telemetry(&handle).2, 0);
+
+        // Saturated and delivered: counted once.
+        let block = canonical_block(46);
+        handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send");
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let used_before = inner.lock().unwrap().inbound_unique_block_window_count;
+        assert!(dispatch_generic(&inner, &block).is_some());
+        assert_eq!(telemetry(&handle).2, 1);
+        // Observing did not change the budget.
+        assert_eq!(
+            inner.lock().unwrap().inbound_unique_block_window_count,
+            used_before
+        );
+
+        // Saturated duplicate: the registration is consumed, but the answer
+        // is suppressed as a duplicate, so it is not a delivery.
+        let block = canonical_block(47);
+        assert!(
+            dispatch_generic(&inner, &block).is_none(),
+            "shed: not requested"
+        );
+        handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send");
+        {
+            let mut guard = inner.lock().unwrap();
+            let id = message_id_for_block(&block);
+            assert!(mark_inbound_block_seen(
+                &mut guard,
+                id,
+                block.hash.clone(),
+                None,
+                now_unix()
+            ));
+        }
+        assert!(dispatch_generic(&inner, &block).is_none());
+        assert_eq!(telemetry(&handle).1, 3);
+        assert_eq!(telemetry(&handle).2, 1);
+
+        // Saturated but the node's inbound channel is closed: not delivered.
+        let block = canonical_block(48);
+        handle
+            .request_block_for_dependency(&block.hash)
+            .expect("send");
+        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        drop(inbound_rx);
+        dispatch_network_message(
+            "testnet",
+            &generic_block_data_wire(&block),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        assert_eq!(telemetry(&handle).1, 4);
+        assert_eq!(telemetry(&handle).2, 1);
     }
 
     #[test]

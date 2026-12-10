@@ -621,20 +621,24 @@ pub async fn get_p2p_status<S: RpcStateLike>(
             );
             for (key, value) in [
                 (
-                    "generic_getblock_registered_total",
-                    status.generic_getblock_registered_total,
+                    "generic_getblock_registrations_committed_total",
+                    status.generic_getblock_registrations_committed_total,
                 ),
                 (
-                    "generic_getblock_exempt_answers_total",
-                    status.generic_getblock_exempt_answers_total,
+                    "generic_getblock_registrations_consumed_total",
+                    status.generic_getblock_registrations_consumed_total,
+                ),
+                (
+                    "generic_getblock_exempt_saturated_deliveries_total",
+                    status.generic_getblock_exempt_saturated_deliveries_total,
                 ),
                 (
                     "generic_getblock_released_total",
                     status.generic_getblock_released_total,
                 ),
                 (
-                    "generic_getblock_registrations_live",
-                    status.generic_getblock_registrations_live,
+                    "generic_getblock_registrations_held",
+                    status.generic_getblock_registrations_held,
                 ),
             ] {
                 payload.insert(key.into(), serde_json::json!(value));
