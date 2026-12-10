@@ -164,8 +164,7 @@ pub fn build_activated_v2_mining_template(
         &identity.chain_id,
     )?;
     crate::block_size::validate_block_size_budget(&base)?;
-    let mut selected = spec.transactions;
-    selected.truncate(crate::block_size::block_budget_prefix_len(&base, &selected));
+    let selected = crate::block_size::select_within_block_budget(&base, &spec.transactions);
 
     let reward = candidate_reward(height, &selected)?;
     let coinbase = build_coinbase_transaction_v2(

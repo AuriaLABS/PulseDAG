@@ -188,6 +188,22 @@ fn parent_confirmed_txids(chain: &ChainState, parents: &[String]) -> HashSet<Str
         .collect()
 }
 
+/// The block a legacy template's transaction selection is sized against:
+/// the candidate with only `coinbase_txs`, using the final 64-character state
+/// root that `refresh_block_consensus_ids_with_state` writes later, so the
+/// selected block cannot exceed the consensus budget after finalization.
+fn legacy_template_selection_base(
+    parents: &[String],
+    height: u64,
+    difficulty: u32,
+    coinbase_txs: &[pulsedag_core::types::Transaction],
+) -> pulsedag_core::types::Block {
+    let mut base =
+        build_candidate_block(parents.to_vec(), height, difficulty, coinbase_txs.to_vec());
+    base.header.state_root = "0".repeat(64);
+    base
+}
+
 fn template_ordered_transactions(
     chain: &ChainState,
     parents: &[String],
@@ -573,19 +589,20 @@ pub async fn post_mining_template<S: RpcStateLike>(
         reward,
         height,
     )];
-    let (mut ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
+    let (ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
     let header_difficulty = lifecycle.difficulty;
-    // Keep the longest dependency-ordered prefix that fits the consensus
-    // block-size budget (#1683); the rest stays in the mempool.
-    let base = build_candidate_block(parents.clone(), height, header_difficulty, txs.clone());
+    // Select the dependency-ordered transactions that fit the consensus
+    // block-size budget (#1683); the rest stays in the mempool. Size the
+    // base with the final 64-character state root, which
+    // refresh_block_consensus_ids_with_state writes later.
+    let base = legacy_template_selection_base(&parents, height, header_difficulty, &txs);
     if let Err(e) = pulsedag_core::block_size::validate_block_size_budget(&base) {
         return Json(ApiResponse::err("INVALID_TEMPLATE_BASE", e.to_string()));
     }
-    ordered_txs.truncate(pulsedag_core::block_size::block_budget_prefix_len(
+    txs.extend(pulsedag_core::block_size::select_within_block_budget(
         &base,
         &ordered_txs,
     ));
-    txs.extend(ordered_txs);
     let mut block = build_candidate_block(parents.clone(), height, header_difficulty, txs);
     let merge_classification = pulsedag_core::classify_merge_set(&block, &chain);
     block.header.blue_score = merge_classification.blue_score;
@@ -761,11 +778,11 @@ pub async fn post_mining_template<S: RpcStateLike>(
 #[cfg(test)]
 mod tests {
     use super::{
-        current_template_state, load_template, load_template_from_dir,
-        mining_template_unavailable_reason, post_mining_template, store_template_in_dir_at,
-        template_freshness_window, template_id_for_state, template_id_for_work,
-        template_ordered_transactions, StoredMiningTemplate, TEMPLATE_FRESHNESS_GRACE_SECS,
-        TEMPLATE_TTL_SECS,
+        current_template_state, legacy_template_selection_base, load_template,
+        load_template_from_dir, mining_template_unavailable_reason, post_mining_template,
+        store_template_in_dir_at, template_freshness_window, template_id_for_state,
+        template_id_for_work, template_ordered_transactions, StoredMiningTemplate,
+        TEMPLATE_FRESHNESS_GRACE_SECS, TEMPLATE_TTL_SECS,
     };
     use crate::api::{GetBlockTemplateRequest, NodeRuntimeStats, RpcStateLike};
     use axum::{extract::State, Json};
@@ -1142,6 +1159,20 @@ mod tests {
             .map(|tx| tx.txid.clone())
             .collect();
         assert_eq!(kept, prefix);
+        // Selection sized the base exactly as the finalized block: same
+        // header string lengths (64-character state root), hash and coinbase.
+        let mut finalized_base = template.block.clone();
+        finalized_base.transactions.truncate(1);
+        let selection_base = legacy_template_selection_base(
+            &template.block.header.parents,
+            template.block.header.height,
+            template.block.header.difficulty,
+            &template.block.transactions[..1],
+        );
+        assert_eq!(
+            pulsedag_core::block_size::block_consensus_size(&finalized_base),
+            pulsedag_core::block_size::block_consensus_size(&selection_base)
+        );
     }
 
     #[tokio::test]

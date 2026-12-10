@@ -60,6 +60,22 @@ pub fn is_wire_safe_string(value: &str) -> bool {
         .all(|byte| (0x20..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
 }
 
+/// Whether every string field of `transaction` is wire-safe. Mempool
+/// admission rejects transactions that are not, because no valid block can
+/// contain them.
+pub fn transaction_is_wire_safe(transaction: &Transaction) -> bool {
+    is_wire_safe_string(&transaction.txid)
+        && transaction.inputs.iter().all(|input| {
+            is_wire_safe_string(&input.previous_output.txid)
+                && is_wire_safe_string(&input.public_key)
+                && is_wire_safe_string(&input.signature)
+        })
+        && transaction
+            .outputs
+            .iter()
+            .all(|output| is_wire_safe_string(&output.address))
+}
+
 fn transaction_consensus_size(transaction: &Transaction) -> usize {
     canonical_transaction_bytes(transaction)
         .len()
@@ -138,16 +154,7 @@ pub fn validate_block_size_budget(block: &Block) -> Result<(), PulseError> {
 pub fn block_budget_prefix_len(base: &Block, candidates: &[Transaction]) -> usize {
     let mut size = block_consensus_size(base);
     for (index, transaction) in candidates.iter().enumerate() {
-        let wire_safe = is_wire_safe_string(&transaction.txid)
-            && transaction.inputs.iter().all(|input| {
-                is_wire_safe_string(&input.previous_output.txid)
-                    && is_wire_safe_string(&input.public_key)
-                    && is_wire_safe_string(&input.signature)
-            })
-            && transaction
-                .outputs
-                .iter()
-                .all(|output| is_wire_safe_string(&output.address));
+        let wire_safe = transaction_is_wire_safe(transaction);
         let count = base.transactions.len().saturating_add(index);
         let next_size = size.saturating_add(transaction_consensus_size(transaction));
         if !wire_safe || count >= MAX_BLOCK_TRANSACTIONS || next_size > MAX_BLOCK_CONSENSUS_BYTES {
@@ -156,6 +163,39 @@ pub fn block_budget_prefix_len(base: &Block, candidates: &[Transaction]) -> usiz
         size = next_size;
     }
     candidates.len()
+}
+
+/// Template selection: walk `candidates` in their given dependency order and
+/// keep transactions while the block stays within the budget together with
+/// `base` (header, hash and coinbase already in place). A transaction that
+/// is not wire-safe is skipped together with every later candidate that
+/// spends one of its outputs, so one such transaction cannot stall the
+/// selection of unrelated ones. Selection stops at the first transaction
+/// that no longer fits the count or size budget; everything after it waits
+/// for a later block.
+pub fn select_within_block_budget(base: &Block, candidates: &[Transaction]) -> Vec<Transaction> {
+    let mut size = block_consensus_size(base);
+    let mut count = base.transactions.len();
+    let mut skipped = std::collections::HashSet::<&str>::new();
+    let mut selected = Vec::new();
+    for transaction in candidates {
+        let spends_skipped = transaction
+            .inputs
+            .iter()
+            .any(|input| skipped.contains(input.previous_output.txid.as_str()));
+        if spends_skipped || !transaction_is_wire_safe(transaction) {
+            skipped.insert(transaction.txid.as_str());
+            continue;
+        }
+        let next_size = size.saturating_add(transaction_consensus_size(transaction));
+        if count >= MAX_BLOCK_TRANSACTIONS || next_size > MAX_BLOCK_CONSENSUS_BYTES {
+            break;
+        }
+        count += 1;
+        size = next_size;
+        selected.push(transaction.clone());
+    }
+    selected
 }
 
 #[cfg(test)]
@@ -496,6 +536,75 @@ mod tests {
                 "activated-v2 mined block",
             );
         }
+    }
+
+    #[test]
+    fn mempool_never_admits_transactions_no_block_can_contain() {
+        use crate::accept::{accept_transaction_with_result, AcceptSource, TxAcceptanceResult};
+        let mut state = crate::genesis::init_chain_state("pulsedag-testnet".into());
+        // Unfunded, so a wire-safe version would be kept as an orphan; the
+        // unsafe one must not be kept anywhere.
+        let mut unsafe_tx = tx(7, 1, 1, 8);
+        unsafe_tx.outputs[0].address.push('"');
+        unsafe_tx.txid = crate::tx::compute_txid(&unsafe_tx);
+        let result =
+            accept_transaction_with_result(unsafe_tx.clone(), &mut state, AcceptSource::P2p);
+        assert!(
+            matches!(
+                result,
+                TxAcceptanceResult::Invalid(_) | TxAcceptanceResult::Rejected(_)
+            ),
+            "{result:?}"
+        );
+        assert!(!state.mempool.transactions.contains_key(&unsafe_tx.txid));
+        assert!(!state
+            .mempool
+            .orphan_transactions
+            .contains_key(&unsafe_tx.txid));
+
+        let mut safe_tx = tx(8, 1, 1, 8);
+        safe_tx.txid = crate::tx::compute_txid(&safe_tx);
+        let result = accept_transaction_with_result(safe_tx, &mut state, AcceptSource::P2p);
+        assert!(matches!(result, TxAcceptanceResult::Orphan), "{result:?}");
+    }
+
+    #[test]
+    fn selection_skips_unsafe_transactions_and_their_descendants_only() {
+        let base = block(vec![tx(u64::MAX, 0, 1, 40)]);
+        let mut unsafe_parent = tx(1, 1, 1, 8);
+        unsafe_parent.outputs[0].address.push('"');
+        let mut child = tx(2, 1, 1, 8);
+        child.inputs[0].previous_output.txid = unsafe_parent.txid.clone();
+        let mut grandchild = tx(3, 1, 1, 8);
+        grandchild.inputs[0].previous_output.txid = child.txid.clone();
+        let unrelated_before = tx(4, 1, 1, 8);
+        let unrelated_after = tx(5, 1, 1, 8);
+        let candidates = vec![
+            unrelated_before.clone(),
+            unsafe_parent,
+            child,
+            grandchild,
+            unrelated_after.clone(),
+        ];
+        let selected: Vec<_> = select_within_block_budget(&base, &candidates)
+            .into_iter()
+            .map(|t| t.txid)
+            .collect();
+        assert_eq!(selected, vec![unrelated_before.txid, unrelated_after.txid]);
+
+        // Budget limits still stop the selection.
+        let many: Vec<_> = (0..2_000).map(|i| tx(i, 0, 0, 0)).collect();
+        assert_eq!(
+            select_within_block_budget(&base, &many).len(),
+            MAX_BLOCK_TRANSACTIONS - 1
+        );
+        let big: Vec<_> = (0..2_000).map(|i| tx(i, 1, 2, 64)).collect();
+        let mut fitted = base.clone();
+        fitted
+            .transactions
+            .extend(select_within_block_budget(&base, &big));
+        assert!(fitted.transactions.len() < big.len());
+        assert!(validate_block_size_budget(&fitted).is_ok());
     }
 
     #[test]

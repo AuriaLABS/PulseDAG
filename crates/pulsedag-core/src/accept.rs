@@ -658,6 +658,14 @@ fn validate_transaction_for_admission(
     state: &ChainState,
     validation: TransactionAdmissionValidation<'_>,
 ) -> Result<(), PulseError> {
+    // No valid block can contain a transaction with a string field that is
+    // not wire-safe (#1683), so it is never admitted, not even as an orphan.
+    if !crate::block_size::transaction_is_wire_safe(tx) {
+        return Err(PulseError::InvalidTransaction(
+            "transaction contains a string field that is not printable ASCII without quote or backslash"
+                .into(),
+        ));
+    }
     match validation {
         TransactionAdmissionValidation::LegacyV1 => validate_transaction(tx, state),
         TransactionAdmissionValidation::Protocol(identity) => {
