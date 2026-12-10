@@ -39,4 +39,15 @@ jq -e '.shed_delta_during_quiescence == 4 and .pre_quiescence_shed_total == 3
 out="$(budget_shed_node_json n1 9 2 0 0 0 1)"
 jq -e '.shed_delta_during_quiescence == null' <<<"$out" >/dev/null
 
+# Generic GetBlock registration counters are passed through as reported;
+# absent or malformed input becomes null and never changes the assessment.
+out="$(budget_shed_node_json n2 3 7 2 0 0 1 \
+  '{"registered_total":5,"exempt_answers_total":3,"released_total":2,"registrations_live":0}')"
+jq -e '.assessment == "shed_recovered" and .generic_getblock.exempt_answers_total == 3
+  and .generic_getblock.registrations_live == 0' <<<"$out" >/dev/null
+out="$(budget_shed_node_json n2 3 7 2 0 0 1)"
+jq -e '.generic_getblock == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null
+out="$(budget_shed_node_json n2 3 7 2 0 0 1 'not-json')"
+jq -e '.generic_getblock == null and .assessment == "shed_recovered"' <<<"$out" >/dev/null
+
 echo "PASS: budget shed evidence classification"

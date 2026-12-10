@@ -619,6 +619,26 @@ pub async fn get_p2p_status<S: RpcStateLike>(
                 "inbound_unique_block_budget_shed_total".into(),
                 serde_json::json!(status.inbound_unique_block_budget_shed_total),
             );
+            for (key, value) in [
+                (
+                    "generic_getblock_registered_total",
+                    status.generic_getblock_registered_total,
+                ),
+                (
+                    "generic_getblock_exempt_answers_total",
+                    status.generic_getblock_exempt_answers_total,
+                ),
+                (
+                    "generic_getblock_released_total",
+                    status.generic_getblock_released_total,
+                ),
+                (
+                    "generic_getblock_registrations_live",
+                    status.generic_getblock_registrations_live,
+                ),
+            ] {
+                payload.insert(key.into(), serde_json::json!(value));
+            }
             payload.insert(
                 "outbound_duplicates_suppressed".into(),
                 serde_json::json!(status.outbound_duplicates_suppressed),

@@ -640,6 +640,15 @@ pub struct P2pStatus {
     /// New inbound blocks dropped because the network-wide unique-block
     /// budget for the current window was exhausted.
     pub inbound_unique_block_budget_shed_total: u64,
+    /// Dependency GetBlock registrations created (refreshes included).
+    pub generic_getblock_registered_total: u64,
+    /// Registrations consumed by a content-bound generic answer, which then
+    /// bypassed the inbound block budget.
+    pub generic_getblock_exempt_answers_total: u64,
+    /// Registrations retired because their request ended.
+    pub generic_getblock_released_total: u64,
+    /// Registrations currently held (expired entries are pruned lazily).
+    pub generic_getblock_registrations_live: u64,
 }
 
 pub trait P2pHandle: Send + Sync {
@@ -1181,6 +1190,7 @@ struct InnerState {
     generic_getblock_registrations: HashMap<String, GenericGetblockRegistration>,
     generic_getblock_next_registration_id: u64,
     generic_getblock_released_total: u64,
+    generic_getblock_exempt_answers_total: u64,
     // Identity allocator: never decrease on outbound queue rejection.
     peer_addressed_getblock_local_sequence: u64,
     getblock_responses_correlated_total: u64,
@@ -2019,6 +2029,10 @@ impl P2pHandle for MemoryP2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            generic_getblock_registered_total: inner.generic_getblock_next_registration_id,
+            generic_getblock_exempt_answers_total: inner.generic_getblock_exempt_answers_total,
+            generic_getblock_released_total: inner.generic_getblock_released_total,
+            generic_getblock_registrations_live: inner.generic_getblock_registrations.len() as u64,
         })
     }
 }
@@ -6023,6 +6037,9 @@ fn dispatch_network_message_with_transport_peer(
                         // One response satisfies the request; later copies
                         // from other peers are duplicates.
                         guard.generic_getblock_registrations.remove(&block.hash);
+                        guard.generic_getblock_exempt_answers_total = guard
+                            .generic_getblock_exempt_answers_total
+                            .saturating_add(1);
                     }
                     let duplicate_block = !mark_inbound_block_seen(
                         &mut guard,
@@ -9062,6 +9079,10 @@ impl P2pHandle for Libp2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            generic_getblock_registered_total: inner.generic_getblock_next_registration_id,
+            generic_getblock_exempt_answers_total: inner.generic_getblock_exempt_answers_total,
+            generic_getblock_released_total: inner.generic_getblock_released_total,
+            generic_getblock_registrations_live: inner.generic_getblock_registrations.len() as u64,
         })
     }
 }
@@ -12047,6 +12068,46 @@ mod inventory_tests {
             .release_generic_getblock(&other.hash, ended)
             .expect("release");
         assert!(requested_at(&inner, &other.hash).is_none());
+    }
+
+    #[test]
+    fn generic_getblock_registration_telemetry_tracks_lifecycle() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (handle, _outbound_rx) = test_handle(&inner);
+        let counters = || {
+            let status = handle.status().expect("status");
+            (
+                status.generic_getblock_registered_total,
+                status.generic_getblock_exempt_answers_total,
+                status.generic_getblock_released_total,
+                status.generic_getblock_registrations_live,
+            )
+        };
+        assert_eq!(counters(), (0, 0, 0, 0));
+
+        let answered = canonical_block(40);
+        let released = canonical_block(41);
+        handle
+            .request_block(&canonical_hash(42))
+            .expect("claim-only");
+        handle
+            .request_block_for_dependency(&answered.hash)
+            .expect("send");
+        let id = handle
+            .request_block_for_dependency(&released.hash)
+            .expect("send")
+            .expect("registered");
+        // Claim-only requests are not counted as registrations.
+        assert_eq!(counters(), (2, 0, 0, 2));
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        assert!(dispatch_generic(&inner, &answered).is_some());
+        assert_eq!(counters(), (2, 1, 0, 1));
+
+        handle
+            .release_generic_getblock(&released.hash, id)
+            .expect("release");
+        assert_eq!(counters(), (2, 1, 1, 0));
     }
 
     #[test]
