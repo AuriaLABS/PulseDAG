@@ -30,7 +30,9 @@ pub struct StateReplayV2 {
     pub diagnostics: StateReplayV2Diagnostics,
 }
 
-fn replay_base_state_for_genesis(state: &ChainState) -> Result<ChainState, PulseError> {
+/// Genesis-only state rebuilt for the genesis `state` was started from
+/// (legacy v1, activated v2 or the v3 zero-allocation genesis).
+pub(crate) fn replay_base_state_for_genesis(state: &ChainState) -> Result<ChainState, PulseError> {
     let genesis = state
         .dag
         .blocks
