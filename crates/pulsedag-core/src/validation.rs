@@ -274,6 +274,7 @@ pub fn validate_block(block: &Block, state: &ChainState) -> Result<(), PulseErro
     if state.dag.blocks.contains_key(&block.hash) {
         return Err(PulseError::BlockAlreadyExists);
     }
+    crate::block_size::validate_block_size_budget(block)?;
     if block.header.timestamp == 0 {
         return Err(PulseError::InvalidBlock(
             "timestamp must be greater than zero".into(),

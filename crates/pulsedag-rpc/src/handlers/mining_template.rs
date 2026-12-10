@@ -573,9 +573,19 @@ pub async fn post_mining_template<S: RpcStateLike>(
         reward,
         height,
     )];
-    let (ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
-    txs.extend(ordered_txs);
+    let (mut ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
     let header_difficulty = lifecycle.difficulty;
+    // Keep the longest dependency-ordered prefix that fits the consensus
+    // block-size budget (#1683); the rest stays in the mempool.
+    let base = build_candidate_block(parents.clone(), height, header_difficulty, txs.clone());
+    if let Err(e) = pulsedag_core::block_size::validate_block_size_budget(&base) {
+        return Json(ApiResponse::err("INVALID_TEMPLATE_BASE", e.to_string()));
+    }
+    ordered_txs.truncate(pulsedag_core::block_size::block_budget_prefix_len(
+        &base,
+        &ordered_txs,
+    ));
+    txs.extend(ordered_txs);
     let mut block = build_candidate_block(parents.clone(), height, header_difficulty, txs);
     let merge_classification = pulsedag_core::classify_merge_set(&block, &chain);
     block.header.blue_score = merge_classification.blue_score;
@@ -1048,6 +1058,90 @@ mod tests {
             .count();
         assert_eq!(json_count, 4);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_template_keeps_the_ordered_prefix_within_the_block_budget() {
+        let path = temp_db_path("block-budget-template");
+        let mut chain = init_chain_state("block-budget-template".to_string());
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let owner = pulsedag_core::tx::address_from_public_key(&public_key);
+        for i in 0..3_000u64 {
+            let funding = pulsedag_core::types::OutPoint {
+                txid: format!("{:064x}", i + 10_000),
+                index: 0,
+            };
+            // Fund the spent outpoint so the template's state root applies.
+            chain.utxo.utxos.insert(
+                funding.clone(),
+                pulsedag_core::types::Utxo {
+                    outpoint: funding.clone(),
+                    address: owner.clone(),
+                    amount: 1_001,
+                    coinbase: false,
+                    height: 0,
+                },
+            );
+            chain
+                .utxo
+                .address_index
+                .entry(owner.clone())
+                .or_default()
+                .push(funding.clone());
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: 1,
+                inputs: vec![pulsedag_core::types::TxInput {
+                    previous_output: funding,
+                    public_key: public_key.clone(),
+                    signature: String::new(),
+                }],
+                outputs: vec![pulsedag_core::types::TxOutput {
+                    address: "pulse1".to_string() + &"cd".repeat(20),
+                    amount: 1_000,
+                }],
+                fee: 1,
+                nonce: i,
+            };
+            use ed25519_dalek::Signer;
+            let signature = key.sign(&pulsedag_core::tx::signing_message(&tx));
+            tx.inputs[0].signature = hex::encode(signature.to_bytes());
+            tx.txid = pulsedag_core::tx::compute_txid(&tx);
+            chain.mempool.first_seen.insert(tx.txid.clone(), i);
+            chain.mempool.transactions.insert(tx.txid.clone(), tx);
+        }
+        let (ordered, _) = template_ordered_transactions(&chain, &[]);
+        let state = TestState {
+            chain: Arc::new(RwLock::new(chain)),
+            storage: Arc::new(Storage::open(path.to_str().unwrap()).unwrap()),
+            runtime: Arc::new(RwLock::new(NodeRuntimeStats::default())),
+            p2p: None,
+        };
+        let Json(response) = post_mining_template(
+            State(state),
+            Json(GetBlockTemplateRequest {
+                miner_address: "kaspa:qpbudgetminer".to_string(),
+            }),
+        )
+        .await;
+        let template = response
+            .data
+            .unwrap_or_else(|| panic!("template expected: {:?}", response.error));
+        let included = template.block.transactions.len() - 1;
+        assert!(included > 0 && included < ordered.len());
+        pulsedag_core::block_size::validate_block_size_budget(&template.block)
+            .expect("template block within budget");
+        // The kept transactions are exactly the dependency-ordered prefix.
+        let kept: Vec<_> = template.block.transactions[1..]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        let prefix: Vec<_> = ordered[..included]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        assert_eq!(kept, prefix);
     }
 
     #[tokio::test]

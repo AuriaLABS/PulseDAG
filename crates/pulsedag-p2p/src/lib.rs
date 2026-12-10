@@ -6846,10 +6846,24 @@ fn observe_sole_bootstrap_sync_failure(
 /// P2P accounting falls back to the forwarding neighbour, so rate limits and
 /// penalties for an injected message landed on honest forwarders instead of
 /// its origin.
-fn pulsedag_gossipsub_config() -> gossipsub::Config {
+/// Largest gossipsub message the node sends or accepts. It must hold the
+/// wire form of any consensus-valid block (`MAX_BLOCK_WIRE_JSON_BYTES`, #1683)
+/// inside a `NewBlock` or `BlockData` envelope, plus gossipsub framing (source,
+/// sequence number, signature, key, topic). The libp2p default of 64 KiB
+/// could not carry blocks above roughly 105 typical transactions.
+pub const MAX_GOSSIP_MESSAGE_BYTES: usize =
+    pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES + 64 * 1024;
+const _: () =
+    assert!(MAX_GOSSIP_MESSAGE_BYTES > pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES);
+
+/// The production gossipsub configuration (also used by integration tests).
+pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
-    builder.build().unwrap_or_default()
+    builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
+    builder
+        .build()
+        .expect("PulseDAG gossipsub configuration is valid")
 }
 
 async fn run_libp2p_real_runtime(
@@ -11691,6 +11705,12 @@ mod inventory_tests {
             pulsedag_gossipsub_config().validation_mode(),
             ValidationMode::Strict
         ));
+    }
+
+    #[test]
+    fn gossipsub_message_limit_holds_any_consensus_valid_block() {
+        let config = pulsedag_gossipsub_config();
+        assert_eq!(config.max_transmit_size(), MAX_GOSSIP_MESSAGE_BYTES);
     }
 
     #[test]
