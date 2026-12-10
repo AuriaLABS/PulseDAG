@@ -2936,6 +2936,9 @@ async fn main() -> Result<()> {
         let max_orphan_count = cfg.max_orphan_count;
         let p2p_protocol_identity = startup_activated_v2_identity.clone();
         tokio::spawn(async move {
+            // Bounded cache of PoW evidence for dependency GetBlocks (#1684).
+            let mut dependency_evidence_cache =
+                dependency_evidence::DependencyEvidenceCache::default();
             let mut fast_sync_daemon_runtime = fast_sync_daemon_runtime;
             let mut fast_sync_authority_was_active = fast_sync_daemon_runtime
                 .as_ref()
@@ -3388,7 +3391,7 @@ async fn main() -> Result<()> {
                             let needed = guard.orphan_parent_index.contains_key(&hash)
                                 && !guard.dag.blocks.contains_key(&hash);
                             let backed = needed
-                                && dependency_evidence::parent_has_dependency_evidence(
+                                && dependency_evidence_cache.parent_has_dependency_evidence(
                                     &guard,
                                     p2p_protocol_identity.as_ref(),
                                     &hash,
@@ -3985,7 +3988,7 @@ async fn main() -> Result<()> {
                             if let Some(ref p2p) = p2p {
                                 let dependency_backed = {
                                     let guard = chain.read().await;
-                                    dependency_evidence::parent_has_dependency_evidence(
+                                    dependency_evidence_cache.parent_has_dependency_evidence(
                                         &guard,
                                         p2p_protocol_identity.as_ref(),
                                         &parent,
@@ -6010,8 +6013,8 @@ async fn main() -> Result<()> {
                                 .cloned()
                                 .collect::<Vec<_>>();
                             let mut missing_parent_requests_issued = 0u64;
-                            let inbound_dependency_evidence =
-                                dependency_evidence::header_is_dependency_evidence(
+                            let inbound_dependency_evidence = dependency_evidence_cache
+                                .header_is_dependency_evidence(
                                     &guard,
                                     p2p_protocol_identity.as_ref(),
                                     &block.header,
@@ -6563,8 +6566,8 @@ async fn main() -> Result<()> {
                                 .as_ref()
                                 .map(|session| session.peer_id.clone());
                             let mut missing_parent_requests_issued = 0usize;
-                            let inbound_dependency_evidence =
-                                dependency_evidence::header_is_dependency_evidence(
+                            let inbound_dependency_evidence = dependency_evidence_cache
+                                .header_is_dependency_evidence(
                                     &guard,
                                     p2p_protocol_identity.as_ref(),
                                     &block.header,
