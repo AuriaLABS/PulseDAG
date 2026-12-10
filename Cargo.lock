@@ -3216,6 +3216,7 @@ dependencies = [
  "axum",
  "bincode",
  "pulsedag-core",
+ "pulsedag-crypto",
  "pulsedag-p2p",
  "pulsedag-rpc",
  "pulsedag-storage",
