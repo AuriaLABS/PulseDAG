@@ -509,7 +509,7 @@ mod tests {
             LOCAL_PEER,
             FastSyncWireV1::Capabilities(fast_sync_capabilities()),
         );
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(CHAIN_ID, &encoded, Some(REMOTE_PEER), &inner, &inbound_tx);
         assert!(matches!(
             inbound_rx.try_recv(),
@@ -535,7 +535,7 @@ mod tests {
             LOCAL_PEER,
             FastSyncWireV1::Capabilities(fast_sync_capabilities()),
         );
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(CHAIN_ID, &encoded, Some(REMOTE_PEER), &inner, &inbound_tx);
         assert!(matches!(
             inbound_rx.try_recv(),

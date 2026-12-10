@@ -255,7 +255,7 @@ pub(super) fn dispatch_reconstructed_compact_block_v1(
     peer_id: &str,
     block: Block,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &crate::InboundSender,
 ) -> Result<(), PulseError> {
     {
         let guard = inner
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn reconstructed_block_reenters_the_canonical_network_block_dispatch() {
         let inner = Arc::new(Mutex::new(authorized_state()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let expected = block();
 
         dispatch_reconstructed_compact_block_v1(
@@ -561,8 +561,8 @@ mod tests {
             chain_id: CHAIN_ID.to_string(),
             ..InnerState::default()
         }));
-        let (compact_tx, mut compact_rx) = mpsc::unbounded_channel();
-        let (direct_tx, mut direct_rx) = mpsc::unbounded_channel();
+        let (compact_tx, mut compact_rx) = crate::inbound_channel();
+        let (direct_tx, mut direct_rx) = crate::inbound_channel();
 
         let mut invalid = block();
         invalid.header.merkle_root = "00".repeat(32);

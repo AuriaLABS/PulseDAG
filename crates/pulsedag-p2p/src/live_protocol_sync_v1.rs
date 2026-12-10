@@ -420,7 +420,7 @@ mod tests {
     fn authorized_targeted_inbound_emits_tips_then_protocol_sync() {
         let inner = exact_session_inner();
         let encoded = combined_remote_wire(LOCAL_PEER, locator_wire());
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &encoded, Some(REMOTE_PEER), &inner, &inbound_tx);
 
@@ -457,7 +457,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &encoded, Some(REMOTE_PEER), &inner, &inbound_tx);
 
@@ -472,7 +472,7 @@ mod tests {
     fn other_target_is_ignored_without_protocol_sync_event() {
         let inner = exact_session_inner();
         let encoded = combined_remote_wire("other-peer", locator_wire());
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &encoded, Some(REMOTE_PEER), &inner, &inbound_tx);
 
@@ -491,7 +491,7 @@ mod tests {
         value[crate::messages::PROTOCOL_SYNC_EXTENSION_FIELD_V1]["wire"] =
             serde_json::Value::String("malformed-wire".to_string());
         let malformed = serde_json::to_vec(&value).unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &malformed, Some(REMOTE_PEER), &inner, &inbound_tx);
 
