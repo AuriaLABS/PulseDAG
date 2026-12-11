@@ -6134,7 +6134,16 @@ async fn main() -> Result<()> {
 
                             let legacy_pending_missing =
                                 pulsedag_core::pending_missing_parent_count(&guard);
-                            let v2_pending_missing = activated_v2_p2p_runtime.pending_len();
+                            // Only pending blocks with dependency PoW evidence count
+                            // toward missing-parent recovery for readiness: a pending
+                            // block without it says nothing about the selected chain,
+                            // and must not hold mining or sync readiness.
+                            let v2_pending_missing = dependency_evidence_cache
+                                .count_with_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    activated_v2_p2p_runtime.pending_blocks(),
+                                );
                             let v2_staged = activated_v2_p2p_runtime.staging().len();
                             {
                                 let mut rt = runtime.write().await;

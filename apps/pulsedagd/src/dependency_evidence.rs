@@ -205,6 +205,36 @@ impl DependencyEvidenceCache {
         .unwrap_or(false)
     }
 
+    /// How many of `blocks` carry dependency evidence. Uncached headers are
+    /// evaluated under the usual per-query budget; one that does not fit in
+    /// the budget does not count.
+    pub fn count_with_dependency_evidence<'a>(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        blocks: impl IntoIterator<Item = &'a pulsedag_core::types::Block>,
+    ) -> usize {
+        let Some(domain) = protocol_domain(identity) else {
+            return 0;
+        };
+        let expected_bits = expected_difficulty(state);
+        let mut budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY;
+        blocks
+            .into_iter()
+            .filter(|block| {
+                self.evidence(
+                    state,
+                    identity,
+                    &domain,
+                    expected_bits,
+                    &block.header,
+                    &mut budget,
+                )
+                .unwrap_or(false)
+            })
+            .count()
+    }
+
     /// Whether some orphan that lists `parent` among its header's parents
     /// carries dependency evidence.
     pub fn parent_has_dependency_evidence(
@@ -642,6 +672,52 @@ mod tests {
             &"ef".repeat(32),
         );
         assert_eq!(cache2.evaluations, 2);
+    }
+
+    #[test]
+    fn readiness_count_only_counts_pending_blocks_with_evidence() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let expected = expected_difficulty(&base);
+        let valid = orphan_child(&base, &parent, expected, true);
+        let mut invalid = Vec::new();
+        for seed in 0..(MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64 + 4) {
+            let mut child = orphan_child(&base, &parent, expected, false);
+            child.header.timestamp += seed + 1;
+            while validate_pow_header(&child.header).is_ok() {
+                child.header.nonce += 1;
+            }
+            child.hash = compute_block_hash(&child.header);
+            invalid.push(child);
+        }
+
+        let mut cache = DependencyEvidenceCache::default();
+        assert_eq!(
+            cache.count_with_dependency_evidence(&base, None, std::iter::empty()),
+            0
+        );
+        // Pending blocks without valid PoW never count.
+        assert_eq!(
+            cache.count_with_dependency_evidence(&base, None, invalid.iter()),
+            0
+        );
+        // Uncached work per query stays bounded.
+        assert!(cache.evaluations <= MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64);
+
+        // A block with evidence counts once it fits in the budget.
+        let mut cache = DependencyEvidenceCache::default();
+        assert_eq!(
+            cache.count_with_dependency_evidence(&base, None, std::iter::once(&valid)),
+            1
+        );
+        // Placed after more uncached blocks than the budget allows, it does
+        // not count in that query.
+        let mut cache = DependencyEvidenceCache::default();
+        let crowded: Vec<&Block> = invalid.iter().chain(std::iter::once(&valid)).collect();
+        assert_eq!(
+            cache.count_with_dependency_evidence(&base, None, crowded.iter().copied()),
+            0
+        );
     }
 
     #[test]
