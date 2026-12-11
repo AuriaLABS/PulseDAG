@@ -503,9 +503,9 @@ mod tests {
         state.dag.genesis_hash = genesis.hash.clone();
         state.dag.blocks.insert(genesis.hash.clone(), genesis);
 
-        let error = replay_base_state_for_genesis(&state)
-            .err()
-            .expect("invalid genesis must fail closed");
+        let Err(error) = replay_base_state_for_genesis(&state) else {
+            panic!("invalid genesis must fail closed");
+        };
         assert!(error.to_string().contains("legacy v1 genesis mismatch"));
     }
 
@@ -515,9 +515,9 @@ mod tests {
         let genesis = state.dag.genesis_hash.clone();
         state.dag.blocks.remove(&genesis);
 
-        let error = replay_base_state_for_genesis(&state)
-            .err()
-            .expect("invalid genesis must fail closed");
+        let Err(error) = replay_base_state_for_genesis(&state) else {
+            panic!("invalid genesis must fail closed");
+        };
         assert!(error.to_string().contains("genesis block missing"));
     }
 
