@@ -69,7 +69,7 @@ declare -A NODE_READINESS_SCHEMA_OK NODE_READINESS_STATUS NODE_ORDERED_DAG_TIP N
 declare -A NODE_STATE_ROOT NODE_ACCEPTED_HASH_SET_DIGEST NODE_STORAGE_MEMORY_COUNT NODE_STORAGE_PERSISTED_COUNT NODE_STORAGE_MEMORY_DIGEST NODE_STORAGE_PERSISTED_DIGEST NODE_STORAGE_COHERENT NODE_STORAGE_ONLY_HASHES NODE_MEMORY_ONLY_HASHES NODE_STORAGE_MISMATCH_SOURCE NODE_CHECKS_GENERATION NODE_CHECKS_DIGEST
 declare -A NODE_NETWORK_GAPS NODE_STORAGE_GAPS NODE_SELECTED_SEGMENT_REQUESTED NODE_SELECTED_SEGMENT_RECEIVED NODE_SELECTED_SEGMENT_APPLIED NODE_CORRELATED_REQUEST_COUNTERS
 declare -A PRE_NODE_HEIGHT PRE_NODE_TIP PRE_NODE_ORPHANS PRE_NODE_MISSING_PARENTS PRE_NODE_SYNC_STATE PRE_NODE_PEERS
-declare -A NODE_UNIQUE_BLOCK_SHED PRE_NODE_UNIQUE_BLOCK_SHED PRE_NODE_PENDING_BLOCK_REQUESTS
+declare -A NODE_UNIQUE_BLOCK_SHED PRE_NODE_UNIQUE_BLOCK_SHED PRE_NODE_PENDING_BLOCK_REQUESTS NODE_GENERIC_GETBLOCK PRE_NODE_GENERIC_GETBLOCK
 FAIL_REASONS=()
 FAIL_CLASSES=()
 WARNINGS=()
@@ -815,6 +815,8 @@ collect_final_state(){
     NODE_PEER_RECOVERY_SUCCESS_COUNT[$i]="$(jq -r '.data.peer_recovery_success_count // .peer_recovery_success_count // 0' "$OUT_DIR/endpoints/n${i}-p2p-status-final.json" "$OUT_DIR/endpoints/n${i}-sync-status-final.json" 2>/dev/null | head -n1 || echo 0)"
     # Absent on binaries that predate the unique-block budget: "unavailable".
     NODE_UNIQUE_BLOCK_SHED[$i]="$(jq -r '.data.inbound_unique_block_budget_shed_total // "unavailable"' "$OUT_DIR/endpoints/n${i}-p2p-status-final.json" 2>/dev/null || echo unavailable)"
+    # Generic GetBlock registration lifecycle; null on binaries without it.
+    NODE_GENERIC_GETBLOCK[$i]="$(jq -c '.data | {registrations_committed_total:.generic_getblock_registrations_committed_total,registrations_consumed_total:.generic_getblock_registrations_consumed_total,exempt_saturated_deliveries_total:.generic_getblock_exempt_saturated_deliveries_total,released_total:.generic_getblock_released_total,registrations_held:.generic_getblock_registrations_held}' "$OUT_DIR/endpoints/n${i}-p2p-status-final.json" 2>/dev/null || echo null)"
     NODE_MISSING_PARENTS_COUNT[$i]="$(jq -r '.data.missing_parent_index | if type == "array" then length else 0 end' "$OUT_DIR/endpoints/n${i}-sync-missing-final.json" 2>/dev/null || echo 0)"
     NODE_TERMINAL_MISSING_PARENTS_COUNT[$i]="$(jq -r '.data.terminal_missing_parent_index | if type == "array" then length else 0 end' "$OUT_DIR/endpoints/n${i}-sync-missing-final.json" 2>/dev/null || echo 0)"
     NODE_ORPHANS[$i]="${NODE_ORPHAN_COUNT[$i]:-0}"
@@ -891,6 +893,7 @@ snapshot_current_as_pre(){
     PRE_NODE_PEERS[$i]="${NODE_PEERS[$i]:-0}"
     PRE_NODE_UNIQUE_BLOCK_SHED[$i]="${NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}"
     PRE_NODE_PENDING_BLOCK_REQUESTS[$i]="${NODE_PENDING_BLOCK_REQUESTS[$i]:-0}"
+    PRE_NODE_GENERIC_GETBLOCK[$i]="${NODE_GENERIC_GETBLOCK[$i]:-null}"
   done
 }
 
@@ -922,12 +925,33 @@ compute_metrics_from_current(){
 # next to its pending block requests, lag and the network's distinct tips, so
 # shedding during valid catch-up can be told apart from shedding that left a
 # node unrecovered. Arguments are plain strings; non-numeric means unknown.
+# The optional eighth and ninth arguments are the node's generic GetBlock
+# registration counters before and after quiescence, as JSON objects. Each
+# must hold every counter as a nonnegative integer; otherwise that sample is
+# missing. Deltas are reported only when both samples are complete and no
+# counter went down (a decrease means a restart, so "reset"). Gauges are
+# reported as sampled. Observe only: never changes the assessment.
+generic_getblock_counters_json(){
+  local raw="${1:-null}"
+  jq -c '
+    def counters: ["registrations_committed_total","registrations_consumed_total",
+      "exempt_saturated_deliveries_total","released_total","registrations_held"];
+    if type == "object" and (. as $o | counters | all(. as $k | ($o[$k] | type) == "number"
+        and $o[$k] >= 0 and ($o[$k] | floor) == $o[$k]))
+    then with_entries(select(.key as $k | counters | index($k))) else null end' \
+    <<<"$raw" 2>/dev/null || printf 'null'
+}
+
 budget_shed_node_json(){
   local node="$1" pre="$2" post="$3" pre_pending="$4" post_pending="$5" post_lag="$6" post_distinct_tips="$7"
+  local generic_pre generic_post
+  generic_pre="$(generic_getblock_counters_json "${8:-null}")"
+  generic_post="$(generic_getblock_counters_json "${9:-null}")"
   jq -cn \
     --arg node "$node" --arg pre "$pre" --arg post "$post" \
     --arg pre_pending "$pre_pending" --arg post_pending "$post_pending" \
-    --arg lag "$post_lag" --arg tips "$post_distinct_tips" '
+    --arg lag "$post_lag" --arg tips "$post_distinct_tips" \
+    --argjson generic_pre "$generic_pre" --argjson generic_post "$generic_post" '
     def num: if test("^[0-9]+$") then tonumber else null end;
     ($pre | num) as $p | ($post | num) as $q | ($post_pending | num) as $pending
     | ($lag | num) as $l | ($tips | num) as $t
@@ -940,6 +964,19 @@ budget_shed_node_json(){
         pre_quiescence_pending_block_requests: ($pre_pending | num),
         post_quiescence_pending_block_requests: $pending,
         post_quiescence_lag_from_max_height: $l,
+        generic_getblock:
+          ( ["registrations_committed_total","registrations_consumed_total",
+             "exempt_saturated_deliveries_total","released_total"] as $totals
+          | { pre_quiescence: $generic_pre, post_quiescence: $generic_post }
+          + (if $generic_pre == null or $generic_post == null then
+               {status: "inconclusive", reason: "missing", delta_during_quiescence: null}
+             elif ($totals | any(. as $k | $generic_post[$k] < $generic_pre[$k])) then
+               {status: "inconclusive", reason: "reset", delta_during_quiescence: null}
+             else
+               {status: "observed",
+                delta_during_quiescence:
+                  ($totals | map({key: ., value: ($generic_post[.] - $generic_pre[.])}) | from_entries)}
+             end) ),
         assessment:
           (if $p == null or $q == null then "unavailable"
            elif $q < $p then "counter_reset"
@@ -962,7 +999,8 @@ write_quiescence_metrics(){
     budget_shed_node_json "n${i}" \
       "${PRE_NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}" "${NODE_UNIQUE_BLOCK_SHED[$i]:-unavailable}" \
       "${PRE_NODE_PENDING_BLOCK_REQUESTS[$i]:-}" "${NODE_PENDING_BLOCK_REQUESTS[$i]:-}" \
-      "${NODE_HARNESS_OBSERVED_GAP[$i]:-}" "${POST_DISTINCT_TIPS:-}"
+      "${NODE_HARNESS_OBSERVED_GAP[$i]:-}" "${POST_DISTINCT_TIPS:-}" \
+      "${PRE_NODE_GENERIC_GETBLOCK[$i]:-null}" "${NODE_GENERIC_GETBLOCK[$i]:-null}"
   done | jq -cs '.' 2>/dev/null || printf '[]')"
   jq -n \
     --arg stage "$STAGE_NAME" \
