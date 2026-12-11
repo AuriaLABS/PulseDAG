@@ -3989,6 +3989,26 @@ fn mark_inbound_seen_with_metadata(
     }
 }
 
+/// Undo [`mark_inbound_block_seen`] for inventory hashes whose event the
+/// inbound queue refused, so a later inventory can request them again.
+fn unmark_refused_inventory(state: &mut InnerState, hashes: &[PulseHash]) {
+    for hash in hashes {
+        let id = format!("block-inv:{}", hash);
+        state.inbound_seen_at_unix.remove(&id);
+        state.seen_message_ids.remove(&id);
+        state.inbound_seen_cache.remove(&id);
+        let still_seen = state
+            .inbound_seen_cache
+            .values()
+            .any(|entry| entry.block_hash.as_deref() == Some(hash.as_str()));
+        if !still_seen {
+            state.known_block_hashes.remove(hash);
+        }
+        state.inv_hashes_requested = state.inv_hashes_requested.saturating_sub(1);
+    }
+    state.last_drop_reason = Some("inv_block_queue_full".into());
+}
+
 fn mark_inbound_id_seen(state: &mut InnerState, id: String, now: u64) -> bool {
     mark_inbound_seen_with_metadata(state, id, None, None, None, MESSAGE_DEDUP_WINDOW_SECS, now)
 }
@@ -5545,9 +5565,19 @@ fn dispatch_network_message_with_transport_peer(
                         now_unix(),
                     );
                 }
-            }
-            if !requested.is_empty() {
-                let _ = inbound_tx.send(InboundEvent::BlockInventory { hashes: requested });
+                // Queue while still holding the lock, and undo the seen marks
+                // if the queue refuses the event: otherwise these hashes would
+                // stay known although the daemon never got the chance to
+                // request them.
+                if !requested.is_empty() {
+                    if let Err(InboundSendError::QueueFull) =
+                        inbound_tx.send(InboundEvent::BlockInventory {
+                            hashes: requested.clone(),
+                        })
+                    {
+                        unmark_refused_inventory(&mut guard, &requested);
+                    }
+                }
             }
         }
         NetworkMessage::GetHeaders {
@@ -12022,6 +12052,43 @@ mod inventory_tests {
         assert!(guard.outstanding_getblock_requests["req-full"].completed);
         assert_eq!(guard.getblock_responses_correlated_total, 1);
         assert_eq!(guard.duplicate_correlated_response_total, 0);
+    }
+
+    #[test]
+    fn inventory_refused_by_a_full_queue_stays_requestable() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let hash = "ab".repeat(32);
+        let wire = serde_json::to_vec(&NetworkMessage::InvBlock {
+            chain_id: "testnet".into(),
+            hashes: vec![hash.clone()],
+        })
+        .expect("serialize inv");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        {
+            let guard = inner.lock().unwrap();
+            assert!(!guard.known_block_hashes.contains(&hash));
+            assert_eq!(guard.inv_hashes_requested, 0);
+        }
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        match inbound_rx.try_recv() {
+            Ok(InboundEvent::BlockInventory { hashes }) => assert_eq!(hashes, vec![hash.clone()]),
+            other => panic!("expected the inventory once the queue drained, got {other:?}"),
+        }
+        let guard = inner.lock().unwrap();
+        assert!(guard.known_block_hashes.contains(&hash));
+        assert_eq!(guard.inv_hashes_requested, 1);
     }
 
     #[test]
