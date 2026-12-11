@@ -111,7 +111,7 @@ The current hex envelope is substantially larger than raw cryptographic material
 
 ### Phase 5 — separate mainnet acceptance
 
-Complete all T0 and T1/M0 requirements, independent PQC-specific review, public testnet evidence and distinct #781 GO. No migration spends, classical-only fallback or historical balances.
+Complete all T0 and T1/M0 requirements, internal PQC-specific cryptographic/security review with launch-blocking findings resolved and residual risk documented (PQ-12; external independent human review optional), public testnet evidence and distinct #781 GO. No migration spends, classical-only fallback or historical balances.
 
 ## Consensus/security invariants
 
@@ -130,7 +130,7 @@ A production v3 implementation must preserve all of these invariants:
 
 ## First-network delivery gates
 
-First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment for replacement PoW under #1628; initial assessment required at T0 selection), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
+First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (internal PQC security review; external independent human review optional under the 2026-12-11 owner decision in #1601), PQ-13 (quantum mining risk assessment for replacement PoW under #1628; initial assessment required at T0 selection), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
 
 The full checklist and evidence requirements are tracked in #1601. The [rebaselined delivery calendar](ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) targets public testnet on 2027-03-31 conditionally, with April contingency. Both public networks remain NO-GO, monetary mining OFF and contracts INACTIVE.
 
@@ -145,4 +145,4 @@ The full checklist and evidence requirements are tracked in #1601. The [rebaseli
 - P2P/RPC size limits updated;
 - mempool fee/weight and DoS limits updated;
 - verification benchmarks attached;
-- independent cryptographic review completed before mainnet activation.
+- PQ-12 internal cryptographic/security review completed before mainnet activation, with reproducible exact-candidate evidence, launch-blocking findings resolved and re-tested, and explicit residual-risk disclosure; external independent human review is optional.

@@ -1,17 +1,21 @@
-# PQ-12 external cryptographic review — dossier (#1601)
+# PQ-12 cryptographic/security review — dossier (#1601)
 
-**Purpose:** prepare an independent, PQC-specific review of PulseDAG's hybrid
+**Purpose:** support the internal PQC-specific cryptographic/security review of PulseDAG's hybrid
 post-quantum authorization. This document is written by the implementer (Claude) and
 **is not a review**: it describes what exists, why, and where reviewers should look
-hardest. PQ-12 stays open until an independent reviewer reports and findings are
-closed. Public testnet and mainnet remain NO-GO, monetary mining OFF, contracts
+hardest. PQ-12 stays open until internal review evidence is recorded and launch-blocking findings are
+resolved and re-tested on the exact candidate. Public testnet and mainnet remain NO-GO, monetary mining OFF, contracts
 INACTIVE; all v3 paths below are dormant.
 
 Owner direction (2026-12-08, #1601/#1628/#1047): ChatGPT, Claude and Codex
 perform the internal technical/security audit under owner supervision. This
 is not an organizationally independent external review or certification.
-Maintain the existing PQ-12 acceptance requirement separately; internal
-findings, fixes and exact-snapshot revalidation are tracked explicitly.
+Owner decision (2026-12-11, #1601): independent external human audit/sign-off or
+certification is no longer a mandatory PQ-12 or launch prerequisite. The internal
+review, findings, fixes and exact-snapshot revalidation remain required; explicitly
+record the residual risk of no external independent audit in release evidence.
+External review is optional. This change does not waive other security, consensus,
+PoW or release gates or imply audit completion.
 
 ## 0. Review snapshot
 
@@ -268,8 +272,9 @@ One row per finding; the snapshot of section 0 is the reference.
 |---|---|---|---|---|---|---|
 | R-1 | | | | | | open |
 
-A finding closes only when its remediation is on `main` and the reviewer, or a second
-independent reviewer, confirms the revalidation evidence on the new snapshot.
+A finding closes only when its remediation is on `main` and a reviewer confirms
+reproducible revalidation evidence on the new snapshot. Record cross-review,
+reviewer identity and any residual risk; external human sign-off is not required by PQ-12.
 
 ## 10. Not claimed
 
