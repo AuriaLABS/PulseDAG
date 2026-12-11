@@ -12454,7 +12454,7 @@ mod inventory_tests {
         handle
             .request_block_for_dependency(&block.hash)
             .expect("send");
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = crate::inbound_channel();
         drop(inbound_rx);
         dispatch_network_message(
             "testnet",
