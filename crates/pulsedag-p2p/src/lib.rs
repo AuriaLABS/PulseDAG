@@ -6033,6 +6033,15 @@ fn dispatch_network_message_with_transport_peer(
                 let id = message_id_for_block(&block);
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
+                    // The queue bound applies to every block, solicited or
+                    // not, and is checked before a matching request is
+                    // marked completed, so a refused response leaves its
+                    // request open for a later copy.
+                    if !inbound_block_recently_seen(&guard, &id, now_unix())
+                        && !inbound_queue_admits_block(&mut guard, &block)
+                    {
+                        return;
+                    }
                     let mut correlated_request = false;
                     if let Some(request_id) = request_id.as_ref() {
                         let correlation = classify_block_data_correlation(
@@ -6074,13 +6083,6 @@ fn dispatch_network_message_with_transport_peer(
                         && request_hash.as_ref() == Some(&block.hash)
                         && generic_getblock_recently_requested(&guard, &block.hash, now)
                         && inbound_block_content_is_bound(&block, &chain_id);
-                    // The queue bound applies to every block, solicited or
-                    // not; a refused response leaves its request registered.
-                    if !inbound_block_recently_seen(&guard, &id, now)
-                        && !inbound_queue_admits_block(&mut guard, &block)
-                    {
-                        return;
-                    }
                     if !correlated_request
                         && !requested_generic
                         && !inbound_block_recently_seen(&guard, &id, now)
@@ -11905,6 +11907,50 @@ mod inventory_tests {
         assert_eq!(guard.inbound_unique_block_budget_shed_total, 1);
         assert_eq!(guard.inbound_unique_block_window_count, 1);
         assert_eq!(guard.inbound_duplicates_suppressed, 0);
+    }
+
+    #[test]
+    fn correlated_response_refused_by_a_full_queue_leaves_its_request_open() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            "req-full".into(),
+            OutstandingGetBlockRequest {
+                request_id: "req-full".into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: "full-queue-block".into(),
+                completed: false,
+            },
+        );
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(sample_block("full-queue-block")),
+            request_id: Some("req-full".into()),
+            request_hash: Some("full-queue-block".into()),
+        })
+        .expect("serialize block data");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(!inner.lock().unwrap().outstanding_getblock_requests["req-full"].completed);
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        let guard = inner.lock().unwrap();
+        assert!(guard.outstanding_getblock_requests["req-full"].completed);
+        assert_eq!(guard.getblock_responses_correlated_total, 1);
+        assert_eq!(guard.duplicate_correlated_response_total, 0);
     }
 
     #[test]

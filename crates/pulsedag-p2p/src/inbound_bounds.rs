@@ -18,12 +18,13 @@
 //!   and inventory lists, sync wires) are refused once admitting them would
 //!   exceed [`MAX_INBOUND_QUEUED_EVENTS`] or [`MAX_INBOUND_QUEUED_WEIGHT`];
 //!   refused events are counted. Control events (peer connect/disconnect,
-//!   direct GetBlock tickets, send failures, missing-data notices) are
-//!   always delivered, because dropping them would desynchronize peer or
-//!   request state; they are produced at most once per connection or
-//!   request and so are bounded by the connection and request limits.
+//!   direct GetBlock tickets, send failures, missing-data notices) have a
+//!   separate budget of [`MAX_INBOUND_QUEUED_CONTROL_EVENTS`] and
+//!   [`MAX_INBOUND_QUEUED_CONTROL_WEIGHT`], so data cannot starve them and
+//!   unsolicited notices cannot grow the queue without bound. Both counters
+//!   of a budget are checked and updated together under one lock.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -40,6 +41,14 @@ pub const MAX_INBOUND_QUEUED_EVENTS: usize = 4096;
 
 /// Most [`inbound_event_weight`] that may wait for the node at once.
 pub const MAX_INBOUND_QUEUED_WEIGHT: usize = 64 * 1024 * 1024;
+
+/// Most control events (see [`inbound_event_is_sheddable`]) that may wait at
+/// once. Control events have their own budget so data cannot starve them,
+/// and they are refused beyond it like data events.
+pub const MAX_INBOUND_QUEUED_CONTROL_EVENTS: usize = 1024;
+
+/// Most control-event weight that may wait at once.
+pub const MAX_INBOUND_QUEUED_CONTROL_WEIGHT: usize = 8 * 1024 * 1024;
 
 /// Fixed weight added to every event for its own allocation and bookkeeping.
 pub const INBOUND_EVENT_OVERHEAD: usize = 256;
@@ -102,10 +111,6 @@ pub fn inbound_message_size_allowed(bytes: &[u8]) -> bool {
     bytes.len() <= inbound_message_byte_limit(bytes)
 }
 
-fn hashes_weight(count: usize) -> usize {
-    count.saturating_mul(64 + 24)
-}
-
 /// Accounting weight of a queued event: an upper estimate of the heap the
 /// event holds. For blocks and transactions it counts every vector at its
 /// largest deserialized capacity ([`vector_weight`]) and every string's
@@ -113,28 +118,74 @@ fn hashes_weight(count: usize) -> usize {
 /// allocations of decoded budget blocks. Sync wires use
 /// [`MAX_NON_BLOCK_MESSAGE_BYTES`], the most their message could carry.
 pub fn inbound_event_weight(event: &InboundEvent) -> usize {
+    let opt = |value: &Option<String>| value.as_ref().map_or(0, String::len);
     let payload = match event {
-        InboundEvent::Block { block, .. } => block_payload_weight(block),
+        InboundEvent::Block { block, peer_id } => block_payload_weight(block) + opt(peer_id),
         InboundEvent::Transaction(transaction) => transaction_heap_weight(transaction),
+        InboundEvent::BlockAnnouncement { hash } => hash.len(),
         InboundEvent::BlockInventory { hashes }
         | InboundEvent::Tips { tips: hashes }
-        | InboundEvent::GetBlockHeaders { hashes } => hashes_weight(hashes.len()),
-        InboundEvent::GetHeaders { locator, .. } => hashes_weight(locator.len()),
-        InboundEvent::Headers { headers, .. } => headers.len().saturating_mul(512),
-        InboundEvent::BlockHeaders { headers } => headers.len().saturating_mul(1024),
+        | InboundEvent::GetBlockHeaders { hashes } => strings_vector_weight(hashes),
+        InboundEvent::GetHeaders {
+            peer_id,
+            request_id,
+            locator,
+            stop_hash,
+            ..
+        } => strings_vector_weight(locator) + opt(peer_id) + opt(request_id) + opt(stop_hash),
+        InboundEvent::Headers {
+            peer_id,
+            request_id,
+            headers,
+        } => {
+            vector_weight(
+                headers.len(),
+                std::mem::size_of::<crate::messages::HeaderInventory>(),
+            ) + headers
+                .iter()
+                .map(|entry| entry.hash.len() + header_strings_weight(&entry.header))
+                .fold(0usize, usize::saturating_add)
+                + opt(peer_id)
+                + opt(request_id)
+        }
+        InboundEvent::BlockHeaders { headers } => {
+            vector_weight(
+                headers.len(),
+                std::mem::size_of::<crate::messages::BlockHeaderAnnouncement>(),
+            ) + headers
+                .iter()
+                .map(|entry| entry.hash.len() + header_strings_weight(&entry.header))
+                .fold(0usize, usize::saturating_add)
+        }
+        InboundEvent::GetBlock {
+            hash, request_id, ..
+        } => hash.len() + opt(request_id),
+        InboundEvent::BlockDataMissing {
+            hash,
+            peer_id,
+            request_id,
+        } => opt(hash) + opt(peer_id) + opt(request_id),
+        InboundEvent::PeerConnected(peer) | InboundEvent::PeerDisconnected(peer) => peer.len(),
+        InboundEvent::CompactRelaySendFailed { error, .. } => {
+            MAX_NON_BLOCK_MESSAGE_BYTES.saturating_add(error.len())
+        }
         InboundEvent::ProtocolSync { .. }
         | InboundEvent::FastSync { .. }
-        | InboundEvent::CompactRelay { .. }
-        | InboundEvent::CompactRelaySendFailed { .. } => MAX_NON_BLOCK_MESSAGE_BYTES,
-        InboundEvent::BlockAnnouncement { .. }
-        | InboundEvent::GetTips
-        | InboundEvent::GetBlock { .. }
-        | InboundEvent::AuthenticatedDirectGetBlockRequest { .. }
-        | InboundEvent::BlockDataMissing { .. }
-        | InboundEvent::PeerConnected(_)
-        | InboundEvent::PeerDisconnected(_) => 0,
+        | InboundEvent::CompactRelay { .. } => MAX_NON_BLOCK_MESSAGE_BYTES,
+        InboundEvent::GetTips | InboundEvent::AuthenticatedDirectGetBlockRequest { .. } => 0,
     };
     payload.saturating_add(INBOUND_EVENT_OVERHEAD)
+}
+
+fn strings_vector_weight(values: &[String]) -> usize {
+    vector_weight(values.len(), std::mem::size_of::<String>())
+        .saturating_add(strings_weight(values.iter()))
+}
+
+fn header_strings_weight(header: &pulsedag_core::types::BlockHeader) -> usize {
+    strings_vector_weight(&header.parents)
+        .saturating_add(header.merkle_root.len())
+        .saturating_add(header.state_root.len())
 }
 
 /// Heap of a deserialized vector of `len` elements of `size` bytes: a
@@ -207,7 +258,9 @@ pub fn inbound_block_event_weight(block: &Block) -> usize {
     block_payload_weight(block).saturating_add(INBOUND_EVENT_OVERHEAD)
 }
 
-/// Whether the queue may refuse `event` when full.
+/// Whether `event` is a data event, charged to the data budget; the rest are
+/// control events, charged to the control budget. Both budgets refuse
+/// events beyond their limits.
 pub fn inbound_event_is_sheddable(event: &InboundEvent) -> bool {
     !matches!(
         event,
@@ -219,12 +272,21 @@ pub fn inbound_event_is_sheddable(event: &InboundEvent) -> bool {
     )
 }
 
-/// Shared accounting of the inbound queue.
+#[derive(Debug, Default)]
+struct Counts {
+    events: usize,
+    weight: usize,
+    control_events: usize,
+    control_weight: usize,
+    peak_weight: usize,
+}
+
+/// Shared accounting of the inbound queue. Both counters of a budget are
+/// checked and updated under one lock, so concurrent producers cannot pass
+/// either limit.
 #[derive(Debug, Default)]
 pub struct InboundQueueAccount {
-    events: AtomicUsize,
-    weight: AtomicUsize,
-    peak_weight: AtomicUsize,
+    counts: std::sync::Mutex<Counts>,
     shed_events: AtomicU64,
     shed_weight: AtomicU64,
 }
@@ -240,47 +302,68 @@ pub struct InboundQueueStatus {
 }
 
 impl InboundQueueAccount {
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn status(&self) -> InboundQueueStatus {
+        let counts = self.counts();
         InboundQueueStatus {
-            queued_events: self.events.load(Ordering::Acquire),
-            queued_weight: self.weight.load(Ordering::Acquire),
-            peak_queued_weight: self.peak_weight.load(Ordering::Acquire),
+            queued_events: counts.events + counts.control_events,
+            queued_weight: counts.weight + counts.control_weight,
+            peak_queued_weight: counts.peak_weight,
             shed_events_total: self.shed_events.load(Ordering::Acquire),
             shed_weight_total: self.shed_weight.load(Ordering::Acquire),
         }
     }
 
-    /// Reserve room for one event of `weight`. With `bounded`, fails instead
-    /// of exceeding either limit.
-    fn reserve(&self, weight: usize, bounded: bool) -> bool {
-        let mut current = self.weight.load(Ordering::Acquire);
-        loop {
-            let next = current.saturating_add(weight);
-            if bounded
-                && (next > MAX_INBOUND_QUEUED_WEIGHT
-                    || self.events.load(Ordering::Acquire) >= MAX_INBOUND_QUEUED_EVENTS)
-            {
-                return false;
-            }
-            match self.weight.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
+    /// Reserve room for one event of `weight` in its budget, or fail without
+    /// changing anything.
+    fn reserve(&self, weight: usize, data: bool) -> bool {
+        let mut counts = self.counts();
+        let (events, total, max_events, max_weight) = if data {
+            (
+                counts.events,
+                counts.weight,
+                MAX_INBOUND_QUEUED_EVENTS,
+                MAX_INBOUND_QUEUED_WEIGHT,
+            )
+        } else {
+            (
+                counts.control_events,
+                counts.control_weight,
+                MAX_INBOUND_QUEUED_CONTROL_EVENTS,
+                MAX_INBOUND_QUEUED_CONTROL_WEIGHT,
+            )
+        };
+        let next = total.saturating_add(weight);
+        if events >= max_events || next > max_weight {
+            return false;
         }
-        self.events.fetch_add(1, Ordering::AcqRel);
-        self.peak_weight
-            .fetch_max(current.saturating_add(weight), Ordering::AcqRel);
+        if data {
+            counts.events += 1;
+            counts.weight = next;
+        } else {
+            counts.control_events += 1;
+            counts.control_weight = next;
+        }
+        counts.peak_weight = counts
+            .peak_weight
+            .max(counts.weight + counts.control_weight);
         true
     }
 
-    fn release(&self, weight: usize) {
-        self.events.fetch_sub(1, Ordering::AcqRel);
-        self.weight.fetch_sub(weight, Ordering::AcqRel);
+    fn release(&self, weight: usize, data: bool) {
+        let mut counts = self.counts();
+        if data {
+            counts.events = counts.events.saturating_sub(1);
+            counts.weight = counts.weight.saturating_sub(weight);
+        } else {
+            counts.control_events = counts.control_events.saturating_sub(1);
+            counts.control_weight = counts.control_weight.saturating_sub(weight);
+        }
     }
 
     pub(crate) fn note_shed(&self, weight: usize) {
@@ -288,21 +371,22 @@ impl InboundQueueAccount {
         self.shed_weight.fetch_add(weight as u64, Ordering::AcqRel);
     }
 
-    /// Whether a sheddable event of `weight` would be admitted now. A
-    /// producer checks this before recording a message as seen, so that a
-    /// refused block is not also suppressed as a duplicate later.
+    /// Whether a data event of `weight` would be admitted now. A producer
+    /// checks this before recording a message as seen, so that a refused
+    /// block is not also suppressed as a duplicate later; the reservation at
+    /// send time remains the enforcing check.
     pub fn has_room_for(&self, weight: usize) -> bool {
-        self.events.load(Ordering::Acquire) < MAX_INBOUND_QUEUED_EVENTS
-            && self.weight.load(Ordering::Acquire).saturating_add(weight)
-                <= MAX_INBOUND_QUEUED_WEIGHT
+        let counts = self.counts();
+        counts.events < MAX_INBOUND_QUEUED_EVENTS
+            && counts.weight.saturating_add(weight) <= MAX_INBOUND_QUEUED_WEIGHT
     }
 }
 
 /// Why [`InboundSender::send`] did not queue an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundSendError {
-    /// The queue was at its event or weight bound; the event was counted as
-    /// shed.
+    /// The event's budget was at its event or weight limit; the event was
+    /// counted as shed.
     QueueFull,
     /// The receiver is gone.
     Closed,
@@ -340,15 +424,13 @@ impl InboundSender {
     /// counted.
     pub fn send(&self, event: InboundEvent) -> Result<(), InboundSendError> {
         let weight = inbound_event_weight(&event);
-        if !self
-            .account
-            .reserve(weight, inbound_event_is_sheddable(&event))
-        {
+        let data = inbound_event_is_sheddable(&event);
+        if !self.account.reserve(weight, data) {
             self.account.note_shed(weight);
             return Err(InboundSendError::QueueFull);
         }
         self.tx.send(event).map_err(|_| {
-            self.account.release(weight);
+            self.account.release(weight, data);
             InboundSendError::Closed
         })
     }
@@ -361,13 +443,19 @@ impl InboundSender {
 impl InboundReceiver {
     pub async fn recv(&mut self) -> Option<InboundEvent> {
         let event = self.rx.recv().await?;
-        self.account.release(inbound_event_weight(&event));
+        self.account.release(
+            inbound_event_weight(&event),
+            inbound_event_is_sheddable(&event),
+        );
         Some(event)
     }
 
     pub fn try_recv(&mut self) -> Result<InboundEvent, mpsc::error::TryRecvError> {
         let event = self.rx.try_recv()?;
-        self.account.release(inbound_event_weight(&event));
+        self.account.release(
+            inbound_event_weight(&event),
+            inbound_event_is_sheddable(&event),
+        );
         Ok(event)
     }
 
@@ -530,7 +618,8 @@ mod tests {
         }
         assert!(!tx.account().has_room_for(weight));
         assert!(tx.send(block_event(big.clone())).is_err());
-        // Control events are always delivered.
+        // Control events have their own budget, so a full data budget does
+        // not refuse them.
         tx.send(InboundEvent::PeerConnected("peer".into())).unwrap();
         let status = tx.account().status();
         assert_eq!(status.queued_events, fits + 1);
@@ -545,6 +634,94 @@ mod tests {
         while rx.try_recv().is_ok() {}
         let drained = rx.account().status();
         assert_eq!((drained.queued_events, drained.queued_weight), (0, 0));
+    }
+
+    #[test]
+    fn unsolicited_control_notices_are_bounded_by_their_own_budget() {
+        let (tx, _rx) = inbound_channel();
+        let notice = || InboundEvent::BlockDataMissing {
+            hash: None,
+            peer_id: Some("peer".into()),
+            request_id: None,
+        };
+        for _ in 0..MAX_INBOUND_QUEUED_CONTROL_EVENTS {
+            tx.send(notice()).unwrap();
+        }
+        assert_eq!(tx.send(notice()), Err(InboundSendError::QueueFull));
+        let status = tx.account().status();
+        assert_eq!(status.queued_events, MAX_INBOUND_QUEUED_CONTROL_EVENTS);
+        assert_eq!(status.shed_events_total, 1);
+        // Data still has its own room.
+        assert!(tx.account().has_room_for(INBOUND_EVENT_OVERHEAD));
+    }
+
+    #[test]
+    fn variable_length_fields_are_charged_by_their_length() {
+        let long = "x".repeat(60 * 1024);
+        let event = InboundEvent::GetHeaders {
+            peer_id: None,
+            request_id: Some(long.clone()),
+            locator: vec![long.clone()],
+            stop_hash: Some(long.clone()),
+            limit: 1,
+        };
+        assert!(inbound_event_weight(&event) >= 3 * long.len());
+        let notice = InboundEvent::BlockDataMissing {
+            hash: Some(long.clone()),
+            peer_id: None,
+            request_id: None,
+        };
+        assert!(inbound_event_weight(&notice) >= long.len());
+    }
+
+    /// Many producers racing at the boundary never admit more than the
+    /// limit: the count and weight are reserved together.
+    #[test]
+    fn concurrent_producers_cannot_exceed_the_event_limit() {
+        for _round in 0..20 {
+            let (tx, _rx) = inbound_channel();
+            for i in 0..MAX_INBOUND_QUEUED_EVENTS - 8 {
+                tx.send(InboundEvent::BlockAnnouncement {
+                    hash: format!("{i}"),
+                })
+                .unwrap();
+            }
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+            let admitted: usize = std::thread::scope(|scope| {
+                (0..32)
+                    .map(|i| {
+                        let tx = tx.clone();
+                        let barrier = barrier.clone();
+                        scope.spawn(move || {
+                            barrier.wait();
+                            tx.send(InboundEvent::BlockAnnouncement {
+                                hash: format!("race-{i}"),
+                            })
+                            .is_ok() as usize
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .sum()
+            });
+            assert_eq!(admitted, 8);
+            let status = tx.account().status();
+            assert_eq!(status.queued_events, MAX_INBOUND_QUEUED_EVENTS);
+            assert_eq!(status.shed_events_total, 24);
+        }
+    }
+
+    #[test]
+    fn closed_receiver_releases_the_reservation() {
+        let (tx, rx) = inbound_channel();
+        drop(rx);
+        assert_eq!(
+            tx.send(InboundEvent::GetTips),
+            Err(InboundSendError::Closed)
+        );
+        let status = tx.account().status();
+        assert_eq!((status.queued_events, status.queued_weight), (0, 0));
     }
 
     #[tokio::test]
