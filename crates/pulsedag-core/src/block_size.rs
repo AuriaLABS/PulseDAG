@@ -781,6 +781,99 @@ mod tests {
             block
         }
 
+        /// Finalized v3 candidate with `extra` ordinary records appended
+        /// and, if `pad_to` is set, the last record's address padded so the
+        /// block's consensus size is exactly `pad_to`.
+        fn candidate_with(
+            state: &ChainState,
+            identity: &ProtocolActivationIdentity,
+            timestamp: u64,
+            extra: usize,
+            pad_to: Option<usize>,
+        ) -> Block {
+            let mut block = over_budget_candidate(state, identity, timestamp);
+            block.transactions.truncate(1 + extra);
+            if pad_to.is_none() {
+                // Minimal records, so only the count limit is in play.
+                for record in &mut block.transactions[1..] {
+                    record.inputs.truncate(1);
+                    record.inputs[0].public_key.clear();
+                    record.inputs[0].signature.clear();
+                    record.outputs.clear();
+                    record.txid = compute_txid_v2(record, &identity.chain_id).unwrap();
+                }
+                assert!(block_consensus_size(&block) <= MAX_BLOCK_CONSENSUS_BYTES);
+            }
+            if let Some(target) = pad_to {
+                let last = block.transactions.len() - 1;
+                let current = block_consensus_size(&block);
+                assert!(current <= target, "{current} > {target}");
+                block.transactions[last].outputs[0]
+                    .address
+                    .push_str(&"a".repeat(target - current));
+                block.transactions[last].txid =
+                    compute_txid_v2(&block.transactions[last], &identity.chain_id).unwrap();
+                assert_eq!(block_consensus_size(&block), target);
+            }
+            block.header.merkle_root = crate::types::compute_merkle_root(&block.transactions);
+            block.hash = compute_block_hash_v2(&block.header, &identity.chain_id).unwrap();
+            block
+        }
+
+        fn is_budget_error(message: &str) -> bool {
+            message.contains("maximum") || message.contains("printable ASCII")
+        }
+
+        /// Exact-limit blocks pass the budget and fail only later (here on
+        /// PoW or transaction validity); one more record or byte is a budget
+        /// rejection. Neither mutates state, persists or broadcasts.
+        #[test]
+        fn monetary_v3_mined_and_p2p_paths_hold_the_exact_boundary() {
+            let (mut state, identity, timestamp) = setup("monetary-v3-block-budget-boundary");
+            let cases = [
+                ("count at limit", MAX_BLOCK_TRANSACTIONS - 1, None, false),
+                ("count + 1", MAX_BLOCK_TRANSACTIONS, None, true),
+                ("bytes at limit", 1, Some(MAX_BLOCK_CONSENSUS_BYTES), false),
+                ("bytes + 1", 1, Some(MAX_BLOCK_CONSENSUS_BYTES + 1), true),
+            ];
+            for (name, extra, pad_to, over) in cases {
+                let block = candidate_with(&state, &identity, timestamp, extra, pad_to);
+                assert_eq!(validate_block_size_budget(&block).is_err(), over, "{name}");
+                let before = bincode::serialize(&state).unwrap();
+
+                let prepared = crate::prepare_monetary_v3_p2p_block_state(
+                    &block,
+                    &state,
+                    &identity,
+                    &ONE_SECOND,
+                );
+                let message = prepared.err().map(|e| e.to_string()).unwrap_or_default();
+                assert_eq!(is_budget_error(&message), over, "{name} p2p: {message}");
+                assert!(
+                    !message.is_empty(),
+                    "{name}: unmined candidate must not be accepted"
+                );
+
+                let mut persisted = false;
+                let mined = crate::accept_monetary_v3_mined_block_atomically(
+                    block,
+                    &mut state,
+                    AcceptSource::Rpc,
+                    &identity,
+                    &ONE_SECOND,
+                    |_, _| {
+                        persisted = true;
+                        Ok(())
+                    },
+                    |_| Ok(()),
+                );
+                let message = mined.err().map(|e| e.to_string()).unwrap_or_default();
+                assert_eq!(is_budget_error(&message), over, "{name} mined: {message}");
+                assert!(!persisted, "{name}");
+                assert_eq!(bincode::serialize(&state).unwrap(), before, "{name}");
+            }
+        }
+
         #[test]
         fn monetary_v3_template_selection_stays_within_the_budget() {
             let (state, identity, timestamp) = setup("monetary-v3-block-budget-template");
@@ -885,6 +978,33 @@ mod tests {
             assert!(!accepted.persisted && !accepted.broadcast);
             assert_eq!(bincode::serialize(&state).unwrap(), before);
         }
+    }
+
+    /// Historical compatibility: a legacy v1 block that breaks every budget
+    /// rule (non-wire-safe string, consensus size over the limit) is still
+    /// accepted and replayed on a legacy chain.
+    #[test]
+    fn legacy_chain_accepts_a_block_outside_the_budget() {
+        use crate::accept::{accept_block, AcceptSource};
+        let mut state = crate::genesis::init_chain_state("legacy-budget-history".into());
+        let miner = format!("miner\"{}", "a".repeat(MAX_BLOCK_CONSENSUS_BYTES));
+        let parents = vec![state.dag.genesis_hash.clone()];
+        let txs = vec![crate::build_coinbase_transaction(&miner, 50, 1)];
+        let difficulty = crate::expected_difficulty(&state);
+        let mut block = crate::mining::build_candidate_block(parents, 1, difficulty, txs);
+        crate::refresh_block_consensus_ids_with_state(&mut block, &state).unwrap();
+        let (header, mined, _, _) = crate::dev_mine_header(block.header.clone(), 400_000);
+        assert!(mined);
+        block.header = header;
+        crate::refresh_block_consensus_ids(&mut block);
+        assert!(validate_block_size_budget(&block).is_err());
+
+        accept_block(block.clone(), &mut state, AcceptSource::P2p).unwrap();
+        assert!(state.dag.blocks.contains_key(&block.hash));
+        // Full legacy replay from genesis reproduces the same UTXO set.
+        let rebuilt = crate::apply::rebuild_state_from_ordered_dag(&state).unwrap();
+        assert_eq!(rebuilt.diagnostics.state_root, block.header.state_root);
+        assert_eq!(rebuilt.utxo.utxos.len(), state.utxo.utxos.len());
     }
 
     #[test]
