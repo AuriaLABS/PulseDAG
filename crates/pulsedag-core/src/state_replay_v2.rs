@@ -73,7 +73,14 @@ pub(crate) fn replay_base_state_for_genesis(state: &ChainState) -> Result<ChainS
 
     match (genesis.header.version, first_tx.version) {
         (BLOCK_HEADER_VERSION_V1, TRANSACTION_VERSION_V1) => {
-            Ok(init_chain_state(state.chain_id.clone()))
+            let rebuilt = init_chain_state(state.chain_id.clone());
+            if rebuilt.dag.genesis_hash != state.dag.genesis_hash {
+                return Err(PulseError::NonDeterministicState(format!(
+                    "legacy v1 genesis mismatch: expected {}, rebuilt {}",
+                    state.dag.genesis_hash, rebuilt.dag.genesis_hash
+                )));
+            }
+            Ok(rebuilt)
         }
         (BLOCK_HEADER_VERSION_V2, TRANSACTION_VERSION_V2) => {
             let rebuilt = init_chain_state_v2(state.chain_id.clone())?;
@@ -472,6 +479,46 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         compact_snapshot_to_retained_blocks(full, &retained).unwrap()
+    }
+
+    #[test]
+    fn canonical_legacy_genesis_rebuild_preserves_identity_and_utxo() {
+        let state = init_chain_state("pulsedag-legacy-replay".to_string());
+        let rebuilt = replay_base_state_for_genesis(&state).unwrap();
+        assert_eq!(rebuilt.dag.genesis_hash, state.dag.genesis_hash);
+        assert_eq!(
+            rebuilt.utxo.compute_state_root().unwrap(),
+            state.utxo.compute_state_root().unwrap()
+        );
+    }
+
+    #[test]
+    fn noncanonical_legacy_genesis_identity_fails_closed() {
+        let mut state = init_chain_state("pulsedag-legacy-replay".to_string());
+        let original = state.dag.genesis_hash.clone();
+        let mut genesis = state.dag.blocks.remove(&original).unwrap();
+        genesis.header.timestamp += 1;
+        genesis.hash = crate::types::compute_block_hash(&genesis.header);
+        assert_ne!(genesis.hash, original);
+        state.dag.genesis_hash = genesis.hash.clone();
+        state.dag.blocks.insert(genesis.hash.clone(), genesis);
+
+        let Err(error) = replay_base_state_for_genesis(&state) else {
+            panic!("invalid genesis must fail closed");
+        };
+        assert!(error.to_string().contains("legacy v1 genesis mismatch"));
+    }
+
+    #[test]
+    fn replay_base_rejects_missing_genesis() {
+        let mut state = init_chain_state("pulsedag-legacy-replay".to_string());
+        let genesis = state.dag.genesis_hash.clone();
+        state.dag.blocks.remove(&genesis);
+
+        let Err(error) = replay_base_state_for_genesis(&state) else {
+            panic!("invalid genesis must fail closed");
+        };
+        assert!(error.to_string().contains("genesis block missing"));
     }
 
     #[test]
