@@ -812,6 +812,10 @@ pub struct NodeRuntimeStats {
     #[serde(default)]
     pub pending_block_request_hashes: Vec<String>,
     pub pending_missing_parents: usize,
+    /// Missing parents not requested because the block (or every orphan
+    /// listing them) carried no dependency PoW evidence.
+    #[serde(default)]
+    pub missing_parent_requests_without_evidence_total: u64,
     #[serde(default)]
     pub orphan_backlog_retryable_ready: usize,
     #[serde(default)]
