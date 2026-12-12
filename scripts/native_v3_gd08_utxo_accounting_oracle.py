@@ -90,8 +90,10 @@ def replay(export, eligible_only):
                        for i, output in enumerate(tx["outputs"])]
             require(bool(outputs), "empty outputs")
             fee = uint(tx["fee"])
-            require(sum(history[key]["amount"] for key in inputs)
-                    == sum(coin["amount"] for coin in outputs) + fee,
+            input_total = uint(sum(history[key]["amount"] for key in inputs))
+            output_total = uint(sum(coin["amount"] for coin in outputs))
+            required_total = uint(output_total + fee)
+            require(input_total == required_total,
                     "ordinary spend does not conserve value")
             excluded = eligible_only and role == "MergeRed"
             conflict = any(key not in live for key in inputs)
@@ -159,7 +161,33 @@ def self_test():
         except ValueError:
             continue
         raise ValueError("invalid fixture accepted")
-    print("PASS: GD-08 diagnostic; two policies, six opening permutations, four negative cases")
+    # Rust transaction accounting rejects overflow even when every individual
+    # coin and the mathematical (unbounded Python) conservation equation fit.
+    maximum = 2**64 - 1
+    big = [row(key, 0, "fixture", maximum, False, 0) for key in ("X", "Y")]
+    overflow_cases = [
+        (big, dict(txid="z", inputs=[["X", 0], ["Y", 0]],
+                   outputs=[dict(address="fixture", amount=maximum)] * 2, fee=0)),
+        (big[:1], dict(txid="z", inputs=[["X", 0]],
+                       outputs=[dict(address="fixture", amount=maximum),
+                                dict(address="fixture", amount=1)], fee=0)),
+        (big[:1], spend("z", ["X"], maximum, 1)),
+    ]
+    for coins, tx in overflow_cases:
+        for eligible_only in (False, True):
+            try:
+                replay(dict(opening=coins, blocks=[dict(blocks[0], txs=[tx])]), eligible_only)
+            except ValueError as error:
+                require(str(error) == "invalid unsigned integer", "overflow must fail the u64 bound")
+            else:
+                raise ValueError("overflow fixture accepted")
+    # Exact upper bound remains representable; do not reject u64::MAX itself.
+    edge = evaluate(dict(opening=big[:1], blocks=[dict(blocks[0], txs=[
+        spend("z", ["X"], maximum - 1, 1)])]))
+    for result in edge.values():
+        require(result["balance"] == maximum - 1 and result["total_fee"] == 1,
+                "u64 boundary mismatch")
+    print("PASS: GD-08 diagnostic; two policies, six opening permutations, seven negative cases and u64 boundary")
 
 
 def main():
