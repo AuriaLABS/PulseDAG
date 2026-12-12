@@ -88,6 +88,85 @@ fn mine_when_ready(node: &Node) -> Block {
     mine(node, &key().address)
 }
 
+/// Replay the blocks persisted in a stopped node's database from its
+/// genesis with `pulsedag-core`, independently of any daemon: returns the
+/// state root, the UTXO set (sorted like `/utxos`) and the block count.
+fn independent_replay(db: &std::path::Path) -> (String, Value, usize) {
+    let storage = pulsedag_storage::Storage::open(db.to_str().unwrap()).expect("open miner db");
+    let blocks = storage.list_blocks().expect("list miner blocks");
+    drop(storage);
+    let genesis = blocks
+        .iter()
+        .find(|block| block.header.parents.is_empty())
+        .expect("persisted genesis");
+    // Rebuild the genesis from the chain id alone, by its protocol version.
+    let mut state = if genesis.transactions.is_empty() {
+        pulsedag_core::genesis_v3::init_chain_state_v3(
+            CHAIN_ID.to_string(),
+            genesis.header.timestamp,
+        )
+        .expect("v3 genesis")
+    } else if genesis.header.version == pulsedag_core::protocol::BLOCK_HEADER_VERSION_V2 {
+        pulsedag_core::genesis_v2::init_chain_state_v2(CHAIN_ID.to_string()).expect("v2 genesis")
+    } else {
+        pulsedag_core::genesis::init_chain_state(CHAIN_ID.to_string())
+    };
+    assert_eq!(
+        state.dag.genesis_hash, genesis.hash,
+        "independent genesis differs"
+    );
+    // Classify every block with pulsedag-core's own GHOSTDAG metadata
+    // commit, parents before children, then replay the state.
+    let identity = pulsedag_core::ProtocolActivationIdentity::activated_v2(
+        state.chain_id.clone(),
+        state.dag.genesis_hash.clone(),
+        pulsedag_core::GHOSTDAG_V1_ORDERING_VERSION,
+    );
+    let count = blocks.len();
+    let mut remaining: Vec<Block> = blocks
+        .into_iter()
+        .filter(|block| block.hash != state.dag.genesis_hash)
+        .collect();
+    while !remaining.is_empty() {
+        let before = remaining.len();
+        let mut deferred = Vec::new();
+        for block in remaining {
+            if block
+                .header
+                .parents
+                .iter()
+                .all(|parent| state.dag.blocks.contains_key(parent))
+            {
+                pulsedag_core::acceptance_v2::commit_ghostdag_v1_metadata_for_activated_v2(
+                    &block, &mut state, &identity,
+                )
+                .unwrap_or_else(|error| panic!("classify {}: {error:?}", block.hash));
+            } else {
+                deferred.push(block);
+            }
+        }
+        assert!(
+            deferred.len() < before,
+            "persisted blocks with missing parents"
+        );
+        remaining = deferred;
+    }
+    let replay = pulsedag_core::state_replay_v2::rebuild_authoritative_state_v2(&state)
+        .expect("independent replay");
+    let mut utxos = replay.utxo.utxos.values().cloned().collect::<Vec<_>>();
+    utxos.sort_by(|a, b| {
+        a.outpoint
+            .txid
+            .cmp(&b.outpoint.txid)
+            .then_with(|| a.outpoint.index.cmp(&b.outpoint.index))
+    });
+    (
+        replay.diagnostics.state_root,
+        serde_json::to_value(utxos).unwrap(),
+        count,
+    )
+}
+
 fn junk_block(index: u64) -> Block {
     let header = BlockHeader {
         version: pulsedag_core::protocol::BLOCK_HEADER_VERSION_V2,
@@ -289,7 +368,27 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             "no shedding observed: the flood did not saturate the budget"
         );
 
+        // State equivalence against an independent replay: read the
+        // victim's materialized state over RPC, then stop the miner and
+        // replay its persisted honest blocks with pulsedag-core alone.
+        let victim_root = n2.status()["ordered_dag_state_root"].clone();
+        let victim_utxos =
+            ok_data(http(n2.rpc, "GET", "/utxos", None), "victim utxos")["utxos"].clone();
         n1.stop();
+        let (replay_root, replay_utxos, replayed_blocks) = independent_replay(&n1.db);
+        println!(
+            "independent replay of {replayed_blocks} miner blocks: state root {replay_root}, {} utxos",
+            replay_utxos.as_array().map_or(0, Vec::len)
+        );
+        assert_eq!(
+            victim_root,
+            Value::String(replay_root.clone()),
+            "victim state root differs from the independent replay"
+        );
+        assert_eq!(
+            victim_utxos, replay_utxos,
+            "victim UTXO set differs from the independent replay"
+        );
         n2.stop();
     });
     if std::env::var_os("PULSEDAG_E2E_KEEP").is_none() {
