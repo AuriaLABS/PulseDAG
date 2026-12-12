@@ -86,7 +86,7 @@ def dispatch_step(mode, peers, payload):
     return bytes([mode, peers, len(payload) & 0xFF, len(payload) >> 8]) + payload
 
 
-SEED_KINDS = 14  # fuzz_dispatch::seed_messages
+SEED_KINDS = 17  # fuzz_dispatch::seed_messages
 put("p2p_dispatch", "every-seed-same-peer",
     b"".join(dispatch_step(1, 0, bytes([i])) for i in range(SEED_KINDS)))
 put("p2p_dispatch", "every-seed-forwarded",

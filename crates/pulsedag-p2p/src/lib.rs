@@ -5195,6 +5195,17 @@ pub mod fuzz_dispatch {
             .cloned()
             .expect("genesis block");
         let hash = "ab".repeat(32);
+        let transaction = pulsedag_core::types::Transaction {
+            txid: "cd".repeat(32),
+            version: 1,
+            inputs: Vec::new(),
+            outputs: vec![pulsedag_core::types::TxOutput {
+                address: "pulsedag-fuzz-address".into(),
+                amount: 1,
+            }],
+            fee: 0,
+            nonce: 0,
+        };
         let messages = [
             serde_json::json!({"type": "NewBlock", "chain_id": chain_id, "block": block}),
             serde_json::json!({"type": "Block", "chain_id": chain_id, "block": block}),
@@ -5211,6 +5222,12 @@ pub mod fuzz_dispatch {
                 "request_hash": block.hash}),
             serde_json::json!({"type": "BlockData", "chain_id": chain_id, "block": null, "request_id": "r2",
                 "request_hash": hash}),
+            serde_json::json!({"type": "Headers", "chain_id": chain_id,
+                "headers": [{"hash": block.hash, "header": block.header}]}),
+            serde_json::json!({"type": "BlockHeaders", "chain_id": chain_id,
+                "headers": [{"hash": block.hash, "header": block.header}]}),
+            serde_json::json!({"type": "NewTransaction", "chain_id": chain_id,
+                "transaction": block.transactions.first().cloned().unwrap_or_else(|| transaction.clone())}),
             serde_json::json!({"type": "Reject", "chain_id": chain_id, "reason": "x"}),
             serde_json::json!({"type": "Error", "chain_id": chain_id, "message": "x"}),
         ];
@@ -9328,6 +9345,11 @@ mod tests {
         const CHAIN: &str = "pulsedag-dispatch-test";
         let peers = [Some("peerA"), Some("peerB"), None];
         let seeds = seed_messages(CHAIN);
+        assert_eq!(
+            seeds.len(),
+            17,
+            "one seed per inbound kind plus BlockData variants"
+        );
         let mut rng: u64 = 0x1622_d15b_a7c4_0001;
         let mut next = move || {
             rng ^= rng << 13;
