@@ -284,11 +284,10 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         for _ in 0..3 {
             mine_when_ready(&n1);
         }
-        let tip = n1.tip();
         wait_until(
             "n2 follows before the flood",
             Duration::from_secs(60),
-            || n2.tip() == tip,
+            || n2.tip() == n1.tip(),
         );
     });
     // A legitimate dependency to recover under saturation: a parent P and
@@ -417,7 +416,14 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
                     Ok(None) => break,
                     _ => {}
                 }
-                if Instant::now() >= answer_after {
+                // The victim's unique-block budget counts whole Unix seconds
+                // and the flood fills each one within milliseconds, so answer
+                // mid-second, when the current window is already exhausted.
+                let subsec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .subsec_millis();
+                if Instant::now() >= answer_after && (400..800).contains(&subsec) {
                     if let Some(request_id) = held_request.take() {
                         let _ = holder.send_block_data_with_request_id(
                             request_id.as_deref(),
@@ -478,22 +484,34 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     );
 
     // Honest blocks after the flood; the victim must converge.
-    let (after, final_tip) = tokio::task::block_in_place(|| {
+    let after = tokio::task::block_in_place(|| {
         for _ in 0..2 {
             mine_when_ready(&n1);
         }
-        let tip = n1.tip();
         let converging = Instant::now();
-        wait_until(
-            "victim converges to the honest tip",
-            Duration::from_secs(180),
-            || n2.tip() == tip,
-        );
+        // The miner's own selected tip can still move (the recovered branch
+        // reaching its DAG reselects), so converge on the live tips.
+        while n2.tip() != n1.tip() {
+            if converging.elapsed() > Duration::from_secs(180) {
+                let status = n2.status();
+                panic!(
+                    "victim did not converge in 180s: selected_tip={} best_height={} degraded={} stale={} reason={} | miner tip={} height={}",
+                    status["selected_tip"],
+                    status["best_height"],
+                    status["rpc_response_degraded"],
+                    status["rpc_response_stale"],
+                    status["rpc_response_degraded_reason"],
+                    n1.tip(),
+                    n1.status()["best_height"],
+                );
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         println!(
             "victim converged {:.1}s after the last honest block",
             converging.elapsed().as_secs_f64()
         );
-        (snapshot(&n2), tip)
+        snapshot(&n2)
     });
     holder_stop.store(true, Ordering::Relaxed);
     drop(holder_task.await.unwrap());
@@ -555,7 +573,11 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
                 "victim lacks honest block {hash}"
             );
         }
-        assert_eq!(n2.tip(), final_tip);
+        wait_until(
+            "victim and miner agree on the tip",
+            Duration::from_secs(60),
+            || n2.tip() == n1.tip(),
+        );
         wait_until(
             "victim reports the honest height",
             Duration::from_secs(60),

@@ -67,6 +67,9 @@ pub struct PendingEvidenceCounts {
     pub invalid: usize,
     /// Pending blocks not yet evaluated (budget exhausted, uncached).
     pub deferred: usize,
+    /// Pending entries that wait for nothing: already in the DAG (for
+    /// example imported by fast sync) or with every parent present.
+    pub resolved: usize,
 }
 
 impl PendingEvidenceCounts {
@@ -280,6 +283,16 @@ impl DependencyEvidenceCache {
         let mut budget = self.readiness_budget;
         for block in blocks {
             counts.raw += 1;
+            if state.dag.blocks.contains_key(&block.hash)
+                || block
+                    .header
+                    .parents
+                    .iter()
+                    .all(|parent| state.dag.blocks.contains_key(parent))
+            {
+                counts.resolved += 1;
+                continue;
+            }
             let Some(domain) = domain.as_deref() else {
                 // No protocol domain: nothing can be evidence.
                 counts.invalid += 1;
@@ -797,6 +810,7 @@ mod tests {
                 verified: 1,
                 invalid: BUDGET + 4,
                 deferred: 0,
+                resolved: 0,
             }
         );
         assert_eq!(second.possible_recovery(), 1);
@@ -856,6 +870,40 @@ mod tests {
         assert_eq!(counts.deferred, 2);
         assert_eq!(counts.possible_recovery(), 2);
         assert_eq!(counts.invalid, BUDGET);
+    }
+
+    #[test]
+    fn pending_entries_waiting_for_nothing_do_not_hold_readiness() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let valid = orphan_child(&base, &parent, expected_difficulty(&base), true);
+        let mut cache = DependencyEvidenceCache::default();
+        assert_eq!(
+            cache
+                .classify_pending(&base, None, 1, std::iter::once(&valid))
+                .possible_recovery(),
+            1
+        );
+
+        // Imported into the DAG (as fast sync does) while still listed as
+        // pending: waits for nothing.
+        let mut imported = base.clone();
+        imported
+            .dag
+            .blocks
+            .insert(valid.hash.clone(), valid.clone());
+        let counts = cache.classify_pending(&imported, None, 2, std::iter::once(&valid));
+        assert_eq!((counts.raw, counts.resolved), (1, 1));
+        assert_eq!(counts.possible_recovery(), 0);
+
+        // Its missing parent arrived: waits for nothing either.
+        let mut with_parent = base.clone();
+        let mut parent_block = valid.clone();
+        parent_block.hash = parent.clone();
+        with_parent.dag.blocks.insert(parent.clone(), parent_block);
+        let counts = cache.classify_pending(&with_parent, None, 3, std::iter::once(&valid));
+        assert_eq!(counts.resolved, 1);
+        assert_eq!(counts.possible_recovery(), 0);
     }
 
     #[test]

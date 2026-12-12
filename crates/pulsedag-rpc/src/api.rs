@@ -822,6 +822,8 @@ pub struct NodeRuntimeStats {
     #[serde(default)]
     pub v2_pending_missing_deferred: usize,
     #[serde(default)]
+    pub v2_pending_missing_resolved: usize,
+    #[serde(default)]
     pub orphan_backlog_retryable_ready: usize,
     #[serde(default)]
     pub orphan_backlog_waiting_missing_parent: usize,
@@ -1183,12 +1185,13 @@ pub struct NodeRuntimeStats {
 /// The readiness inputs behind a missing-parent/orphan recovery refusal.
 pub fn recovery_readiness_detail(runtime: &NodeRuntimeStats) -> String {
     format!(
-        "pending_missing_parents={} v2_pending raw={} verified={} deferred={} invalid={} orphan_waiting_missing_parent={}",
+        "pending_missing_parents={} v2_pending raw={} verified={} deferred={} invalid={} resolved={} orphan_waiting_missing_parent={}",
         runtime.pending_missing_parents,
         runtime.v2_pending_missing_raw,
         runtime.v2_pending_missing_verified,
         runtime.v2_pending_missing_deferred,
         runtime.v2_pending_missing_invalid,
+        runtime.v2_pending_missing_resolved,
         runtime.orphan_backlog_waiting_missing_parent,
     )
 }

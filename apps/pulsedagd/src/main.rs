@@ -3015,6 +3015,7 @@ async fn main() -> Result<()> {
                     rt.v2_pending_missing_verified = v2_pending.verified;
                     rt.v2_pending_missing_invalid = v2_pending.invalid;
                     rt.v2_pending_missing_deferred = v2_pending.deferred;
+                    rt.v2_pending_missing_resolved = v2_pending.resolved;
                 }
                 if let (Some(p2p_handle), Some(fast_sync_runtime)) =
                     (p2p.as_ref(), fast_sync_daemon_runtime.as_mut())
@@ -6187,6 +6188,7 @@ async fn main() -> Result<()> {
                                 rt.v2_pending_missing_verified = v2_pending.verified;
                                 rt.v2_pending_missing_invalid = v2_pending.invalid;
                                 rt.v2_pending_missing_deferred = v2_pending.deferred;
+                                rt.v2_pending_missing_resolved = v2_pending.resolved;
 
                                 if accepted_count > 0 {
                                     rt.accepted_p2p_blocks =
