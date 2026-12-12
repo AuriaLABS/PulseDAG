@@ -103,7 +103,7 @@ def replay(export, eligible_only):
                 for coin in outputs:
                     live[outpoint(txid, coin["index"])] = coin
                 accepted.append(txid)
-                block_fee += fee
+                block_fee = uint(block_fee + fee)
             # Rejected outputs are historical accounting only, never spendable.
             # This does NOT establish cryptographic provenance for those outputs.
             for coin in outputs:
@@ -143,7 +143,8 @@ def self_test():
     a, b = baseline["all_envelopes"], baseline["eligible_only"]
     require((a["balance"], a["total_fee"], a["accepted"]) == (1333, 24, ["a", "r", "c", "t"]), "all-envelope mismatch")
     require((b["balance"], b["total_fee"], b["accepted"]) == (1337, 20, ["a", "c", "t"]), "eligible-only mismatch")
-    require(a["state_root"] != b["state_root"], "policy roots must differ")
+    require(a["state_root"] == "32df99d2255f9b4243d6fa1e5d9cd034de88da3bab23baa2dd4fc8f79f7a0581", "all-envelope root mismatch")
+    require(b["state_root"] == "4582214089975c5e9a7c1b162533f9f8bc43a65b8cd47edbb4e34fc3c886ec36", "eligible-only root mismatch")
     for permutation in itertools.permutations(opening):
         require(evaluate(dict(opening=list(permutation), blocks=blocks)) == baseline,
                 "opening order changed replay")
