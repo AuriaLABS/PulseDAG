@@ -203,16 +203,22 @@ pub fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool)
 
 /// Ask `node` for a template, find a nonce, submit, and return the block.
 pub fn mine(node: &Node, miner_address: &str) -> Block {
+    try_mine(node, miner_address).expect("mining template unavailable")
+}
+
+/// Like [`mine`], but `None` when the node refuses a template.
+pub fn try_mine(node: &Node, miner_address: &str) -> Option<Block> {
     let requested = Instant::now();
-    let template = ok_data(
-        http(
-            node.rpc,
-            "POST",
-            "/mining/template",
-            Some(&json!({ "miner_address": miner_address })),
-        ),
-        "mining template",
+    let response = http(
+        node.rpc,
+        "POST",
+        "/mining/template",
+        Some(&json!({ "miner_address": miner_address })),
     );
+    if response["ok"] != true && response["error"]["code"] == "MINING_TEMPLATE_UNAVAILABLE" {
+        return None;
+    }
+    let template = ok_data(response, "mining template");
     let template_secs = requested.elapsed().as_secs_f64();
     let template_id = template["template_id"].as_str().unwrap().to_string();
     let mut block: Block = serde_json::from_value(template["block"].clone()).unwrap();
@@ -249,7 +255,7 @@ pub fn mine(node: &Node, miner_address: &str) -> Block {
             submitting.elapsed().as_secs_f64()
         );
     }
-    block
+    Some(block)
 }
 
 pub struct Key {

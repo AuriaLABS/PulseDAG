@@ -19,8 +19,10 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pulsedag_core::types::{Block, BlockHeader};
-use pulsedag_p2p::{Libp2pConfig, Libp2pHandle, Libp2pRuntimeMode, P2pHandle};
+use pulsedag_p2p::{InboundEvent, Libp2pConfig, Libp2pHandle, Libp2pRuntimeMode, P2pHandle};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 fn p2p_status(node: &Node) -> Value {
     ok_data(http(node.rpc, "GET", "/p2p/status", None), "p2p status")
@@ -67,25 +69,28 @@ fn snapshot(node: &Node) -> Vec<(String, u64)> {
 /// Mine on `node` once its template RPC is available again: it refuses
 /// templates while it is catching up or recovering missing parents.
 fn mine_when_ready(node: &Node) -> Block {
+    // The template can be refused at any moment while the node recovers a
+    // missing parent (that is the readiness rule under test), so retry the
+    // whole attempt, and report the last refusal if it never clears.
     let started = Instant::now();
     loop {
-        let last = http(
-            node.rpc,
-            "POST",
-            "/mining/template",
-            Some(&serde_json::json!({ "miner_address": key().address })),
-        );
-        if last["ok"] == true {
-            break;
+        if let Some(block) = try_mine(node, &key().address) {
+            return block;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "{} template still unavailable after 120s: {last}",
-            node.name
-        );
+        if started.elapsed() > Duration::from_secs(120) {
+            let last = http(
+                node.rpc,
+                "POST",
+                "/mining/template",
+                Some(&serde_json::json!({ "miner_address": key().address })),
+            );
+            panic!(
+                "{} template still unavailable after 120s: {last}",
+                node.name
+            );
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
-    mine(node, &key().address)
 }
 
 /// Replay the blocks persisted in a stopped node's database from its
@@ -167,6 +172,53 @@ fn independent_replay(db: &std::path::Path) -> (String, Value, usize) {
     )
 }
 
+/// Mine one activated-v2 block on `state` with pulsedag-core and return it
+/// with the state that includes it.
+fn mine_offline(
+    state: &pulsedag_core::state::ChainState,
+    identity: &pulsedag_core::ProtocolActivationIdentity,
+) -> (Block, pulsedag_core::state::ChainState) {
+    let template = pulsedag_core::mining_template_v2::build_activated_v2_mining_template(
+        state,
+        identity,
+        pulsedag_core::mining_template_v2::ActivatedV2MiningTemplateSpec {
+            miner_address: key().address,
+            timestamp: pulsedag_core::current_ts(),
+            coinbase_nonce: 0,
+            transactions: Vec::new(),
+        },
+    )
+    .expect("offline template");
+    let mut block = template.block;
+    let adapter = pulsedag_core::pow_v2::canonical_pow_v2_adapter();
+    while adapter
+        .evaluate_header(&block.header, CHAIN_ID)
+        .map(|attempt| attempt.comparison != pulsedag_core::PowTargetComparison::MeetsTarget)
+        .unwrap_or(true)
+    {
+        block.header.nonce += 1;
+    }
+    block.hash = pulsedag_core::compute_block_hash_v2(&block.header, CHAIN_ID).unwrap();
+    let next = pulsedag_core::mined_block_v2::prepare_activated_v2_mined_block_state(
+        &block, state, identity,
+    )
+    .expect("offline block accepted by pulsedag-core");
+    (block, next)
+}
+
+fn offline_parent_and_child() -> (Block, Block) {
+    let genesis = pulsedag_core::genesis_v2::init_chain_state_v2(CHAIN_ID.to_string()).unwrap();
+    let identity = pulsedag_core::ProtocolActivationIdentity::activated_v2(
+        genesis.chain_id.clone(),
+        genesis.dag.genesis_hash.clone(),
+        pulsedag_core::GHOSTDAG_V1_ORDERING_VERSION,
+    );
+    let (parent, with_parent) = mine_offline(&genesis, &identity);
+    let (child, _) = mine_offline(&with_parent, &identity);
+    assert_eq!(child.header.parents, vec![parent.hash.clone()]);
+    (parent, child)
+}
+
 fn junk_block(index: u64) -> Block {
     let header = BlockHeader {
         version: pulsedag_core::protocol::BLOCK_HEADER_VERSION_V2,
@@ -239,6 +291,15 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             || n2.tip() == tip,
         );
     });
+    // A legitimate dependency to recover under saturation: a parent P and
+    // its child C, built and mined on genesis with pulsedag-core alone. Only
+    // the holder peer below ever has P, so the victim must fetch it while it
+    // is flooded.
+    let (parent_block, child_block) = offline_parent_and_child();
+    println!(
+        "held parent {} child {}",
+        parent_block.hash, child_block.hash
+    );
     let before = tokio::task::block_in_place(|| snapshot(&n2));
 
     // Flooder peers connected to the victim only. Several peers, because
@@ -260,6 +321,31 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         })
         .expect("flooder swarm");
         flooders.push((flooder, inbound));
+    }
+    let (holder, mut holder_inbound) = Libp2pHandle::new(Libp2pConfig {
+        chain_id: CHAIN_ID.to_string(),
+        listen_addr: "/ip4/127.0.0.1/tcp/0".into(),
+        bootstrap: vec![victim_boot.clone()],
+        enable_mdns: false,
+        enable_kademlia: false,
+        connection_slot_budget: 8,
+        sync_selection_stickiness_secs: 0,
+        runtime: Libp2pRuntimeMode::RealSwarm,
+        identity_path: None,
+    })
+    .expect("holder swarm");
+    let connected = Instant::now();
+    while holder
+        .status()
+        .map(|s| s.connected_peers.len())
+        .unwrap_or(0)
+        == 0
+    {
+        assert!(
+            connected.elapsed() < Duration::from_secs(60),
+            "holder never connected"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let connected = Instant::now();
     while flooders.iter().any(|(flooder, _)| {
@@ -299,6 +385,52 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             (published, flooder)
         }));
     }
+    // The holder announces only C, repeatedly (the victim may shed it like
+    // any other block while saturated), and answers GetBlock for P.
+    let recovery_started = Instant::now();
+    let holder_stop = Arc::new(AtomicBool::new(false));
+    let holder_served = Arc::new(AtomicU64::new(0));
+    let holder_task = {
+        let parent = parent_block.clone();
+        let child = child_block.clone();
+        let stop = Arc::clone(&holder_stop);
+        let served = Arc::clone(&holder_served);
+        tokio::spawn(async move {
+            // C is announced at once; the answer for P is held until the
+            // flood has saturated the victim's budget, so the response must
+            // use the exemption for registered dependency requests.
+            let answer_after = Instant::now() + Duration::from_secs(2);
+            let mut held_request: Option<Option<String>> = None;
+            let mut last_publish = Instant::now() - Duration::from_secs(1);
+            let deadline = Instant::now() + Duration::from_secs(90);
+            while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+                if last_publish.elapsed() >= Duration::from_millis(250) {
+                    let _ = holder.broadcast_block(&child);
+                    last_publish = Instant::now();
+                }
+                match tokio::time::timeout(Duration::from_millis(50), holder_inbound.recv()).await {
+                    Ok(Some(InboundEvent::GetBlock { hash, request_id }))
+                        if hash == parent.hash =>
+                    {
+                        held_request = Some(request_id);
+                    }
+                    Ok(None) => break,
+                    _ => {}
+                }
+                if Instant::now() >= answer_after {
+                    if let Some(request_id) = held_request.take() {
+                        let _ = holder.send_block_data_with_request_id(
+                            request_id.as_deref(),
+                            Some(&parent.hash),
+                            Some(&parent),
+                        );
+                        served.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            holder
+        })
+    };
     let during = tokio::task::block_in_place(|| {
         let mut mined = Vec::new();
         for _ in 0..3 {
@@ -315,6 +447,35 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     }
     println!("{flooder_count} flooders published {published} junk blocks in {flood_secs}s");
     drop(finished);
+
+    // The legitimate dependency must be recovered while the victim is
+    // saturated: it asks the holder for P and consumes the registered
+    // response, within a bounded time.
+    let consumed_before = before
+        .iter()
+        .find(|(name, _)| name == "generic_getblock_registrations_consumed_total")
+        .unwrap()
+        .1;
+    let recovery_secs = tokio::task::block_in_place(|| {
+        wait_until(
+            "victim fetches the held parent through a registered request",
+            Duration::from_secs(30),
+            || {
+                holder_served.load(Ordering::Relaxed) > 0
+                    && counter(
+                        &p2p_status(&n2),
+                        "generic_getblock_registrations_consumed_total",
+                    ) > consumed_before
+            },
+        );
+        recovery_started.elapsed().as_secs_f64()
+    });
+    println!(
+        "victim fetched held parent {} for child {} {recovery_secs:.1}s after the flood started; holder served GetBlock {}x",
+        &parent_block.hash[..16],
+        &child_block.hash[..16],
+        holder_served.load(Ordering::Relaxed)
+    );
 
     // Honest blocks after the flood; the victim must converge.
     let (after, final_tip) = tokio::task::block_in_place(|| {
@@ -333,6 +494,49 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             converging.elapsed().as_secs_f64()
         );
         (snapshot(&n2), tip)
+    });
+    holder_stop.store(true, Ordering::Relaxed);
+    drop(holder_task.await.unwrap());
+
+    // Once recovered, the victim offers mining templates again, and the
+    // recovered side branch reaches its DAG.
+    tokio::task::block_in_place(|| {
+        let ready = Instant::now();
+        loop {
+            let response = http(
+                n2.rpc,
+                "POST",
+                "/mining/template",
+                Some(&serde_json::json!({ "miner_address": key().address })),
+            );
+            if response["ok"] == true {
+                break;
+            }
+            assert!(
+                ready.elapsed() < Duration::from_secs(60),
+                "victim template still unavailable after 60s: {response}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        println!(
+            "victim template available {:.1}s after the honest tip converged",
+            ready.elapsed().as_secs_f64()
+        );
+        let committing = Instant::now();
+        wait_until(
+            "both nodes commit the recovered parent and child",
+            Duration::from_secs(180),
+            || {
+                [&n1, &n2].iter().all(|node| {
+                    block_on(node, &parent_block.hash).is_some()
+                        && block_on(node, &child_block.hash).is_some()
+                })
+            },
+        );
+        println!(
+            "victim committed the recovered branch {:.1}s later",
+            committing.elapsed().as_secs_f64()
+        );
     });
 
     tokio::task::block_in_place(|| {
@@ -362,6 +566,22 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         for ((key, pre), (_, post)) in before.iter().zip(after.iter()) {
             println!("  {key}: {pre} -> {post} (+{})", post.saturating_sub(*pre));
         }
+        let delta = |key: &str| {
+            let index = before.iter().position(|(name, _)| name == key).unwrap();
+            after[index].1.saturating_sub(before[index].1)
+        };
+        assert!(
+            delta("generic_getblock_registrations_committed_total") > 0,
+            "no dependency GetBlock registration on the victim"
+        );
+        assert!(
+            delta("generic_getblock_registrations_consumed_total") > 0,
+            "no registered dependency response consumed on the victim"
+        );
+        assert!(
+            delta("generic_getblock_exempt_saturated_deliveries_total") > 0,
+            "the recovered dependency was not delivered through the saturation exemption"
+        );
         let shed = after[0].1.saturating_sub(before[0].1);
         assert!(
             shed > 0,
