@@ -2937,6 +2937,7 @@ async fn main() -> Result<()> {
         let p2p_protocol_identity = startup_activated_v2_identity.clone();
         tokio::spawn(async move {
             // Bounded cache of PoW evidence for dependency GetBlocks (#1684).
+            let mut orphan_root_cursor = dependency_evidence::OrphanRootCursor::default();
             let mut dependency_evidence_cache =
                 dependency_evidence::DependencyEvidenceCache::default();
             let mut fast_sync_daemon_runtime = fast_sync_daemon_runtime;
@@ -3975,47 +3976,37 @@ async fn main() -> Result<()> {
                         has_p2p,
                         now_unix(),
                     );
-                    // The per-tick limit counts evidence-backed roots only, so
-                    // roots without evidence that sort first cannot hold the
-                    // whole window on every tick. Each root costs at most the
-                    // per-query evaluation budget the first time; results are
-                    // cached, so later ticks rescan them with lookups.
-                    let mut evidence_backed_roots = 0usize;
-                    for parent in root_classes.requestable.into_iter() {
-                        if evidence_backed_roots >= ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT {
-                            break;
-                        }
-                        // Only a parent some orphan proves with dependency
-                        // PoW evidence may take a slot in the bounded GetBlock
-                        // tracker; sync recovers the rest.
-                        let dependency_backed = {
-                            let guard = chain.read().await;
-                            dependency_evidence_cache.parent_has_dependency_evidence(
-                                &guard,
-                                p2p_protocol_identity.as_ref(),
-                                &parent,
-                            )
-                        };
-                        if !dependency_backed {
-                            runtime
-                                .write()
-                                .await
-                                .missing_parent_requests_without_evidence_total += 1;
-                            continue;
-                        }
-                        evidence_backed_roots += 1;
+                    // Only a parent some orphan proves with dependency PoW
+                    // evidence may take a slot in the bounded GetBlock tracker;
+                    // sync recovers the rest. The scan is bounded per tick
+                    // (roots inspected and uncached evaluations, shared) and
+                    // resumes from a cursor, so roots without evidence cannot
+                    // starve one that has it, and cannot make one tick
+                    // proportional to the whole orphan backlog.
+                    let selection = {
+                        let guard = chain.read().await;
+                        dependency_evidence_cache.select_evidence_backed_roots(
+                            &guard,
+                            p2p_protocol_identity.as_ref(),
+                            &root_classes.requestable,
+                            &mut orphan_root_cursor,
+                            ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT,
+                        )
+                    };
+                    if selection.skipped_without_evidence > 0 {
+                        let mut rt = runtime.write().await;
+                        rt.missing_parent_requests_without_evidence_total = rt
+                            .missing_parent_requests_without_evidence_total
+                            .saturating_add(selection.skipped_without_evidence);
+                    }
+                    for parent in selection.selected {
                         if block_requests.should_issue_getblock_for_peers(
                             &parent,
                             now_unix(),
                             active_peers.clone(),
                         ) {
                             if let Some(ref p2p) = p2p {
-                                let request = if dependency_backed {
-                                    p2p.request_block_for_dependency(&parent)
-                                } else {
-                                    p2p.request_block(&parent).map(|()| None)
-                                };
-                                match request {
+                                match p2p.request_block_for_dependency(&parent) {
                                     Ok(Some(id)) => {
                                         block_requests.note_dependency_registration(&parent, id)
                                     }
@@ -6090,7 +6081,9 @@ async fn main() -> Result<()> {
                                     ActivatedV2MissingParentFetchRoute::Generic
                                         if !inbound_dependency_evidence =>
                                     {
-                                        missing_parent_requests_without_evidence += 1;
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
                                         false
                                     }
                                     ActivatedV2MissingParentFetchRoute::Generic => block_requests
@@ -6652,7 +6645,9 @@ async fn main() -> Result<()> {
                                     ActivatedV2MissingParentFetchRoute::Generic
                                         if !inbound_dependency_evidence =>
                                     {
-                                        missing_parent_requests_without_evidence += 1;
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
                                         false
                                     }
                                     ActivatedV2MissingParentFetchRoute::Generic => block_requests

@@ -49,6 +49,35 @@ use pulsedag_core::{
 /// for what the floor does and does not bound.
 pub const DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT: u32 = 4;
 
+/// Uncached dependency-evidence evaluations orphan recovery may spend per
+/// tick, shared across all roots it inspects.
+pub const ORPHAN_RECOVERY_MAX_EVALUATIONS_PER_TICK: usize = 64;
+
+/// Orphan recovery roots inspected per tick (each costs a header hash and a
+/// cache lookup per listed orphan even when cached).
+pub const ORPHAN_RECOVERY_MAX_ROOTS_SCANNED_PER_TICK: usize = 256;
+
+/// Where the next orphan recovery scan resumes.
+#[derive(Debug, Default, Clone)]
+pub struct OrphanRootCursor {
+    last: Option<String>,
+}
+
+/// Result of one bounded orphan recovery scan.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OrphanRootSelection {
+    /// Evidence-backed parents, in scan order.
+    pub selected: Vec<String>,
+    /// Roots inspected and found without evidence.
+    pub skipped_without_evidence: u64,
+    /// Roots whose own answer needed more than one root's share.
+    pub deferred: u64,
+    /// Roots inspected in this call.
+    pub scanned: usize,
+    /// The shared evaluation budget ran out before the scan finished.
+    pub budget_exhausted: bool,
+}
+
 /// Cached evidence results (FIFO eviction).
 pub const MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES: usize = 4096;
 
@@ -223,10 +252,29 @@ impl DependencyEvidenceCache {
         expected_bits: u32,
         parent: &str,
     ) -> bool {
-        let Some(domain) = protocol_domain(identity) else {
-            return false;
-        };
         let mut budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY;
+        match self.parent_evidence_with_budget(state, identity, expected_bits, parent, &mut budget)
+        {
+            Some(found) => found,
+            None => {
+                self.budget_exhausted = self.budget_exhausted.saturating_add(1);
+                false
+            }
+        }
+    }
+
+    /// Like [`Self::parent_has_dependency_evidence`], spending at most
+    /// `budget` uncached evaluations: `None` when the budget ran out before
+    /// an answer (unknown, not "no evidence").
+    fn parent_evidence_with_budget(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        expected_bits: u32,
+        parent: &str,
+        budget: &mut usize,
+    ) -> Option<bool> {
+        let domain = protocol_domain(identity)?;
         let children = state
             .orphan_parent_index
             .get(parent)
@@ -236,23 +284,84 @@ impl DependencyEvidenceCache {
             // The index is not trusted alone: the header must list the parent.
             .filter(|child| child.header.parents.iter().any(|p| p == parent));
         for child in children {
-            match self.evidence(
+            if self.evidence(
                 state,
                 identity,
                 &domain,
                 expected_bits,
                 &child.header,
-                &mut budget,
-            ) {
-                Some(true) => return true,
-                Some(false) => {}
-                None => {
-                    self.budget_exhausted = self.budget_exhausted.saturating_add(1);
-                    return false;
-                }
+                budget,
+            )? {
+                return Some(true);
             }
         }
-        false
+        Some(false)
+    }
+
+    /// Pick up to `limit` evidence-backed parents among the sorted orphan
+    /// recovery `roots`, with bounded work per call.
+    ///
+    /// The scan starts after `cursor` and wraps, inspects at most
+    /// [`ORPHAN_RECOVERY_MAX_ROOTS_SCANNED_PER_TICK`] roots and spends at most
+    /// [`ORPHAN_RECOVERY_MAX_EVALUATIONS_PER_TICK`] uncached evaluations
+    /// shared across them (and at most
+    /// [`MAX_UNCACHED_EVALUATIONS_PER_QUERY`] per root). A root whose answer
+    /// is still unknown when the shared budget runs out is not skipped: the
+    /// cursor stays before it, so the next call resumes there. Every root is
+    /// therefore inspected within a bounded number of calls, whatever sorts
+    /// before it.
+    pub fn select_evidence_backed_roots(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        roots: &[String],
+        cursor: &mut OrphanRootCursor,
+        limit: usize,
+    ) -> OrphanRootSelection {
+        let mut selection = OrphanRootSelection::default();
+        if roots.is_empty() || limit == 0 {
+            return selection;
+        }
+        let expected_bits = expected_difficulty(state);
+        let start = cursor.last.as_deref().map_or(0, |last| {
+            roots.partition_point(|root| root.as_str() <= last)
+        }) % roots.len();
+        let mut tick_budget = ORPHAN_RECOVERY_MAX_EVALUATIONS_PER_TICK;
+        for offset in 0..roots.len().min(ORPHAN_RECOVERY_MAX_ROOTS_SCANNED_PER_TICK) {
+            let root = &roots[(start + offset) % roots.len()];
+            let mut root_budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY.min(tick_budget);
+            let before = root_budget;
+            let answer = self.parent_evidence_with_budget(
+                state,
+                identity,
+                expected_bits,
+                root,
+                &mut root_budget,
+            );
+            tick_budget -= before - root_budget;
+            match answer {
+                None if tick_budget == 0 => {
+                    // Out of work for this call: resume at this root.
+                    selection.budget_exhausted = true;
+                    break;
+                }
+                // This root alone needs more than its share: unknown, so
+                // neither selected nor counted as lacking evidence; its
+                // evaluated children stay cached for the next pass.
+                None => selection.deferred = selection.deferred.saturating_add(1),
+                Some(true) => selection.selected.push(root.clone()),
+                Some(false) => {
+                    selection.skipped_without_evidence =
+                        selection.skipped_without_evidence.saturating_add(1)
+                }
+            }
+            selection.scanned += 1;
+            cursor.last = Some(root.clone());
+            if selection.selected.len() >= limit {
+                break;
+            }
+        }
+        selection
     }
 }
 
@@ -561,6 +670,96 @@ mod tests {
             !evaluate_header(&base, None, CONSENSUS_POW_LIMIT_BITS, &header),
             "v2 header under the legacy domain"
         );
+    }
+
+    /// `count` roots whose only orphan has no evidence, sorted before a root
+    /// with an evidence-backed orphan. Returns the state, sorted roots and the
+    /// legitimate root.
+    fn crowded_roots(count: usize) -> (ChainState, Vec<String>, String) {
+        let base = init_chain_state("testnet".into());
+        let template = orphan_child(&base, &"00".repeat(32), CONSENSUS_POW_LIMIT_BITS, false);
+        let mut state = base.clone();
+        let mut roots = Vec::new();
+        for index in 0..count {
+            let root = format!("{index:064x}");
+            let mut child = template.clone();
+            child.header.parents = vec![root.clone()];
+            child.header.timestamp += index as u64 + 1;
+            while validate_pow_header(&child.header).is_ok() {
+                child.header.nonce += 1;
+            }
+            child.hash = compute_block_hash(&child.header);
+            state = with_orphan(state, &root, child);
+            roots.push(root);
+        }
+        let legitimate = "ff".repeat(32);
+        let valid = orphan_child(&base, &legitimate, CONSENSUS_POW_LIMIT_BITS, true);
+        state = with_orphan(state, &legitimate, valid);
+        roots.push(legitimate.clone());
+        roots.sort();
+        (state, roots, legitimate)
+    }
+
+    #[test]
+    fn recovery_scan_work_is_bounded_per_call_and_reaches_a_legitimate_root() {
+        let invalid_roots = 3 * ORPHAN_RECOVERY_MAX_ROOTS_SCANNED_PER_TICK;
+        let (state, roots, legitimate) = crowded_roots(invalid_roots);
+        let mut cache = DependencyEvidenceCache::default();
+        let mut cursor = OrphanRootCursor::default();
+        let mut calls = 0;
+        let found = loop {
+            calls += 1;
+            let evaluations_before = cache.evaluations;
+            let selection =
+                cache.select_evidence_backed_roots(&state, None, &roots, &mut cursor, 16);
+            // Bounded work per call, whatever the backlog.
+            assert!(selection.scanned <= ORPHAN_RECOVERY_MAX_ROOTS_SCANNED_PER_TICK);
+            assert!(
+                cache.evaluations - evaluations_before
+                    <= ORPHAN_RECOVERY_MAX_EVALUATIONS_PER_TICK as u64
+            );
+            assert!(selection.selected.iter().all(|root| root == &legitimate));
+            if !selection.selected.is_empty() {
+                break calls;
+            }
+            assert!(calls <= 64, "legitimate root never reached");
+        };
+        // One uncached evaluation per invalid root, 64 per call: the scan
+        // reaches the legitimate root once every invalid one was evaluated.
+        assert_eq!(
+            found,
+            invalid_roots.div_ceil(ORPHAN_RECOVERY_MAX_EVALUATIONS_PER_TICK) + 1
+        );
+    }
+
+    #[test]
+    fn recovery_scan_resumes_and_wraps_so_every_root_is_inspected() {
+        let (state, roots, legitimate) = crowded_roots(40);
+        let mut cache = DependencyEvidenceCache::default();
+        // Warm the cache so the scan is limited by roots, not evaluations.
+        let mut warm = OrphanRootCursor::default();
+        for _ in 0..4 {
+            cache.select_evidence_backed_roots(&state, None, &roots, &mut warm, usize::MAX);
+        }
+        // With everything cached, one call inspects every root once and
+        // selects the legitimate one; later calls keep finding it.
+        let mut cursor = OrphanRootCursor::default();
+        for _ in 0..3 {
+            let selection =
+                cache.select_evidence_backed_roots(&state, None, &roots, &mut cursor, usize::MAX);
+            assert_eq!(selection.scanned, roots.len());
+            assert_eq!(selection.selected, vec![legitimate.clone()]);
+            assert_eq!(selection.skipped_without_evidence, 40);
+            assert!(!selection.budget_exhausted);
+        }
+        // A limit of one stops right after the legitimate root; the next call
+        // resumes after it and wraps around to it again.
+        let mut cursor = OrphanRootCursor::default();
+        let first = cache.select_evidence_backed_roots(&state, None, &roots, &mut cursor, 1);
+        assert_eq!(first.selected, vec![legitimate.clone()]);
+        let second = cache.select_evidence_backed_roots(&state, None, &roots, &mut cursor, 1);
+        assert_eq!(second.selected, vec![legitimate]);
+        assert_eq!(second.scanned, roots.len());
     }
 
     #[test]
