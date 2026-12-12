@@ -49,6 +49,33 @@ use pulsedag_core::{
 /// for what the floor does and does not bound.
 pub const DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT: u32 = 4;
 
+/// Uncached evaluations readiness classification may spend per second.
+///
+/// Above the p2p layer's per-node unique-block admission rate (64 per
+/// second), so classification keeps up with what can arrive and unknowns do
+/// not accumulate, while the work stays bounded.
+pub const MAX_READINESS_EVALUATIONS_PER_SECOND: usize = 256;
+
+/// Readiness classification of pending missing-parent blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PendingEvidenceCounts {
+    /// All pending blocks seen.
+    pub raw: usize,
+    /// Pending blocks with dependency PoW evidence.
+    pub verified: usize,
+    /// Pending blocks evaluated as not evidence.
+    pub invalid: usize,
+    /// Pending blocks not yet evaluated (budget exhausted, uncached).
+    pub deferred: usize,
+}
+
+impl PendingEvidenceCounts {
+    /// Pending blocks that may still be recovery: verified or unknown.
+    pub fn possible_recovery(&self) -> usize {
+        self.verified.saturating_add(self.deferred)
+    }
+}
+
 /// Cached evidence results (FIFO eviction).
 pub const MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES: usize = 4096;
 
@@ -123,6 +150,10 @@ struct EvidenceKey {
 pub struct DependencyEvidenceCache {
     results: HashMap<EvidenceKey, bool>,
     order: VecDeque<EvidenceKey>,
+    /// Second of the current readiness evaluation window.
+    readiness_window_unix: u64,
+    /// Readiness evaluations left in that window.
+    readiness_budget: usize,
     pub evaluations: u64,
     pub cache_hits: u64,
     pub budget_exhausted: u64,
@@ -203,6 +234,72 @@ impl DependencyEvidenceCache {
             &mut budget,
         )
         .unwrap_or(false)
+    }
+
+    /// Classify pending missing-parent blocks for readiness at `now_unix`.
+    ///
+    /// Each block is `verified` (cached or evaluated as dependency
+    /// evidence), `invalid` (evaluated as not evidence) or `deferred` (not
+    /// cached and past this second's evaluation budget, so unknown). Unknown
+    /// is not invalid: callers must treat `deferred` as possible recovery.
+    /// Uncached evaluations share a budget of
+    /// [`MAX_READINESS_EVALUATIONS_PER_SECOND`] per second across calls;
+    /// cached results cost nothing, so every pending block is classified
+    /// within `ceil(deferred / budget)` seconds whatever the iteration order,
+    /// as long as the results stay cached.
+    pub fn classify_pending<'a>(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        now_unix: u64,
+        blocks: impl IntoIterator<Item = &'a pulsedag_core::types::Block>,
+    ) -> PendingEvidenceCounts {
+        self.classify_pending_at(
+            state,
+            identity,
+            expected_difficulty(state),
+            now_unix,
+            blocks,
+        )
+    }
+
+    fn classify_pending_at<'a>(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        expected_bits: u32,
+        now_unix: u64,
+        blocks: impl IntoIterator<Item = &'a pulsedag_core::types::Block>,
+    ) -> PendingEvidenceCounts {
+        if now_unix != self.readiness_window_unix {
+            self.readiness_window_unix = now_unix;
+            self.readiness_budget = MAX_READINESS_EVALUATIONS_PER_SECOND;
+        }
+        let mut counts = PendingEvidenceCounts::default();
+        let domain = protocol_domain(identity);
+        let mut budget = self.readiness_budget;
+        for block in blocks {
+            counts.raw += 1;
+            let Some(domain) = domain.as_deref() else {
+                // No protocol domain: nothing can be evidence.
+                counts.invalid += 1;
+                continue;
+            };
+            match self.evidence(
+                state,
+                identity,
+                domain,
+                expected_bits,
+                &block.header,
+                &mut budget,
+            ) {
+                Some(true) => counts.verified += 1,
+                Some(false) => counts.invalid += 1,
+                None => counts.deferred += 1,
+            }
+        }
+        self.readiness_budget = budget;
+        counts
     }
 
     /// Whether some orphan that lists `parent` among its header's parents
@@ -642,6 +739,123 @@ mod tests {
             &"ef".repeat(32),
         );
         assert_eq!(cache2.evaluations, 2);
+    }
+
+    fn pending_children(base: &ChainState, parent: &str, count: u64) -> Vec<Block> {
+        let expected = expected_difficulty(base);
+        let template = orphan_child(base, parent, expected, false);
+        (0..count)
+            .map(|seed| {
+                let mut child = template.clone();
+                child.header.timestamp += seed + 1;
+                while validate_pow_header(&child.header).is_ok() {
+                    child.header.nonce += 1;
+                }
+                child.hash = compute_block_hash(&child.header);
+                child
+            })
+            .collect()
+    }
+
+    const BUDGET: usize = MAX_READINESS_EVALUATIONS_PER_SECOND;
+
+    #[test]
+    fn readiness_classification_separates_verified_invalid_and_deferred() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let valid = orphan_child(&base, &parent, expected_difficulty(&base), true);
+        let invalid = pending_children(&base, &parent, BUDGET as u64 + 4);
+
+        let mut cache = DependencyEvidenceCache::default();
+        assert_eq!(
+            cache.classify_pending(&base, None, 100, std::iter::empty()),
+            PendingEvidenceCounts::default()
+        );
+
+        // A valid block after more uncached blocks than the budget allows is
+        // deferred, not invalid, and still counts as possible recovery.
+        let pending: Vec<&Block> = invalid.iter().chain(std::iter::once(&valid)).collect();
+        let first = cache.classify_pending(&base, None, 100, pending.iter().copied());
+        assert_eq!(first.raw, BUDGET + 5);
+        assert_eq!(first.verified, 0);
+        assert_eq!(first.invalid, BUDGET);
+        assert_eq!(first.deferred, 5);
+        assert_eq!(first.possible_recovery(), 5);
+        assert_eq!(cache.evaluations, BUDGET as u64);
+
+        // The budget is per second, shared across calls: within the same
+        // second nothing new is evaluated.
+        let same_second = cache.classify_pending(&base, None, 100, pending.iter().copied());
+        assert_eq!(same_second, first);
+
+        // The next second evaluates the rest: cached results cost nothing.
+        let second = cache.classify_pending(&base, None, 101, pending.iter().copied());
+        assert_eq!(
+            second,
+            PendingEvidenceCounts {
+                raw: BUDGET + 5,
+                verified: 1,
+                invalid: BUDGET + 4,
+                deferred: 0,
+            }
+        );
+        assert_eq!(second.possible_recovery(), 1);
+
+        // Without the valid block, only proven-invalid blocks remain: no
+        // possible recovery, so they cannot hold readiness.
+        let third = cache.classify_pending(&base, None, 101, invalid.iter());
+        assert_eq!(third.possible_recovery(), 0);
+        assert_eq!(third.invalid, BUDGET + 4);
+    }
+
+    #[test]
+    fn classification_progress_is_bounded_and_independent_of_order() {
+        let base = init_chain_state("testnet".into());
+        let parent = "cd".repeat(32);
+        let invalid = pending_children(&base, &parent, 2 * BUDGET as u64 + 1);
+        for reversed in [false, true] {
+            let mut order: Vec<&Block> = invalid.iter().collect();
+            if reversed {
+                order.reverse();
+            }
+            let mut cache = DependencyEvidenceCache::default();
+            let mut seconds = 0u64;
+            loop {
+                seconds += 1;
+                let counts = cache.classify_pending(&base, None, seconds, order.iter().copied());
+                assert!(cache.evaluations <= seconds * BUDGET as u64);
+                if counts.deferred == 0 {
+                    assert_eq!(counts.possible_recovery(), 0);
+                    break;
+                }
+                assert!(seconds <= 3, "no progress");
+            }
+            assert_eq!(seconds as usize, invalid.len().div_ceil(BUDGET));
+        }
+    }
+
+    #[test]
+    fn expected_difficulty_change_reclassifies_conservatively() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ef".repeat(32);
+        let invalid = pending_children(&base, &parent, BUDGET as u64 + 2);
+        let mut cache = DependencyEvidenceCache::default();
+        let mut now = 1;
+        while cache
+            .classify_pending(&base, None, now, invalid.iter())
+            .deferred
+            > 0
+        {
+            now += 1;
+        }
+        // A new expected difficulty is a new cache key: results are unknown
+        // again until re-evaluated, and unknown counts as possible recovery.
+        now += 1;
+        let counts =
+            cache.classify_pending_at(&base, None, HARD_EXPECTED_BITS, now, invalid.iter());
+        assert_eq!(counts.deferred, 2);
+        assert_eq!(counts.possible_recovery(), 2);
+        assert_eq!(counts.invalid, BUDGET);
     }
 
     #[test]

@@ -812,6 +812,15 @@ pub struct NodeRuntimeStats {
     #[serde(default)]
     pub pending_block_request_hashes: Vec<String>,
     pub pending_missing_parents: usize,
+    /// Activated-v2 pending missing-parent blocks, by readiness class.
+    #[serde(default)]
+    pub v2_pending_missing_raw: usize,
+    #[serde(default)]
+    pub v2_pending_missing_verified: usize,
+    #[serde(default)]
+    pub v2_pending_missing_invalid: usize,
+    #[serde(default)]
+    pub v2_pending_missing_deferred: usize,
     #[serde(default)]
     pub orphan_backlog_retryable_ready: usize,
     #[serde(default)]
@@ -1169,6 +1178,19 @@ pub struct NodeRuntimeStats {
     #[serde(default)]
     pub retained_memory_hash_digest: Option<String>,
     pub sync_pipeline: SyncPipelineStatus,
+}
+
+/// The readiness inputs behind a missing-parent/orphan recovery refusal.
+pub fn recovery_readiness_detail(runtime: &NodeRuntimeStats) -> String {
+    format!(
+        "pending_missing_parents={} v2_pending raw={} verified={} deferred={} invalid={} orphan_waiting_missing_parent={}",
+        runtime.pending_missing_parents,
+        runtime.v2_pending_missing_raw,
+        runtime.v2_pending_missing_verified,
+        runtime.v2_pending_missing_deferred,
+        runtime.v2_pending_missing_invalid,
+        runtime.orphan_backlog_waiting_missing_parent,
+    )
 }
 
 impl NodeRuntimeStats {
