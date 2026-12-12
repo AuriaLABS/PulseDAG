@@ -18,7 +18,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pulsedag_core::types::{Block, BlockHeader};
+use pulsedag_core::types::{Block, BlockHeader, OutPoint, TxOutput};
 use pulsedag_p2p::{InboundEvent, Libp2pConfig, Libp2pHandle, Libp2pRuntimeMode, P2pHandle};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,6 +64,22 @@ fn snapshot(node: &Node) -> Vec<(String, u64)> {
             .unwrap_or(0),
     ));
     values
+}
+
+/// Like [`mine_when_ready`], paying the coinbase to `address`.
+fn mine_when_ready_to(node: &Node, address: &str) -> Block {
+    let started = Instant::now();
+    loop {
+        if let Some(block) = try_mine(node, address) {
+            return block;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{} template still unavailable after 120s",
+            node.name
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Mine on `node` once its template RPC is available again: it refuses
@@ -206,7 +222,7 @@ fn mine_offline(
     (block, next)
 }
 
-fn offline_parent_and_child() -> (Block, Block) {
+fn offline_parent_child_and_stray() -> (Block, Block, Block) {
     let genesis = pulsedag_core::genesis_v2::init_chain_state_v2(CHAIN_ID.to_string()).unwrap();
     let identity = pulsedag_core::ProtocolActivationIdentity::activated_v2(
         genesis.chain_id.clone(),
@@ -216,7 +232,10 @@ fn offline_parent_and_child() -> (Block, Block) {
     let (parent, with_parent) = mine_offline(&genesis, &identity);
     let (child, _) = mine_offline(&with_parent, &identity);
     assert_eq!(child.header.parents, vec![parent.hash.clone()]);
-    (parent, child)
+    // A valid block nobody requests: the negative control for the exemption.
+    let (stray, _) = mine_offline(&genesis, &identity);
+    assert_ne!(stray.hash, parent.hash);
+    (parent, child, stray)
 }
 
 fn junk_block(index: u64) -> Block {
@@ -279,9 +298,36 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     // A fresh miner key per block: same-second templates for one address
     // would share a coinbase txid.
 
+    // Ordinary signed transfers ride through the flood: a funded key pays
+    // an owner before the flood (mined during it), and the owner spends one
+    // of those outputs after it.
+    let funder = key();
+    let owner = key();
+    let first_transfer = tokio::task::block_in_place(|| {
+        let funding = mine_when_ready_to(&n1, &funder.address);
+        let reward = &funding.transactions[0];
+        let amount = reward.outputs[0].amount;
+        assert!(amount > 40, "reward {amount}");
+        signed(
+            &funder,
+            vec![OutPoint {
+                txid: reward.txid.clone(),
+                index: 0,
+            }],
+            (0..4)
+                .map(|_| TxOutput {
+                    address: owner.address.clone(),
+                    amount: 10,
+                })
+                .collect(),
+            amount - 40,
+            1,
+        )
+    });
+
     // Honest chain before the flood.
     tokio::task::block_in_place(|| {
-        for _ in 0..3 {
+        for _ in 0..2 {
             mine_when_ready(&n1);
         }
         wait_until(
@@ -294,7 +340,7 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     // its child C, built and mined on genesis with pulsedag-core alone. Only
     // the holder peer below ever has P, so the victim must fetch it while it
     // is flooded.
-    let (parent_block, child_block) = offline_parent_and_child();
+    let (parent_block, child_block, stray_block) = offline_parent_child_and_stray();
     println!(
         "held parent {} child {}",
         parent_block.hash, child_block.hash
@@ -389,9 +435,12 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     let recovery_started = Instant::now();
     let holder_stop = Arc::new(AtomicBool::new(false));
     let holder_served = Arc::new(AtomicU64::new(0));
+    let stray_sent = Arc::new(AtomicBool::new(false));
     let holder_task = {
         let parent = parent_block.clone();
         let child = child_block.clone();
+        let stray = stray_block.clone();
+        let stray_sent = Arc::clone(&stray_sent);
         let stop = Arc::clone(&holder_stop);
         let served = Arc::clone(&holder_served);
         tokio::spawn(async move {
@@ -425,6 +474,11 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
                     .subsec_millis();
                 if Instant::now() >= answer_after && (400..800).contains(&subsec) {
                     if let Some(request_id) = held_request.take() {
+                        // Negative control, same saturated window: a valid
+                        // block nobody asked for, published unsolicited.
+                        if holder.broadcast_block(&stray).is_ok() {
+                            stray_sent.store(true, Ordering::Relaxed);
+                        }
                         let _ = holder.send_block_data_with_request_id(
                             request_id.as_deref(),
                             Some(&parent.hash),
@@ -438,6 +492,7 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         })
     };
     let during = tokio::task::block_in_place(|| {
+        submit_tx(&n1, &first_transfer);
         let mut mined = Vec::new();
         for _ in 0..3 {
             mined.push(mine_when_ready(&n1).hash);
@@ -484,7 +539,21 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     );
 
     // Honest blocks after the flood; the victim must converge.
+    let second_transfer = signed(
+        &owner,
+        vec![OutPoint {
+            txid: first_transfer.txid.clone(),
+            index: 0,
+        }],
+        vec![TxOutput {
+            address: owner.address.clone(),
+            amount: 9,
+        }],
+        1,
+        2,
+    );
     let after = tokio::task::block_in_place(|| {
+        submit_tx(&n1, &second_transfer);
         for _ in 0..2 {
             mine_when_ready(&n1);
         }
@@ -554,6 +623,24 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         println!(
             "victim committed the recovered branch {:.1}s later",
             committing.elapsed().as_secs_f64()
+        );
+        // The unsolicited block sent in the same saturated window as the
+        // registered response was shed: never received, never committed.
+        assert!(
+            stray_sent.load(Ordering::Relaxed),
+            "negative control not sent"
+        );
+        let victim_log = std::fs::read_to_string(&n2.log).unwrap_or_default();
+        let stray_received = victim_log
+            .lines()
+            .any(|line| line.contains("peer_block_received") && line.contains(&stray_block.hash));
+        assert!(
+            !stray_received && block_on(&n2, &stray_block.hash).is_none(),
+            "the unsolicited block got through the saturated budget"
+        );
+        println!(
+            "negative control: unsolicited block {} shed in the same window",
+            &stray_block.hash[..16]
         );
     });
 
@@ -630,6 +717,21 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         assert_eq!(
             victim_utxos, replay_utxos,
             "victim UTXO set differs from the independent replay"
+        );
+        let spent_by = |txid: &str| {
+            victim_utxos
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|utxo| utxo["outpoint"]["txid"] == txid)
+                .count()
+        };
+        assert_eq!(spent_by(&first_transfer.txid), 3, "first transfer outputs");
+        assert_eq!(spent_by(&second_transfer.txid), 1, "second transfer output");
+        println!(
+            "signed transfers {} and {} in the victim's state",
+            &first_transfer.txid[..16],
+            &second_transfer.txid[..16]
         );
         n2.stop();
     });
