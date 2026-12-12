@@ -5100,6 +5100,164 @@ fn decode_network_message_for_transport(
     Ok(legacy_message)
 }
 
+/// Access to the real inbound dispatch path for fuzzing (ENG-02, #1622).
+///
+/// Compiled only for tests and with `--cfg fuzzing` (set by cargo-fuzz), so
+/// it is never part of a production build. It drives
+/// `dispatch_network_message_with_transport_peer` against a fresh
+/// `InnerState` and reports what the call changed.
+#[cfg(any(test, fuzzing))]
+pub mod fuzz_dispatch {
+    use super::*;
+
+    /// Observable effect of dispatching one wire message.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct DispatchObservation {
+        /// The bytes failed to decode for this transport.
+        pub decode_failed: bool,
+        /// Inbound events emitted to the daemon.
+        pub events: usize,
+        pub known_blocks_before: usize,
+        pub known_blocks_after: usize,
+        pub seen_ids_before: usize,
+        pub seen_ids_after: usize,
+    }
+
+    /// A fresh inbound state plus the daemon-side event receiver.
+    pub struct DispatchHarness {
+        inner: Arc<Mutex<InnerState>>,
+        inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+        inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
+    }
+
+    impl Default for DispatchHarness {
+        fn default() -> Self {
+            let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+            Self {
+                inner: Arc::new(Mutex::new(InnerState::default())),
+                inbound_tx,
+                inbound_rx,
+            }
+        }
+    }
+
+    impl DispatchHarness {
+        /// Dispatch `bytes` as received from `source` via `transport`.
+        pub fn dispatch(
+            &mut self,
+            expected_chain_id: &str,
+            bytes: &[u8],
+            source: Option<&str>,
+            transport: Option<&str>,
+        ) -> DispatchObservation {
+            let (decode_before, known_blocks_before, seen_ids_before) = self.counts();
+            dispatch_network_message_with_transport_peer(
+                expected_chain_id,
+                bytes,
+                source,
+                transport,
+                &self.inner,
+                &self.inbound_tx,
+            );
+            let (decode_after, known_blocks_after, seen_ids_after) = self.counts();
+            let mut events = 0;
+            while self.inbound_rx.try_recv().is_ok() {
+                events += 1;
+            }
+            DispatchObservation {
+                decode_failed: decode_after > decode_before,
+                events,
+                known_blocks_before,
+                known_blocks_after,
+                seen_ids_before,
+                seen_ids_after,
+            }
+        }
+
+        fn counts(&self) -> (usize, usize, usize) {
+            let guard = self.inner.lock().expect("dispatch harness state");
+            (
+                guard.inbound_decode_failed,
+                guard.known_block_hashes.len(),
+                guard.seen_message_ids.len(),
+            )
+        }
+    }
+
+    /// Structurally valid wire messages for `chain_id`, one per inbound
+    /// kind, used as mutation seeds.
+    pub fn seed_messages(chain_id: &str) -> Vec<Vec<u8>> {
+        let genesis = pulsedag_core::genesis::init_chain_state(chain_id.to_string());
+        let block = genesis
+            .dag
+            .blocks
+            .get(&genesis.dag.genesis_hash)
+            .cloned()
+            .expect("genesis block");
+        let hash = "ab".repeat(32);
+        let messages = [
+            serde_json::json!({"type": "NewBlock", "chain_id": chain_id, "block": block}),
+            serde_json::json!({"type": "Block", "chain_id": chain_id, "block": block}),
+            serde_json::json!({"type": "BlockAnnounce", "chain_id": chain_id, "hash": hash}),
+            serde_json::json!({"type": "NewBlockHash", "chain_id": chain_id, "hash": hash}),
+            serde_json::json!({"type": "InvBlock", "chain_id": chain_id, "hashes": [hash, "cd".repeat(32)]}),
+            serde_json::json!({"type": "GetTips", "chain_id": chain_id, "inventory": null}),
+            serde_json::json!({"type": "Tips", "chain_id": chain_id, "tips": [hash], "inventory": null}),
+            serde_json::json!({"type": "GetBlockHeaders", "chain_id": chain_id, "hashes": [hash]}),
+            serde_json::json!({"type": "GetHeaders", "chain_id": chain_id, "locator": [hash], "stop_hash": null, "limit": 16}),
+            serde_json::json!({"type": "GetBlock", "chain_id": chain_id, "hash": hash, "request_id": "r1",
+                "requesting_peer_id": "peerA", "requested_peer_id": null, "request_kind": "generic"}),
+            serde_json::json!({"type": "BlockData", "chain_id": chain_id, "block": block, "request_id": "r1",
+                "request_hash": block.hash}),
+            serde_json::json!({"type": "BlockData", "chain_id": chain_id, "block": null, "request_id": "r2",
+                "request_hash": hash}),
+            serde_json::json!({"type": "Reject", "chain_id": chain_id, "reason": "x"}),
+            serde_json::json!({"type": "Error", "chain_id": chain_id, "message": "x"}),
+        ];
+        messages
+            .iter()
+            .map(|message| serde_json::to_vec(message).expect("seed json"))
+            .collect()
+    }
+
+    /// Invariants that must hold for every dispatched message.
+    pub fn check_invariants(observation: &DispatchObservation) {
+        assert!(
+            observation.events <= 1,
+            "one wire message emitted {} inbound events",
+            observation.events
+        );
+        if observation.decode_failed {
+            assert_eq!(observation.events, 0, "undecodable bytes emitted an event");
+            assert_eq!(
+                observation.known_blocks_after, observation.known_blocks_before,
+                "undecodable bytes changed known blocks"
+            );
+            assert_eq!(
+                observation.seen_ids_after, observation.seen_ids_before,
+                "undecodable bytes changed seen message ids"
+            );
+        }
+        assert!(
+            observation.known_blocks_after >= observation.known_blocks_before,
+            "dispatch removed known blocks"
+        );
+    }
+
+    /// A message bound to another chain must be ignored entirely.
+    pub fn check_foreign_chain(observation: &DispatchObservation) {
+        check_invariants(observation);
+        assert_eq!(
+            observation.events, 0,
+            "foreign-chain message emitted an event"
+        );
+        assert_eq!(
+            observation.known_blocks_after, observation.known_blocks_before,
+            "foreign-chain message changed known blocks"
+        );
+    }
+}
+
 fn dispatch_network_message(
     expected_chain_id: &str,
     bytes: &[u8],
@@ -9161,6 +9319,80 @@ mod tests {
     #![allow(clippy::field_reassign_with_default)]
 
     use super::*;
+
+    #[test]
+    fn dispatch_invariants_hold_for_mutated_and_random_wire_messages() {
+        use crate::fuzz_dispatch::{
+            check_foreign_chain, check_invariants, seed_messages, DispatchHarness,
+        };
+        const CHAIN: &str = "pulsedag-dispatch-test";
+        let peers = [Some("peerA"), Some("peerB"), None];
+        let seeds = seed_messages(CHAIN);
+        let mut rng: u64 = 0x1622_d15b_a7c4_0001;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut harness = DispatchHarness::default();
+        let (mut decoded, mut failed) = (0usize, 0usize);
+        // Every seed must decode and pass the invariants as is.
+        for seed in &seeds {
+            let observation = harness.dispatch(CHAIN, seed, Some("peerA"), Some("peerA"));
+            check_invariants(&observation);
+            assert!(!observation.decode_failed, "seed failed to decode");
+            // The same message for another chain is ignored entirely.
+            let foreign = String::from_utf8(seed.clone())
+                .unwrap()
+                .replace(CHAIN, "pulsedag-other-chain");
+            let mut fresh = DispatchHarness::default();
+            check_foreign_chain(&fresh.dispatch(
+                CHAIN,
+                foreign.as_bytes(),
+                Some("peerA"),
+                Some("peerA"),
+            ));
+        }
+        for round in 0..6000u64 {
+            let mut bytes = if round % 5 == 0 {
+                (0..(next() % 512) as usize)
+                    .map(|_| next() as u8)
+                    .collect::<Vec<u8>>()
+            } else {
+                seeds[(next() % seeds.len() as u64) as usize].clone()
+            };
+            match next() % 4 {
+                0 if !bytes.is_empty() => {
+                    let cut = (next() % bytes.len() as u64) as usize;
+                    bytes.truncate(cut);
+                }
+                1 => {
+                    for _ in 0..(1 + next() % 8) {
+                        if !bytes.is_empty() {
+                            let at = (next() % bytes.len() as u64) as usize;
+                            bytes[at] = next() as u8;
+                        }
+                    }
+                }
+                2 => bytes.extend((0..(next() % 64)).map(|_| next() as u8)),
+                _ => {}
+            }
+            let source = peers[(next() % 3) as usize];
+            let transport = peers[(next() % 3) as usize];
+            let observation = harness.dispatch(CHAIN, &bytes, source, transport);
+            check_invariants(&observation);
+            if observation.decode_failed {
+                failed += 1;
+            } else {
+                decoded += 1;
+            }
+        }
+        assert!(
+            decoded > 100 && failed > 100,
+            "decoded={decoded} failed={failed}"
+        );
+    }
 
     fn peers_for_bucket(bucket: usize, count: usize) -> Vec<String> {
         let mut peers = Vec::new();

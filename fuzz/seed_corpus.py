@@ -78,3 +78,27 @@ put("p2p_sessions", "in-flight-quota-abandon-disconnect", bytes(quota))
 # Two peers with in-flight state; peerC is never authorized, so its registrations must fail.
 put("p2p_sessions", "two-peers-one-unauthorized",
     bytes([0, 0, 0, 0, 3, 0, 5, 0, 3, 1, 6, 0, 0, 1, 0, 0, 3, 1, 7, 0, 2, 1, 0, 0, 3, 0, 72, 0]))
+
+# p2p_dispatch steps: [mode, peers, len_lo, len_hi, payload]; mode 0 raw bytes, 1 seed message
+# (payload[0] picks it, then (offset, byte) patches), 2 seed message bound to another chain.
+# peers: bits 0-1 source, bits 2-3 transport (0 peerA, 1 peerB, 2 peerC, 3 none).
+def dispatch_step(mode, peers, payload):
+    return bytes([mode, peers, len(payload) & 0xFF, len(payload) >> 8]) + payload
+
+
+SEED_KINDS = 14  # fuzz_dispatch::seed_messages
+put("p2p_dispatch", "every-seed-same-peer",
+    b"".join(dispatch_step(1, 0, bytes([i])) for i in range(SEED_KINDS)))
+put("p2p_dispatch", "every-seed-forwarded",
+    b"".join(dispatch_step(1, 1 | (2 << 2), bytes([i])) for i in range(SEED_KINDS)))
+put("p2p_dispatch", "every-seed-foreign-chain",
+    b"".join(dispatch_step(2, 0, bytes([i])) for i in range(SEED_KINDS)))
+put("p2p_dispatch", "patched-seeds",
+    b"".join(dispatch_step(1, i & 15, bytes([i, 3 * i, 0x22, 200, 0x7B])) for i in range(SEED_KINDS)))
+put("p2p_dispatch", "raw-json-and-junk",
+    dispatch_step(0, 0, wire({"type": "InvBlock", "chain_id": "pulsedag-fuzz-dispatch",
+                              "hashes": ["ab" * 32]}))
+    + dispatch_step(0, 3 << 2, wire({"type": "GetTips", "chain_id": "pulsedag-fuzz-dispatch",
+                                     "inventory": None}))
+    + dispatch_step(0, 1, b"{\"type\":\"InvBlock\"")
+    + dispatch_step(0, 2, bytes(range(256))))
