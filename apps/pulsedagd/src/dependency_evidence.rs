@@ -1,0 +1,663 @@
+//! Evidence that a missing parent is worth a registered (budget-exempt)
+//! generic GetBlock request (#1684, option A of the issue's design note).
+//!
+//! Orphans enter the pool before their PoW can be checked against consensus
+//! (that needs the parents), and PoW at a claimed difficulty alone is nearly
+//! free near the PoW limit. A parent therefore only counts as a dependency
+//! when at least one orphan child that actually lists it as a parent carries:
+//!
+//! 1. a canonically encoded difficulty no easier than the *local* expected
+//!    difficulty relaxed by `DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT`
+//!    bits (target at most 2^shift times the local expected target), and
+//! 2. valid PoW at that difficulty for the protocol in force: the activated
+//!    identity's chain-bound PoW and header version, or legacy v1 PoW with
+//!    a v1 header.
+//!
+//! What this does and does not establish:
+//! - The floor is relative to the local node's expected difficulty, not to
+//!   current network work. A fabricated child costs at least 1/16 of the
+//!   *local* expected work per block. While the local chain is near the PoW
+//!   limit (new or idle networks), that cost is negligible.
+//! - If the network's difficulty rose while the local tip is stale, the
+//!   local floor is easier than current network work, so it is *more*
+//!   permissive relative to the network, not stricter.
+//! - If the network's difficulty fell by more than 16x relative to the
+//!   local expectation, honest children miss the floor and their parents
+//!   fall back to the ordinary budget.
+//! - It is not proof of ancestry anchored in the local selected chain;
+//!   selected-chain recovery uses correlated peer-addressed requests.
+//!
+//! Work is bounded: results are cached per immutable header, protocol
+//! domain and local expected bits ([`DependencyEvidenceCache`], at most
+//! `MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES`), and one query evaluates at most
+//! `MAX_UNCACHED_EVALUATIONS_PER_QUERY` uncached children. When that budget
+//! runs out without a positive result, the parent is treated as not backed
+//! and its answer stays inside the ordinary budget.
+
+use std::collections::{HashMap, VecDeque};
+
+use pulsedag_core::pow::{bits_from_target, target_from_bits, PowTarget};
+use pulsedag_core::protocol::BLOCK_HEADER_VERSION_V1;
+use pulsedag_core::state::ChainState;
+use pulsedag_core::types::{compute_block_hash, BlockHeader};
+use pulsedag_core::{
+    expected_difficulty, validate_pow_for_protocol, validate_pow_header, ProtocolActivationIdentity,
+};
+
+/// A child's target may be at most `2^4 = 16` times the local expected
+/// target. Provisional: tune with multi-node evidence. See the module docs
+/// for what the floor does and does not bound.
+pub const DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT: u32 = 4;
+
+/// Cached evidence results (FIFO eviction).
+pub const MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES: usize = 4096;
+
+/// Uncached PoW evaluations allowed per query.
+pub const MAX_UNCACHED_EVALUATIONS_PER_QUERY: usize = 8;
+
+/// `target << shift`, saturating at the all-ones target.
+fn target_shl_saturating(target: &PowTarget, shift: u32) -> PowTarget {
+    let mut value = *target;
+    for _ in 0..shift {
+        if value[0] & 0x80 != 0 {
+            return [0xff; 32];
+        }
+        let mut carry = 0u8;
+        for byte in value.iter_mut().rev() {
+            let next_carry = *byte >> 7;
+            *byte = (*byte << 1) | carry;
+            carry = next_carry;
+        }
+    }
+    value
+}
+
+/// Compact difficulty in its canonical encoding (the one `bits_from_target`
+/// produces), so one target cannot be presented under several encodings.
+fn difficulty_is_canonical(bits: u32) -> bool {
+    bits_from_target(&target_from_bits(bits)) == bits
+}
+
+/// Whether `bits` is no easier than `expected_bits` relaxed by
+/// `DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT`. Targets are big-endian, so
+/// byte-wise comparison is numeric comparison.
+fn difficulty_meets_floor(expected_bits: u32, bits: u32) -> bool {
+    let floor = target_shl_saturating(
+        &target_from_bits(expected_bits),
+        DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT,
+    );
+    target_from_bits(bits) <= floor
+}
+
+/// Uncached evaluation: encoding and floor first (cheap), then the header
+/// version and PoW for the protocol in force.
+fn evaluate_header(
+    state: &ChainState,
+    identity: Option<&ProtocolActivationIdentity>,
+    expected_bits: u32,
+    header: &BlockHeader,
+) -> bool {
+    if !difficulty_is_canonical(header.difficulty)
+        || !difficulty_meets_floor(expected_bits, header.difficulty)
+    {
+        return false;
+    }
+    match identity {
+        // Also checks the identity's header version and chain binding.
+        Some(identity) => validate_pow_for_protocol(header, state, identity).is_ok(),
+        None => header.version == BLOCK_HEADER_VERSION_V1 && validate_pow_header(header).is_ok(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EvidenceKey {
+    /// Digest of the full canonical header, so the key covers every field.
+    header_digest: String,
+    /// Protocol domain: activated identity fingerprint, or legacy.
+    domain: String,
+    expected_bits: u32,
+}
+
+/// Bounded cache of evidence results plus counters for tests and telemetry.
+#[derive(Debug, Default)]
+pub struct DependencyEvidenceCache {
+    results: HashMap<EvidenceKey, bool>,
+    order: VecDeque<EvidenceKey>,
+    pub evaluations: u64,
+    pub cache_hits: u64,
+    pub budget_exhausted: u64,
+}
+
+fn protocol_domain(identity: Option<&ProtocolActivationIdentity>) -> Option<String> {
+    match identity {
+        None => Some("legacy-v1".to_string()),
+        Some(identity) => identity.fingerprint().ok(),
+    }
+}
+
+impl DependencyEvidenceCache {
+    fn insert(&mut self, key: EvidenceKey, value: bool) {
+        if self.results.insert(key.clone(), value).is_none() {
+            self.order.push_back(key);
+            while self.order.len() > MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.results.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.results.len()
+    }
+
+    /// Cached result for `header`, or evaluate it if `budget` allows.
+    /// `None` means the budget ran out before a result was available.
+    fn evidence(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        domain: &str,
+        expected_bits: u32,
+        header: &BlockHeader,
+        budget: &mut usize,
+    ) -> Option<bool> {
+        let key = EvidenceKey {
+            header_digest: compute_block_hash(header),
+            domain: domain.to_string(),
+            expected_bits,
+        };
+        if let Some(result) = self.results.get(&key) {
+            self.cache_hits = self.cache_hits.saturating_add(1);
+            return Some(*result);
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        self.evaluations = self.evaluations.saturating_add(1);
+        let result = evaluate_header(state, identity, expected_bits, header);
+        self.insert(key, result);
+        Some(result)
+    }
+
+    /// Whether `header` (a received block that needs its parents) is
+    /// evidence for registering requests for those parents.
+    pub fn header_is_dependency_evidence(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        header: &BlockHeader,
+    ) -> bool {
+        let Some(domain) = protocol_domain(identity) else {
+            return false;
+        };
+        let mut budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY;
+        self.evidence(
+            state,
+            identity,
+            &domain,
+            expected_difficulty(state),
+            header,
+            &mut budget,
+        )
+        .unwrap_or(false)
+    }
+
+    /// Whether some orphan that lists `parent` among its header's parents
+    /// carries dependency evidence.
+    pub fn parent_has_dependency_evidence(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        parent: &str,
+    ) -> bool {
+        self.parent_has_dependency_evidence_at(state, identity, expected_difficulty(state), parent)
+    }
+
+    fn parent_has_dependency_evidence_at(
+        &mut self,
+        state: &ChainState,
+        identity: Option<&ProtocolActivationIdentity>,
+        expected_bits: u32,
+        parent: &str,
+    ) -> bool {
+        let Some(domain) = protocol_domain(identity) else {
+            return false;
+        };
+        let mut budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY;
+        let children = state
+            .orphan_parent_index
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| state.orphan_blocks.get(child))
+            // The index is not trusted alone: the header must list the parent.
+            .filter(|child| child.header.parents.iter().any(|p| p == parent));
+        for child in children {
+            match self.evidence(
+                state,
+                identity,
+                &domain,
+                expected_bits,
+                &child.header,
+                &mut budget,
+            ) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => {
+                    self.budget_exhausted = self.budget_exhausted.saturating_add(1);
+                    return false;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulsedag_core::genesis::init_chain_state;
+    use pulsedag_core::mine_header;
+    use pulsedag_core::pow::bits_from_target;
+    use pulsedag_core::retarget::CONSENSUS_POW_LIMIT_BITS;
+    use pulsedag_core::types::{compute_block_hash, Block};
+
+    #[test]
+    fn target_shift_doubles_and_saturates() {
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        let mut sixteen = [0u8; 32];
+        sixteen[31] = 16;
+        assert_eq!(target_shl_saturating(&one, 4), sixteen);
+        let mut carry = [0u8; 32];
+        carry[31] = 0x80;
+        let mut carried = [0u8; 32];
+        carried[30] = 1;
+        assert_eq!(target_shl_saturating(&carry, 1), carried);
+        let mut high = [0u8; 32];
+        high[0] = 0x40;
+        assert_eq!(target_shl_saturating(&high, 2), [0xff; 32]);
+    }
+
+    /// An expected difficulty well below the PoW limit, so the relaxed
+    /// floor does not saturate.
+    const HARD_EXPECTED_BITS: u32 = 0x1d00_ffff;
+
+    fn shifted_bits(bits: u32, harder: bool, shift: u32) -> u32 {
+        let mut target = target_from_bits(bits);
+        if harder {
+            for _ in 0..shift {
+                let mut carry = 0u8;
+                for byte in target.iter_mut() {
+                    let next = *byte & 1;
+                    *byte = (*byte >> 1) | (carry << 7);
+                    carry = next;
+                }
+            }
+        } else {
+            target = target_shl_saturating(&target, shift);
+        }
+        bits_from_target(&target)
+    }
+
+    #[test]
+    fn difficulty_floor_accepts_harder_and_bounded_easier_children() {
+        let expected = HARD_EXPECTED_BITS;
+        let floor = target_shl_saturating(
+            &target_from_bits(expected),
+            DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT,
+        );
+        assert_ne!(floor, [0xff; 32], "fixture must not saturate");
+        assert!(difficulty_meets_floor(expected, expected));
+        assert!(difficulty_meets_floor(
+            expected,
+            shifted_bits(expected, true, 8)
+        ));
+        assert!(difficulty_meets_floor(
+            expected,
+            shifted_bits(expected, false, DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT)
+        ));
+        assert!(!difficulty_meets_floor(
+            expected,
+            shifted_bits(
+                expected,
+                false,
+                DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT + 1
+            )
+        ));
+        // A child at the PoW limit (nearly free PoW) is not evidence.
+        assert!(!difficulty_meets_floor(expected, CONSENSUS_POW_LIMIT_BITS));
+        // On a chain still at the PoW limit everything passes the floor; the
+        // PoW check alone applies there.
+        assert!(difficulty_meets_floor(
+            CONSENSUS_POW_LIMIT_BITS,
+            CONSENSUS_POW_LIMIT_BITS
+        ));
+    }
+
+    #[test]
+    fn cheap_child_at_pow_limit_is_not_evidence_on_a_hard_chain() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let cheap = orphan_child(&base, &parent, CONSENSUS_POW_LIMIT_BITS, true);
+        assert!(
+            validate_pow_header(&cheap.header).is_ok(),
+            "valid PoW at its own bits"
+        );
+        let state = with_orphan(base, &parent, cheap);
+        assert!(
+            DependencyEvidenceCache::default().parent_has_dependency_evidence_at(
+                &state,
+                None,
+                CONSENSUS_POW_LIMIT_BITS,
+                &parent
+            )
+        );
+        assert!(
+            !DependencyEvidenceCache::default().parent_has_dependency_evidence_at(
+                &state,
+                None,
+                HARD_EXPECTED_BITS,
+                &parent
+            )
+        );
+    }
+
+    fn orphan_child(state: &ChainState, parent: &str, bits: u32, mined: bool) -> Block {
+        let mut header = state
+            .dag
+            .blocks
+            .get(&state.dag.genesis_hash)
+            .expect("genesis")
+            .header
+            .clone();
+        header.parents = vec![parent.to_string()];
+        header.height = 5;
+        header.difficulty = bits;
+        header.nonce = 0;
+        if mined {
+            let (mined, accepted, _, _) = mine_header(header, 10_000_000);
+            assert!(accepted, "mine at this difficulty");
+            header = mined;
+        } else {
+            // Find a nonce that does NOT satisfy the target.
+            while validate_pow_header(&header).is_ok() {
+                header.nonce += 1;
+            }
+        }
+        Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions: Vec::new(),
+        }
+    }
+
+    fn with_orphan(mut state: ChainState, parent: &str, child: Block) -> ChainState {
+        state
+            .orphan_parent_index
+            .entry(parent.to_string())
+            .or_default()
+            .insert(child.hash.clone());
+        state.orphan_blocks.insert(child.hash.clone(), child);
+        state
+    }
+
+    #[test]
+    fn activated_v2_evidence_uses_chain_bound_pow_and_header_version() {
+        let base = init_chain_state("pulsedag-testnet-v2".into());
+        let identity = ProtocolActivationIdentity::activated_v2(
+            base.chain_id.clone(),
+            base.dag.genesis_hash.clone(),
+            pulsedag_core::GHOSTDAG_V1_ORDERING_VERSION,
+        );
+        let parent = "11".repeat(32);
+        let mut header = BlockHeader {
+            version: pulsedag_core::BLOCK_HEADER_VERSION_V2,
+            parents: vec![parent.clone()],
+            timestamp: 1_700_000_000,
+            difficulty: CONSENSUS_POW_LIMIT_BITS,
+            nonce: 0,
+            merkle_root: "33".repeat(32),
+            state_root: "44".repeat(32),
+            blue_score: 5,
+            height: 6,
+        };
+        while validate_pow_for_protocol(&header, &base, &identity).is_err() {
+            header.nonce += 1;
+        }
+        let v2_child = Block {
+            hash: compute_block_hash(&header),
+            header,
+            transactions: Vec::new(),
+        };
+        let state = with_orphan(base.clone(), &parent, v2_child);
+        assert!(
+            DependencyEvidenceCache::default().parent_has_dependency_evidence_at(
+                &state,
+                Some(&identity),
+                CONSENSUS_POW_LIMIT_BITS,
+                &parent
+            )
+        );
+        // Same PoW-valid child under another chain id is not evidence.
+        let mut other_chain = identity.clone();
+        other_chain.chain_id = "pulsedag-private".into();
+        assert!(
+            !DependencyEvidenceCache::default().parent_has_dependency_evidence_at(
+                &state,
+                Some(&other_chain),
+                CONSENSUS_POW_LIMIT_BITS,
+                &parent
+            )
+        );
+
+        // A legacy v1 child does not satisfy an activated v2 identity.
+        let v1_child = orphan_child(&base, &parent, CONSENSUS_POW_LIMIT_BITS, true);
+        let state = with_orphan(base, &parent, v1_child);
+        assert!(
+            !DependencyEvidenceCache::default().parent_has_dependency_evidence_at(
+                &state,
+                Some(&identity),
+                CONSENSUS_POW_LIMIT_BITS,
+                &parent
+            )
+        );
+    }
+
+    #[test]
+    fn parent_evidence_requires_floor_and_valid_pow_of_a_needing_orphan() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let expected = expected_difficulty(&base);
+        assert!(!DependencyEvidenceCache::default()
+            .parent_has_dependency_evidence(&base, None, &parent));
+
+        let valid = orphan_child(&base, &parent, expected, true);
+        let state = with_orphan(base.clone(), &parent, valid);
+        assert!(DependencyEvidenceCache::default()
+            .parent_has_dependency_evidence(&state, None, &parent));
+        // Evidence is per parent: another parent is not backed by it.
+        assert!(
+            !DependencyEvidenceCache::default().parent_has_dependency_evidence(
+                &state,
+                None,
+                &"cd".repeat(32)
+            )
+        );
+
+        let invalid = orphan_child(&base, &parent, expected, false);
+        let state = with_orphan(base.clone(), &parent, invalid);
+        assert!(!DependencyEvidenceCache::default()
+            .parent_has_dependency_evidence(&state, None, &parent));
+    }
+
+    #[test]
+    fn stale_local_tip_directions_are_as_documented() {
+        // Network difficulty rose 2^8 above an older, easier local
+        // expectation: honest children pass, and so does a child at the
+        // easier local difficulty (the floor is more permissive relative to
+        // the network, not stricter).
+        let local = HARD_EXPECTED_BITS;
+        let network = shifted_bits(local, true, 8);
+        assert!(difficulty_meets_floor(local, network));
+        assert!(difficulty_meets_floor(local, local));
+        assert!(difficulty_meets_floor(
+            local,
+            shifted_bits(local, false, DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT)
+        ));
+        // Network difficulty fell by more than 16x below the local
+        // expectation: honest children miss the floor (fallback to the
+        // ordinary budget).
+        let network = shifted_bits(
+            local,
+            false,
+            DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT + 2,
+        );
+        assert!(!difficulty_meets_floor(local, network));
+        // Fell by up to 16x: still accepted.
+        let network = shifted_bits(local, false, DEPENDENCY_EVIDENCE_MAX_EASIER_TARGET_SHIFT);
+        assert!(difficulty_meets_floor(local, network));
+    }
+
+    #[test]
+    fn non_canonical_difficulty_and_wrong_legacy_header_version_are_not_evidence() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        // Legacy small-integer encoding of a difficulty is not canonical.
+        assert!(!difficulty_is_canonical(1));
+        assert!(difficulty_is_canonical(CONSENSUS_POW_LIMIT_BITS));
+        // 0x2000_7fff encodes the same target as canonical 0x1f7f_ff00.
+        let non_canonical = 0x2000_7fff;
+        assert_eq!(
+            target_from_bits(non_canonical),
+            target_from_bits(0x1f7f_ff00)
+        );
+        assert!(!difficulty_is_canonical(non_canonical));
+        let mined = orphan_child(&base, &parent, non_canonical, true).header;
+        assert!(validate_pow_header(&mined).is_ok());
+        assert!(difficulty_meets_floor(
+            CONSENSUS_POW_LIMIT_BITS,
+            non_canonical
+        ));
+        assert!(
+            !evaluate_header(&base, None, CONSENSUS_POW_LIMIT_BITS, &mined),
+            "valid PoW under a non-canonical encoding is not evidence"
+        );
+        let mut header = orphan_child(&base, &parent, CONSENSUS_POW_LIMIT_BITS, true).header;
+        assert!(evaluate_header(
+            &base,
+            None,
+            CONSENSUS_POW_LIMIT_BITS,
+            &header
+        ));
+        header.version = pulsedag_core::BLOCK_HEADER_VERSION_V2;
+        while validate_pow_header(&header).is_err() {
+            header.nonce += 1;
+        }
+        assert!(
+            !evaluate_header(&base, None, CONSENSUS_POW_LIMIT_BITS, &header),
+            "v2 header under the legacy domain"
+        );
+    }
+
+    #[test]
+    fn index_entries_must_match_the_child_header_parents() {
+        let base = init_chain_state("testnet".into());
+        let listed = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        // A valid child of `listed`, indexed (inconsistently) under `other`.
+        let child = orphan_child(&base, &listed, CONSENSUS_POW_LIMIT_BITS, true);
+        let mut state = base;
+        state
+            .orphan_parent_index
+            .entry(other.clone())
+            .or_default()
+            .insert(child.hash.clone());
+        state.orphan_blocks.insert(child.hash.clone(), child);
+        assert!(!DependencyEvidenceCache::default()
+            .parent_has_dependency_evidence(&state, None, &other));
+    }
+
+    #[test]
+    fn repeated_queries_hit_the_cache_and_uncached_work_is_bounded() {
+        let base = init_chain_state("testnet".into());
+        let parent = "ab".repeat(32);
+        let mut state = base.clone();
+        // More invalid children than one query may evaluate.
+        for nonce_seed in 0..(MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64 + 4) {
+            let mut child = orphan_child(&base, &parent, CONSENSUS_POW_LIMIT_BITS, false);
+            child.header.timestamp += nonce_seed;
+            while validate_pow_header(&child.header).is_ok() {
+                child.header.nonce += 1;
+            }
+            child.hash = compute_block_hash(&child.header);
+            state = with_orphan(state, &parent, child);
+        }
+        let mut cache = DependencyEvidenceCache::default();
+        assert!(!cache.parent_has_dependency_evidence(&state, None, &parent));
+        assert_eq!(cache.evaluations, MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64);
+        assert_eq!(cache.budget_exhausted, 1);
+        // The next query reuses cached results and evaluates the rest.
+        assert!(!cache.parent_has_dependency_evidence(&state, None, &parent));
+        assert_eq!(
+            cache.evaluations,
+            MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64 + 4
+        );
+        assert_eq!(cache.cache_hits, MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64);
+        // Fully cached now: no new evaluations.
+        assert!(!cache.parent_has_dependency_evidence(&state, None, &parent));
+        assert_eq!(
+            cache.evaluations,
+            MAX_UNCACHED_EVALUATIONS_PER_QUERY as u64 + 4
+        );
+
+        // A different local expected difficulty is a different cache key.
+        let mut cache2 = DependencyEvidenceCache::default();
+        let valid = orphan_child(&base, &parent, CONSENSUS_POW_LIMIT_BITS, true);
+        let state = with_orphan(
+            base,
+            &"ef".repeat(32),
+            Block {
+                header: {
+                    let mut h = valid.header.clone();
+                    h.parents = vec!["ef".repeat(32)];
+                    h
+                },
+                ..valid
+            },
+        );
+        let _ = cache2.parent_has_dependency_evidence_at(
+            &state,
+            None,
+            CONSENSUS_POW_LIMIT_BITS,
+            &"ef".repeat(32),
+        );
+        let _ = cache2.parent_has_dependency_evidence_at(
+            &state,
+            None,
+            HARD_EXPECTED_BITS,
+            &"ef".repeat(32),
+        );
+        assert_eq!(cache2.evaluations, 2);
+    }
+
+    #[test]
+    fn cache_is_bounded() {
+        let mut cache = DependencyEvidenceCache::default();
+        for i in 0..(MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES + 10) {
+            cache.insert(
+                EvidenceKey {
+                    header_digest: format!("{i:064x}"),
+                    domain: "legacy-v1".into(),
+                    expected_bits: 1,
+                },
+                false,
+            );
+        }
+        assert_eq!(cache.len(), MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES);
+        assert_eq!(cache.order.len(), MAX_DEPENDENCY_EVIDENCE_CACHE_ENTRIES);
+    }
+}
