@@ -104,6 +104,13 @@ jobs:
           config = tomllib.loads(Path(".cargo/audit.toml").read_text())
           if config.get("advisories", {}).get("ignore") != []:
               raise SystemExit("repository advisory ignores are not empty")
+          required_warnings = {"unmaintained", "unsound"}
+          for source, enabled in (
+              ("raw audit", settings.get("informational_warnings")),
+              ("repository config", config.get("advisories", {}).get("informational_warnings")),
+          ):
+              if not isinstance(enabled, list) or not all(isinstance(item, str) for item in enabled) or not required_warnings.issubset(enabled):
+                  raise SystemExit(f"{source} must enable unmaintained and unsound warnings")
           count = report.get("lockfile", {}).get("dependency-count")
           if type(count) is not int or count <= 0:
               raise SystemExit("missing positive dependency count")
