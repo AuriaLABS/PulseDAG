@@ -1,0 +1,152 @@
+name: v3 isolated lockfile audit evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - fuzz/Cargo.lock
+      - fuzz/Cargo.toml
+      - tools/pow-upstream-reference/Cargo.lock
+      - tools/pow-upstream-reference/Cargo.toml
+      - .cargo/audit.toml
+      - scripts/validate_v3_dependency_security.py
+      - .github/workflows/isolated-dependency-audit.yml
+  push:
+    branches: [main]
+    paths:
+      - fuzz/Cargo.lock
+      - fuzz/Cargo.toml
+      - tools/pow-upstream-reference/Cargo.lock
+      - tools/pow-upstream-reference/Cargo.toml
+      - .cargo/audit.toml
+      - scripts/validate_v3_dependency_security.py
+      - .github/workflows/isolated-dependency-audit.yml
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit ${{ matrix.scope }} lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: fuzz
+            lock: fuzz/Cargo.lock
+          - scope: pow-reference
+            lock: tools/pow-upstream-reference/Cargo.lock
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      AUDIT_LOCK: ${{ matrix.lock }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Install pinned audit tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          rustup default 1.91.0
+          cargo install cargo-audit --version 0.22.2 --locked
+
+      - name: Capture raw isolated audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/isolated-audit
+          cp "$AUDIT_LOCK" ci-evidence/isolated-audit/Cargo.lock
+          cmp "$AUDIT_LOCK" ci-evidence/isolated-audit/Cargo.lock
+          set +e
+          cargo audit -f "$AUDIT_LOCK" --json >ci-evidence/isolated-audit/raw.json 2>ci-evidence/isolated-audit/stderr.txt
+          status=$?
+          set -e
+          printf '%s\n' "$status" >ci-evidence/isolated-audit/exit-status.txt
+
+      - name: Verify raw audit and retain warning scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' | tee ci-evidence/isolated-audit/summary.txt
+          import json
+          import re
+          import tomllib
+          from pathlib import Path
+          from scripts.validate_v3_dependency_security import require_complete_zero_vulnerability_audit
+
+          root = Path("ci-evidence/isolated-audit")
+          report = json.loads((root / "raw.json").read_text())
+          require_complete_zero_vulnerability_audit(report)
+          if (root / "exit-status.txt").read_text().strip() != "0":
+              raise SystemExit("isolated cargo-audit exited unsuccessfully")
+          db = report.get("database", {})
+          if not re.fullmatch(r"[0-9a-f]{40}", str(db.get("last-commit", ""))):
+              raise SystemExit("missing exact advisory DB revision")
+          if not isinstance(db.get("last-updated"), str) or not db["last-updated"].strip():
+              raise SystemExit("missing advisory DB timestamp")
+          settings = report.get("settings", {})
+          if settings.get("ignore") != []:
+              raise SystemExit("missing or nonempty raw advisory ignores")
+          if settings.get("target_arch") != [] or settings.get("target_os") != []:
+              raise SystemExit("unexpected target filtering")
+          if "severity" not in settings or settings["severity"] is not None:
+              raise SystemExit("unexpected severity filtering")
+          config = tomllib.loads(Path(".cargo/audit.toml").read_text())
+          if config.get("advisories", {}).get("ignore") != []:
+              raise SystemExit("repository advisory ignores are not empty")
+          count = report.get("lockfile", {}).get("dependency-count")
+          if type(count) is not int or count <= 0:
+              raise SystemExit("missing positive dependency count")
+          warnings = report.get("warnings")
+          if not isinstance(warnings, dict):
+              raise SystemExit("missing warning inventory")
+          if not set(warnings).issubset({"unmaintained", "unsound", "yanked"}):
+              raise SystemExit("unexpected warning kind")
+          for kind, entries in sorted(warnings.items()):
+              if not isinstance(entries, list):
+                  raise SystemExit(f"malformed warning list: {kind}")
+              print(f"warning {kind}: {len(entries)}")
+          print(f"dependency_count={count}")
+          print(f"advisory_db_sha={db['last-commit']}")
+          print("raw_vulnerability_count=0")
+          print("Informational warnings remain visible in raw.json; this is not runtime or launch clearance.")
+          PY
+
+      - name: Record exact lock and report provenance
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/isolated-audit
+          {
+            echo "candidate_sha=$CANDIDATE_SHA"
+            echo "checked_out_sha=$(git rev-parse HEAD)"
+            echo "lock_path=$AUDIT_LOCK"
+            echo "rustc=$(rustc --version)"
+            echo "cargo_audit=$(cargo audit --version 2>/dev/null || true)"
+          } >ci-evidence/isolated-audit/provenance.txt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          if test -f ci-evidence/isolated-audit/Cargo.lock; then
+            cmp "$AUDIT_LOCK" ci-evidence/isolated-audit/Cargo.lock
+          fi
+          find ci-evidence/isolated-audit -maxdepth 1 -type f ! -name SHA256SUMS \
+            -print0 | sort -z | xargs -0 sha256sum >ci-evidence/isolated-audit/SHA256SUMS
+
+      - name: Upload isolated audit evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-audit-${{ matrix.scope }}-${{ github.run_id }}
+          path: ci-evidence/isolated-audit
+          if-no-files-found: error
+          retention-days: 90
