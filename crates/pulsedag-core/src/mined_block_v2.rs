@@ -41,6 +41,7 @@ pub(crate) fn validate_mined_block_envelope(
             "requires the activated_v2 protocol identity",
         ));
     }
+    crate::block_size::validate_block_size_budget_for_protocol(block, identity)?;
     if state.dag.blocks.contains_key(&block.hash) {
         return Err(PulseError::BlockAlreadyExists);
     }

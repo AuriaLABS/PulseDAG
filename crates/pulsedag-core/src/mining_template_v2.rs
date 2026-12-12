@@ -140,29 +140,44 @@ pub fn build_activated_v2_mining_template(
                 parent_context.selected_parent
             ))
         })?;
-    let reward = candidate_reward(height, &spec.transactions)?;
+    let candidate_spec = || CandidateBlockV2Spec {
+        parents: parent_context.parents.clone(),
+        timestamp: spec.timestamp,
+        height,
+        blue_score: parent_context.blue_score,
+        difficulty,
+        state_root: "00".repeat(32),
+    };
+    // Keep the longest prefix of the (dependency-ordered) mempool selection
+    // that fits the consensus block-size budget (#1683). Amounts are
+    // fixed-width in the consensus size, so a provisional zero-reward
+    // coinbase sizes the base exactly.
+    let provisional_coinbase = build_coinbase_transaction_v2(
+        &spec.miner_address,
+        0,
+        spec.coinbase_nonce,
+        &identity.chain_id,
+    )?;
+    let base = build_candidate_block_v2(
+        candidate_spec(),
+        vec![provisional_coinbase],
+        &identity.chain_id,
+    )?;
+    crate::block_size::validate_block_size_budget(&base)?;
+    let selected = crate::block_size::select_within_block_budget(&base, &spec.transactions);
+
+    let reward = candidate_reward(height, &selected)?;
     let coinbase = build_coinbase_transaction_v2(
         &spec.miner_address,
         reward,
         spec.coinbase_nonce,
         &identity.chain_id,
     )?;
-    let mut transactions = Vec::with_capacity(spec.transactions.len().saturating_add(1));
+    let mut transactions = Vec::with_capacity(selected.len().saturating_add(1));
     transactions.push(coinbase);
-    transactions.extend(spec.transactions);
+    transactions.extend(selected);
 
-    let mut block = build_candidate_block_v2(
-        CandidateBlockV2Spec {
-            parents: parent_context.parents.clone(),
-            timestamp: spec.timestamp,
-            height,
-            blue_score: parent_context.blue_score,
-            difficulty,
-            state_root: "00".repeat(32),
-        },
-        transactions,
-        &identity.chain_id,
-    )?;
+    let mut block = build_candidate_block_v2(candidate_spec(), transactions, &identity.chain_id)?;
     let state_context = finalize_activated_v2_mining_candidate_state(&mut block, state, identity)?;
 
     let adapter = canonical_pow_v2_adapter();
@@ -222,6 +237,86 @@ mod tests {
             coinbase_nonce: 7,
             transactions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn template_keeps_the_ordered_prefix_within_the_block_budget() {
+        use ed25519_dalek::Signer;
+        let mut state = init_chain_state(CHAIN_ID.to_string());
+        let identity = activated_identity(&state);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let owner = crate::tx::address_from_public_key(&public_key);
+        let mut candidates = Vec::new();
+        for i in 0..3_000u64 {
+            let funding = crate::types::OutPoint {
+                txid: format!("{:064x}", i + 10_000),
+                index: 0,
+            };
+            state.utxo.utxos.insert(
+                funding.clone(),
+                crate::types::Utxo {
+                    outpoint: funding.clone(),
+                    address: owner.clone(),
+                    amount: 1_002,
+                    coinbase: false,
+                    height: 0,
+                },
+            );
+            state
+                .utxo
+                .address_index
+                .entry(owner.clone())
+                .or_default()
+                .push(funding.clone());
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: TRANSACTION_VERSION_V2,
+                inputs: vec![crate::types::TxInput {
+                    previous_output: funding,
+                    public_key: public_key.clone(),
+                    signature: String::new(),
+                }],
+                outputs: vec![crate::types::TxOutput {
+                    address: "pulse1".to_string() + &"cd".repeat(20),
+                    amount: 1_000,
+                }],
+                fee: 2,
+                nonce: i,
+            };
+            let message = crate::tx::signing_message_v2(&tx, CHAIN_ID).unwrap();
+            tx.inputs[0].signature = hex::encode(key.sign(&message).to_bytes());
+            tx.txid = compute_txid_v2(&tx, CHAIN_ID).unwrap();
+            candidates.push(tx);
+        }
+        let template = build_activated_v2_mining_template(
+            &state,
+            &identity,
+            ActivatedV2MiningTemplateSpec {
+                transactions: candidates.clone(),
+                ..spec()
+            },
+        )
+        .unwrap();
+        let included = template.block.transactions.len() - 1;
+        assert!(included > 0 && included < candidates.len());
+        crate::block_size::validate_block_size_budget(&template.block).unwrap();
+        let kept: Vec<_> = template.block.transactions[1..]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        let prefix: Vec<_> = candidates[..included]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        assert_eq!(kept, prefix);
+        // The coinbase pays fees of the included transactions only.
+        let expected_reward =
+            candidate_reward(template.block.header.height, &candidates[..included]).unwrap();
+        assert_eq!(
+            template.block.transactions[0].outputs[0].amount,
+            expected_reward
+        );
     }
 
     #[test]
