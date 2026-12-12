@@ -2981,6 +2981,12 @@ async fn main() -> Result<()> {
             > = BTreeMap::new();
             let mut selected_segment_next_session_id: u64 = 1;
             let mut recovery_tick: u64 = 0;
+            // Pending v2 blocks whose dependency evidence is still unknown
+            // (deferred by the per-query budget). While any remain, the loop
+            // keeps classifying them at least once a second, so readiness
+            // does not stay pinned on unknowns once block traffic stops.
+            let mut v2_pending_deferred = false;
+            let mut v2_pending_last_refresh_unix: u64 = 0;
             loop {
                 let maybe_event =
                     match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
@@ -2989,6 +2995,27 @@ async fn main() -> Result<()> {
                         Err(_) => None,
                     };
                 let now = now_unix();
+                if v2_pending_deferred && now > v2_pending_last_refresh_unix {
+                    v2_pending_last_refresh_unix = now;
+                    let guard = chain.read().await;
+                    let v2_pending = dependency_evidence_cache.classify_pending(
+                        &guard,
+                        p2p_protocol_identity.as_ref(),
+                        now,
+                        activated_v2_p2p_runtime.pending_blocks(),
+                    );
+                    let legacy_pending_missing =
+                        pulsedag_core::pending_missing_parent_count(&guard);
+                    drop(guard);
+                    v2_pending_deferred = v2_pending.deferred > 0;
+                    let mut rt = runtime.write().await;
+                    rt.pending_missing_parents =
+                        legacy_pending_missing.saturating_add(v2_pending.possible_recovery());
+                    rt.v2_pending_missing_raw = v2_pending.raw;
+                    rt.v2_pending_missing_verified = v2_pending.verified;
+                    rt.v2_pending_missing_invalid = v2_pending.invalid;
+                    rt.v2_pending_missing_deferred = v2_pending.deferred;
+                }
                 if let (Some(p2p_handle), Some(fast_sync_runtime)) =
                     (p2p.as_ref(), fast_sync_daemon_runtime.as_mut())
                 {
@@ -6134,16 +6161,19 @@ async fn main() -> Result<()> {
 
                             let legacy_pending_missing =
                                 pulsedag_core::pending_missing_parent_count(&guard);
-                            // Only pending blocks with dependency PoW evidence count
-                            // toward missing-parent recovery for readiness: a pending
-                            // block without it says nothing about the selected chain,
-                            // and must not hold mining or sync readiness.
-                            let v2_pending_missing = dependency_evidence_cache
-                                .count_with_dependency_evidence(
-                                    &guard,
-                                    p2p_protocol_identity.as_ref(),
-                                    activated_v2_p2p_runtime.pending_blocks(),
-                                );
+                            // Pending blocks proven not to carry dependency PoW
+                            // evidence say nothing about the selected chain and
+                            // must not hold mining or sync readiness. Verified and
+                            // still-unknown (budget-deferred) blocks do: unknown is
+                            // not invalid.
+                            let v2_pending = dependency_evidence_cache.classify_pending(
+                                &guard,
+                                p2p_protocol_identity.as_ref(),
+                                now_unix(),
+                                activated_v2_p2p_runtime.pending_blocks(),
+                            );
+                            let v2_pending_missing = v2_pending.possible_recovery();
+                            v2_pending_deferred = v2_pending.deferred > 0;
                             let v2_staged = activated_v2_p2p_runtime.staging().len();
                             {
                                 let mut rt = runtime.write().await;
@@ -6153,6 +6183,10 @@ async fn main() -> Result<()> {
                                 rt.pending_block_request_hashes = block_requests.pending_hashes();
                                 rt.pending_missing_parents =
                                     legacy_pending_missing.saturating_add(v2_pending_missing);
+                                rt.v2_pending_missing_raw = v2_pending.raw;
+                                rt.v2_pending_missing_verified = v2_pending.verified;
+                                rt.v2_pending_missing_invalid = v2_pending.invalid;
+                                rt.v2_pending_missing_deferred = v2_pending.deferred;
 
                                 if accepted_count > 0 {
                                     rt.accepted_p2p_blocks =

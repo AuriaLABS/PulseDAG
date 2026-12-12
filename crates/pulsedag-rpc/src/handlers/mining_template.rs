@@ -525,7 +525,11 @@ async fn mining_template_unavailable_reason<S: RpcStateLike>(state: &S) -> Optio
         ) || runtime.pending_missing_parents > 0
             || runtime.orphan_backlog_waiting_missing_parent > 0
         {
-            return Some(format!("mining template unavailable while sync_state={} missing_parent/orphan recovery is active", runtime.sync_state));
+            return Some(format!(
+                "mining template unavailable while sync_state={} missing_parent/orphan recovery is active ({})",
+                runtime.sync_state,
+                crate::api::recovery_readiness_detail(&runtime)
+            ));
         }
         if runtime.sync_state == "degraded" || runtime.sync_pipeline.last_error.is_some() {
             return Some(format!(

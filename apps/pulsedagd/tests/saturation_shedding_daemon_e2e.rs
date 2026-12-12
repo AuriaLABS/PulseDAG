@@ -67,19 +67,24 @@ fn snapshot(node: &Node) -> Vec<(String, u64)> {
 /// Mine on `node` once its template RPC is available again: it refuses
 /// templates while it is catching up or recovering missing parents.
 fn mine_when_ready(node: &Node) -> Block {
-    wait_until(
-        &format!("{} template available", node.name),
-        Duration::from_secs(120),
-        || {
-            http(
-                node.rpc,
-                "POST",
-                "/mining/template",
-                Some(&serde_json::json!({ "miner_address": key().address })),
-            )["ok"]
-                == true
-        },
-    );
+    let started = Instant::now();
+    loop {
+        let last = http(
+            node.rpc,
+            "POST",
+            "/mining/template",
+            Some(&serde_json::json!({ "miner_address": key().address })),
+        );
+        if last["ok"] == true {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{} template still unavailable after 120s: {last}",
+            node.name
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     mine(node, &key().address)
 }
 
