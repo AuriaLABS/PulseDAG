@@ -2614,7 +2614,7 @@ async fn main() -> Result<()> {
 
     let (p2p, inbound_rx): (
         Option<Arc<dyn P2pHandle>>,
-        Option<tokio::sync::mpsc::UnboundedReceiver<InboundEvent>>,
+        Option<pulsedag_p2p::InboundReceiver>,
     ) = if cfg.p2p_enabled {
         let configured_mode = cfg.p2p_mode.clone();
         let identity_path = cfg

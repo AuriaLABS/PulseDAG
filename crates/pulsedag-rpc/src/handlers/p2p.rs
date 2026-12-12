@@ -608,6 +608,23 @@ pub async fn get_p2p_status<S: RpcStateLike>(
                 serde_json::json!(status.inbound_decode_failed),
             );
             payload.insert(
+                "inbound_oversized_rejected_total".into(),
+                serde_json::json!(status.inbound_oversized_rejected_total),
+            );
+            payload.insert(
+                "inbound_queue".into(),
+                serde_json::json!({
+                    "queued_events": status.inbound_queue.queued_events,
+                    "queued_weight": status.inbound_queue.queued_weight,
+                    "peak_queued_weight": status.inbound_queue.peak_queued_weight,
+                    "shed_events_total": status.inbound_queue.shed_events_total,
+                    "shed_weight_total": status.inbound_queue.shed_weight_total,
+                    "max_queued_events": pulsedag_p2p::MAX_INBOUND_QUEUED_EVENTS,
+                    "max_queued_weight": pulsedag_p2p::MAX_INBOUND_QUEUED_WEIGHT,
+                    "max_non_block_message_bytes": pulsedag_p2p::MAX_NON_BLOCK_MESSAGE_BYTES,
+                }),
+            );
+            payload.insert(
                 "inbound_chain_mismatch_dropped".into(),
                 serde_json::json!(status.inbound_chain_mismatch_dropped),
             );
@@ -1869,6 +1886,14 @@ mod tests {
             p2p_identity_created_new: false,
             p2p_peer_id_changed_since_previous_start: false,
             configured_bootnode_peer_ids: Vec::new(),
+            inbound_oversized_rejected_total: 5,
+            inbound_queue: pulsedag_p2p::InboundQueueStatus {
+                queued_events: 3,
+                queued_weight: 4_096,
+                peak_queued_weight: 8_192,
+                shed_events_total: 2,
+                shed_weight_total: 1_024,
+            },
             ..P2pStatus::default()
         };
 
@@ -1892,6 +1917,20 @@ mod tests {
         let Json(resp) = get_p2p_status(State(state)).await;
         let data = resp.data.expect("p2p status data");
         assert!(data.get("connected_peers").is_some());
+        assert_eq!(data["inbound_oversized_rejected_total"], 5);
+        assert_eq!(data["inbound_queue"]["queued_events"], 3);
+        assert_eq!(data["inbound_queue"]["queued_weight"], 4_096);
+        assert_eq!(data["inbound_queue"]["peak_queued_weight"], 8_192);
+        assert_eq!(data["inbound_queue"]["shed_events_total"], 2);
+        assert_eq!(data["inbound_queue"]["shed_weight_total"], 1_024);
+        assert_eq!(
+            data["inbound_queue"]["max_queued_weight"],
+            pulsedag_p2p::MAX_INBOUND_QUEUED_WEIGHT
+        );
+        assert_eq!(
+            data["inbound_queue"]["max_non_block_message_bytes"],
+            64 * 1_024
+        );
         assert_eq!(
             data["connected_peers_semantics"],
             "simulated-or-internal-peer-observations"
