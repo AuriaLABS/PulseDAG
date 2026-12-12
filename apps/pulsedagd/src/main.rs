@@ -3975,11 +3975,16 @@ async fn main() -> Result<()> {
                         has_p2p,
                         now_unix(),
                     );
-                    for parent in root_classes
-                        .requestable
-                        .into_iter()
-                        .take(ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT)
-                    {
+                    // The per-tick limit counts evidence-backed roots only, so
+                    // roots without evidence that sort first cannot hold the
+                    // whole window on every tick. Each root costs at most the
+                    // per-query evaluation budget the first time; results are
+                    // cached, so later ticks rescan them with lookups.
+                    let mut evidence_backed_roots = 0usize;
+                    for parent in root_classes.requestable.into_iter() {
+                        if evidence_backed_roots >= ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT {
+                            break;
+                        }
                         // Only a parent some orphan proves with dependency
                         // PoW evidence may take a slot in the bounded GetBlock
                         // tracker; sync recovers the rest.
@@ -3998,6 +4003,7 @@ async fn main() -> Result<()> {
                                 .missing_parent_requests_without_evidence_total += 1;
                             continue;
                         }
+                        evidence_backed_roots += 1;
                         if block_requests.should_issue_getblock_for_peers(
                             &parent,
                             now_unix(),
