@@ -5111,16 +5111,23 @@ pub mod fuzz_dispatch {
     use super::*;
 
     /// Observable effect of dispatching one wire message.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    ///
+    /// Identity state (known block hashes, seen message ids) is compared as
+    /// exact sets, so replacing entries without changing the count is
+    /// visible. Telemetry counters and peer scores are deliberately not part
+    /// of it: they legitimately move on rejected messages.
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct DispatchObservation {
         /// The bytes failed to decode for this transport.
         pub decode_failed: bool,
+        /// The message decoded but was dropped for its chain id.
+        pub chain_rejected: bool,
         /// Inbound events emitted to the daemon.
         pub events: usize,
-        pub known_blocks_before: usize,
-        pub known_blocks_after: usize,
-        pub seen_ids_before: usize,
-        pub seen_ids_after: usize,
+        pub known_blocks_before: HashSet<String>,
+        pub known_blocks_after: HashSet<String>,
+        pub seen_ids_before: HashSet<String>,
+        pub seen_ids_after: HashSet<String>,
     }
 
     /// A fresh inbound state plus the daemon-side event receiver.
@@ -5141,6 +5148,13 @@ pub mod fuzz_dispatch {
         }
     }
 
+    struct Snapshot {
+        decode_failed: usize,
+        chain_mismatch: usize,
+        known_blocks: HashSet<String>,
+        seen_ids: HashSet<String>,
+    }
+
     impl DispatchHarness {
         /// Dispatch `bytes` as received from `source` via `transport`.
         pub fn dispatch(
@@ -5150,7 +5164,7 @@ pub mod fuzz_dispatch {
             source: Option<&str>,
             transport: Option<&str>,
         ) -> DispatchObservation {
-            let (decode_before, known_blocks_before, seen_ids_before) = self.counts();
+            let before = self.snapshot();
             dispatch_network_message_with_transport_peer(
                 expected_chain_id,
                 bytes,
@@ -5159,28 +5173,30 @@ pub mod fuzz_dispatch {
                 &self.inner,
                 &self.inbound_tx,
             );
-            let (decode_after, known_blocks_after, seen_ids_after) = self.counts();
+            let after = self.snapshot();
             let mut events = 0;
             while self.inbound_rx.try_recv().is_ok() {
                 events += 1;
             }
             DispatchObservation {
-                decode_failed: decode_after > decode_before,
+                decode_failed: after.decode_failed > before.decode_failed,
+                chain_rejected: after.chain_mismatch > before.chain_mismatch,
                 events,
-                known_blocks_before,
-                known_blocks_after,
-                seen_ids_before,
-                seen_ids_after,
+                known_blocks_before: before.known_blocks,
+                known_blocks_after: after.known_blocks,
+                seen_ids_before: before.seen_ids,
+                seen_ids_after: after.seen_ids,
             }
         }
 
-        fn counts(&self) -> (usize, usize, usize) {
+        fn snapshot(&self) -> Snapshot {
             let guard = self.inner.lock().expect("dispatch harness state");
-            (
-                guard.inbound_decode_failed,
-                guard.known_block_hashes.len(),
-                guard.seen_message_ids.len(),
-            )
+            Snapshot {
+                decode_failed: guard.inbound_decode_failed,
+                chain_mismatch: guard.inbound_chain_mismatch_dropped,
+                known_blocks: guard.known_block_hashes.clone(),
+                seen_ids: guard.seen_message_ids.clone(),
+            }
         }
     }
 
@@ -5244,34 +5260,37 @@ pub mod fuzz_dispatch {
             "one wire message emitted {} inbound events",
             observation.events
         );
-        if observation.decode_failed {
-            assert_eq!(observation.events, 0, "undecodable bytes emitted an event");
-            assert_eq!(
-                observation.known_blocks_after, observation.known_blocks_before,
-                "undecodable bytes changed known blocks"
+        assert!(
+            observation
+                .known_blocks_before
+                .is_subset(&observation.known_blocks_after),
+            "dispatch removed or replaced known blocks"
+        );
+        if observation.decode_failed || observation.chain_rejected {
+            assert_eq!(observation.events, 0, "a rejected message emitted an event");
+            assert!(
+                observation.known_blocks_after == observation.known_blocks_before,
+                "a rejected message changed known blocks"
             );
-            assert_eq!(
-                observation.seen_ids_after, observation.seen_ids_before,
-                "undecodable bytes changed seen message ids"
+            assert!(
+                observation.seen_ids_after == observation.seen_ids_before,
+                "a rejected message changed seen message ids"
             );
         }
-        assert!(
-            observation.known_blocks_after >= observation.known_blocks_before,
-            "dispatch removed known blocks"
-        );
     }
 
-    /// A message bound to another chain must be ignored entirely.
+    /// A well-formed message bound to another chain must decode, then be
+    /// rejected for its chain without touching identity state.
     pub fn check_foreign_chain(observation: &DispatchObservation) {
+        assert!(
+            !observation.decode_failed,
+            "foreign-chain seed failed to decode instead of being rejected for its chain"
+        );
+        assert!(
+            observation.chain_rejected,
+            "foreign-chain message was not rejected for its chain"
+        );
         check_invariants(observation);
-        assert_eq!(
-            observation.events, 0,
-            "foreign-chain message emitted an event"
-        );
-        assert_eq!(
-            observation.known_blocks_after, observation.known_blocks_before,
-            "foreign-chain message changed known blocks"
-        );
     }
 }
 
@@ -6339,10 +6358,14 @@ fn dispatch_network_message_with_transport_peer(
             }
         }
         NetworkMessage::Reject { chain_id, .. } | NetworkMessage::Error { chain_id, .. } => {
-            if chain_id == expected_chain_id {
-                if let Ok(mut guard) = inner.lock() {
+            if let Ok(mut guard) = inner.lock() {
+                if chain_id == expected_chain_id {
                     guard.inbound_messages += 1;
                     guard.last_message_kind = Some("peer-reject-or-error".into());
+                } else {
+                    // Still ignored, but counted like every other kind's
+                    // chain mismatch (no peer scoring change).
+                    guard.inbound_chain_mismatch_dropped += 1;
                 }
             }
         }
@@ -9337,6 +9360,65 @@ mod tests {
 
     use super::*;
 
+    fn rejected_observation() -> crate::fuzz_dispatch::DispatchObservation {
+        let known: HashSet<String> = ["a".repeat(64), "b".repeat(64)].into_iter().collect();
+        let seen: HashSet<String> = ["block:x".to_string()].into_iter().collect();
+        crate::fuzz_dispatch::DispatchObservation {
+            decode_failed: false,
+            chain_rejected: true,
+            events: 0,
+            known_blocks_before: known.clone(),
+            known_blocks_after: known,
+            seen_ids_before: seen.clone(),
+            seen_ids_after: seen,
+        }
+    }
+
+    #[test]
+    fn dispatch_checks_accept_an_untouched_rejection() {
+        crate::fuzz_dispatch::check_foreign_chain(&rejected_observation());
+    }
+
+    #[test]
+    #[should_panic(expected = "a rejected message changed known blocks")]
+    fn dispatch_checks_catch_an_added_known_block_on_rejection() {
+        let mut observation = rejected_observation();
+        // A superset passes the subset rule, so only the exact-set rule for
+        // rejected messages catches it.
+        observation.known_blocks_after.insert("c".repeat(64));
+        crate::fuzz_dispatch::check_invariants(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "dispatch removed or replaced known blocks")]
+    fn dispatch_checks_catch_a_known_block_swap_with_equal_count() {
+        let mut observation = rejected_observation();
+        observation.chain_rejected = false;
+        observation.known_blocks_after = ["a".repeat(64), "z".repeat(64)].into_iter().collect();
+        assert_eq!(
+            observation.known_blocks_after.len(),
+            observation.known_blocks_before.len()
+        );
+        crate::fuzz_dispatch::check_invariants(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "a rejected message changed seen message ids")]
+    fn dispatch_checks_catch_a_same_size_seen_id_replacement_on_foreign_chain() {
+        let mut observation = rejected_observation();
+        observation.seen_ids_after = ["block:y".to_string()].into_iter().collect();
+        crate::fuzz_dispatch::check_foreign_chain(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to decode instead of being rejected for its chain")]
+    fn dispatch_checks_distinguish_decode_failure_from_chain_rejection() {
+        let mut observation = rejected_observation();
+        observation.decode_failed = true;
+        observation.chain_rejected = false;
+        crate::fuzz_dispatch::check_foreign_chain(&observation);
+    }
+
     #[test]
     fn dispatch_invariants_hold_for_mutated_and_random_wire_messages() {
         use crate::fuzz_dispatch::{
@@ -9360,10 +9442,21 @@ mod tests {
         let mut harness = DispatchHarness::default();
         let (mut decoded, mut failed) = (0usize, 0usize);
         // Every seed must decode and pass the invariants as is.
+        let (mut seeds_with_events, mut seeds_adding_identity) = (0, 0);
         for seed in &seeds {
             let observation = harness.dispatch(CHAIN, seed, Some("peerA"), Some("peerA"));
             check_invariants(&observation);
             assert!(!observation.decode_failed, "seed failed to decode");
+            assert!(
+                !observation.chain_rejected,
+                "own-chain seed rejected for its chain"
+            );
+            seeds_with_events += observation.events;
+            if observation.known_blocks_after != observation.known_blocks_before
+                || observation.seen_ids_after != observation.seen_ids_before
+            {
+                seeds_adding_identity += 1;
+            }
             // The same message for another chain is ignored entirely.
             let foreign = String::from_utf8(seed.clone())
                 .unwrap()
@@ -9376,6 +9469,16 @@ mod tests {
                 Some("peerA"),
             ));
         }
+        // Positive controls: accepted messages do reach the daemon and do
+        // change identity state, so the rejection checks are not vacuous.
+        assert!(
+            seeds_with_events >= 10,
+            "only {seeds_with_events} seeds emitted events"
+        );
+        assert!(
+            seeds_adding_identity >= 4,
+            "only {seeds_adding_identity} seeds changed identity state"
+        );
         for round in 0..6000u64 {
             let mut bytes = if round % 5 == 0 {
                 (0..(next() % 512) as usize)
