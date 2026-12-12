@@ -1,0 +1,74 @@
+name: "POW-01 PulseHash candidate cross-check (x86-64 / ARM64)"
+
+# Research-only evidence for the inactive PulseHash v1.1 candidate (#1628).
+# Runs the independent Python oracle and the Rust vector tests on both
+# architectures. Proposed CI subsystem: consensus / monetary / crypto / mining.
+on:
+  pull_request:
+    paths:
+      - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "crates/pulsedag-core/src/retarget.rs"
+      - "docs/fixtures/pulsehash_v1_1_*.json"
+      - "scripts/pulsehash_v1_1_oracle.py"
+      - "scripts/native_v3_kheavyhash_oracle.py"
+      - ".github/workflows/pow-pulsehash-candidate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  cross-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Record platform
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/pulsehash
+          { uname -m; python3 --version; rustc --version; git rev-parse HEAD; } | tee ci-evidence/pulsehash/platform.txt
+
+      - name: Independent Python oracle (algorithm and consensus vectors)
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_v1_1_oracle.py \
+            --self-test docs/fixtures/pulsehash_v1_1_vectors.json \
+            --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json \
+            --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
+            | tee ci-evidence/pulsehash/oracle.txt
+
+      - name: Rust vector tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+
+      - name: Release benchmark (informational)
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture 2>&1 \
+            | grep BENCH | tee ci-evidence/pulsehash/bench.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulsehash-${{ matrix.os }}-${{ github.run_id }}
+          path: ci-evidence/pulsehash/
