@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Independent GD-08 ordinary-spend accounting diagnostic, NOT consensus.
+
+Input JSON: opening (UTXO rows), blocks (in supplied canonical order, each
+with id, role, height, txs). A UTXO row has txid/index/address/amount/coinbase/
+height. Each tx has txid, inputs ([txid,index] pairs), outputs (address/amount
+objects), and fee. Optional expected contains the exact result for both
+hypotheses. Supplied roles, ordering, IDs and authorization are NOT verified.
+No rewards, maturity, signatures, PoW, checkpoint or production authority.
+Run --self-test or pass an export JSON path. Python standard library only.
+"""
+import argparse
+import hashlib
+import itertools
+import json
+from pathlib import Path
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def uint(value, bits=64):
+    require(type(value) is int and 0 <= value < 2**bits, "invalid unsigned integer")
+    return value
+
+
+def string(value):
+    require(isinstance(value, str) and bool(value), "invalid string")
+    value.encode("utf-8")
+    return value
+
+
+def lp(value):
+    data = value.encode("utf-8")
+    return uint(len(data), 32).to_bytes(4, "little") + data
+
+
+def outpoint(txid, index):
+    return string(txid), uint(index, 32)
+
+
+def row(txid, index, address, amount, coinbase, height):
+    require(type(coinbase) is bool, "invalid coinbase flag")
+    require(uint(amount) > 0, "zero output")
+    return dict(txid=string(txid), index=uint(index, 32), address=string(address),
+                amount=amount, coinbase=coinbase, height=uint(height))
+
+
+def state_root(rows):
+    # state.rs UTXO root framing; no index or authorization proof.
+    data = bytearray(lp("PulseDAG:utxo-state-root:v1"))
+    data += len(rows).to_bytes(8, "little")
+    for (txid, index), coin in sorted(rows.items()):
+        data += lp(txid) + index.to_bytes(4, "little") + lp(coin["address"])
+        data += coin["amount"].to_bytes(8, "little") + bytes([coin["coinbase"]])
+        data += coin["height"].to_bytes(8, "little")
+    return hashlib.sha256(data).hexdigest()
+
+
+def replay(export, eligible_only):
+    live = {}
+    for entry in export["opening"]:
+        coin = row(**entry)
+        key = outpoint(coin["txid"], coin["index"])
+        require(key not in live, "duplicate opening outpoint")
+        live[key] = coin
+    initial = sum(c["amount"] for c in live.values())
+    history = dict(live)
+    seen_txids = {key[0] for key in live}
+    seen_blocks = set()
+    accepted, skipped, fees = [], [], []
+    for block in export["blocks"]:
+        block_id = string(block["id"])
+        require(block_id not in seen_blocks, "duplicate block")
+        seen_blocks.add(block_id)
+        role = block["role"]
+        require(role in ("Selected", "MergeBlue", "MergeRed"), "unknown role")
+        height = uint(block["height"])
+        block_fee = 0
+        for tx in block["txs"]:
+            txid = string(tx["txid"])
+            require(txid not in seen_txids, "duplicate transaction ID")
+            seen_txids.add(txid)
+            inputs = [outpoint(*key) for key in tx["inputs"]]
+            require(bool(inputs) and len(inputs) == len(set(inputs)), "empty or duplicate inputs")
+            require(all(key in history for key in inputs), "unknown input provenance")
+            outputs = [row(txid, i, output["address"], output["amount"], False, height)
+                       for i, output in enumerate(tx["outputs"])]
+            require(bool(outputs), "empty outputs")
+            fee = uint(tx["fee"])
+            require(sum(history[key]["amount"] for key in inputs)
+                    == sum(coin["amount"] for coin in outputs) + fee,
+                    "ordinary spend does not conserve value")
+            excluded = eligible_only and role == "MergeRed"
+            conflict = any(key not in live for key in inputs)
+            if excluded or conflict:
+                skipped.append([txid, "red-policy" if excluded else "unavailable-input"])
+            else:
+                for key in inputs:
+                    del live[key]
+                for coin in outputs:
+                    live[outpoint(txid, coin["index"])] = coin
+                accepted.append(txid)
+                block_fee += fee
+            # Rejected outputs are historical accounting only, never spendable.
+            # This does NOT establish cryptographic provenance for those outputs.
+            for coin in outputs:
+                key = outpoint(txid, coin["index"])
+                require(key not in history, "output identity reused")
+                history[key] = coin
+        fees.append([block_id, block_fee])
+    total_fee = sum(value for _, value in fees)
+    balance = sum(coin["amount"] for coin in live.values())
+    require(balance + total_fee == initial, "ordinary-prefix conservation failed")
+    return dict(accepted=accepted, skipped=skipped, fees_by_block=fees,
+                total_fee=total_fee, balance=balance, opening_balance=initial,
+                state_root=state_root(live),
+                final_rows=[coin for _, coin in sorted(live.items())])
+
+
+def evaluate(export):
+    return {"all_envelopes": replay(export, False),
+            "eligible_only": replay(export, True)}
+
+
+def self_test():
+    opening = [row(key, 0, "fixture", amount, False, 0)
+               for key, amount in (("S", 1000), ("U", 257), ("R", 100))]
+    def spend(txid, inputs, amount, fee):
+        return dict(txid=txid, inputs=[[key, 0] for key in inputs],
+                    outputs=[dict(address="fixture", amount=amount)], fee=fee)
+    blocks = [
+        dict(id="A", role="Selected", height=1, txs=[spend("a", ["S"], 990, 10)]),
+        dict(id="B", role="MergeRed", height=1,
+             txs=[spend("b", ["S", "U"], 1240, 17), spend("r", ["R"], 96, 4)]),
+        dict(id="C", role="MergeBlue", height=2, txs=[spend("c", ["a"], 987, 3)]),
+        dict(id="D", role="MergeRed", height=2, txs=[spend("d", ["b"], 1235, 5)]),
+        dict(id="T", role="Selected", height=3, txs=[spend("t", ["U"], 250, 7)]),
+    ]
+    baseline = evaluate(dict(opening=opening, blocks=blocks))
+    a, b = baseline["all_envelopes"], baseline["eligible_only"]
+    require((a["balance"], a["total_fee"], a["accepted"]) == (1333, 24, ["a", "r", "c", "t"]), "all-envelope mismatch")
+    require((b["balance"], b["total_fee"], b["accepted"]) == (1337, 20, ["a", "c", "t"]), "eligible-only mismatch")
+    require(a["state_root"] != b["state_root"], "policy roots must differ")
+    for permutation in itertools.permutations(opening):
+        require(evaluate(dict(opening=list(permutation), blocks=blocks)) == baseline,
+                "opening order changed replay")
+    for bad in [
+        dict(opening=opening + opening[:1], blocks=blocks),
+        dict(opening=opening, blocks=[dict(blocks[0], txs=[spend("z", ["S", "S"], 1990, 10)])]),
+        dict(opening=opening, blocks=[dict(blocks[0], txs=[spend("z", ["S"], 989, 10)])]),
+        dict(opening=opening, blocks=[dict(blocks[0], txs=[spend("z", ["missing"], 990, 10)])]),
+    ]:
+        try:
+            evaluate(bad)
+        except ValueError:
+            continue
+        raise ValueError("invalid fixture accepted")
+    print("PASS: GD-08 diagnostic; two policies, six opening permutations, four negative cases")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("export", nargs="?", type=Path)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+    elif args.export:
+        export = json.loads(args.export.read_text(encoding="utf-8"))
+        result = evaluate(export)
+        if "expected" in export:
+            require(result == export["expected"], "export comparison mismatch")
+        print(json.dumps(result, sort_keys=True, indent=2))
+    else:
+        parser.error("choose --self-test or provide an export")
+
+
+if __name__ == "__main__":
+    main()
