@@ -9375,6 +9375,67 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_positive_controls_reach_their_handlers_on_a_fresh_state() {
+        use crate::fuzz_dispatch::{check_invariants, seed_messages, DispatchHarness};
+        const CHAIN: &str = "pulsedag-dispatch-test";
+        let seeds = seed_messages(CHAIN);
+        let kind = |seed: &Vec<u8>| -> String {
+            serde_json::from_slice::<serde_json::Value>(seed).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // Accepted same-chain messages must reach the daemon (one event) and
+        // record their identity, each on a fresh state. An all-drop
+        // regression in dispatch fails here.
+        // (kind, known blocks added, seen ids added) as dispatched today.
+        let expected: [(&str, usize, usize); 13] = [
+            ("NewBlock", 1, 1),
+            ("Block", 1, 1),
+            ("BlockAnnounce", 0, 1),
+            ("NewBlockHash", 0, 1),
+            ("InvBlock", 2, 2),
+            ("GetTips", 0, 0),
+            ("Tips", 0, 0),
+            ("GetBlockHeaders", 0, 0),
+            ("GetHeaders", 0, 0),
+            ("GetBlock", 0, 0),
+            ("Headers", 1, 0),
+            ("BlockHeaders", 0, 0),
+            ("NewTransaction", 0, 1),
+        ];
+        let mut checked = 0;
+        for seed in &seeds {
+            let name = kind(seed);
+            let Some(&(_, known_added, seen_added)) =
+                expected.iter().find(|(kind, _, _)| *kind == name)
+            else {
+                continue;
+            };
+            let observation =
+                DispatchHarness::default().dispatch(CHAIN, seed, Some("peerA"), Some("peerA"));
+            check_invariants(&observation);
+            assert!(
+                !observation.decode_failed && !observation.chain_rejected,
+                "{name}"
+            );
+            assert_eq!(observation.events, 1, "{name} did not reach the daemon");
+            assert_eq!(
+                observation.known_blocks_after.len() - observation.known_blocks_before.len(),
+                known_added,
+                "{name} known blocks"
+            );
+            assert_eq!(
+                observation.seen_ids_after.len() - observation.seen_ids_before.len(),
+                seen_added,
+                "{name} seen ids"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 13);
+    }
+
+    #[test]
     fn dispatch_checks_accept_an_untouched_rejection() {
         crate::fuzz_dispatch::check_foreign_chain(&rejected_observation());
     }
