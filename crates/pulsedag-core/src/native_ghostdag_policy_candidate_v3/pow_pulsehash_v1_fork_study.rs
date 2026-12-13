@@ -7,7 +7,7 @@ use crate::{
     header_v3::{canonical_block_header_bytes_v3, compute_block_hash_v3},
     pow::compare_pow_hash_to_target,
     pow_pulsehash_v1::{
-        tests::{fork_study_chain, shake24_probe},
+        tests::{fork_study_chain, shake24_probe, study_config},
         PulseHashV1Chain,
     },
     pow_v3::v3_pow_preimage_bytes,
@@ -16,6 +16,8 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
+
+mod mixed;
 
 const START: u64 = 1_800_000_000_000_000_001;
 const TICK: u64 = 500_000_000;
@@ -133,15 +135,20 @@ struct Study {
 
 impl Study {
     fn new(probe: &Probe) -> Self {
+        let study = Self::with_config(probe.control, &study_config(3).unwrap());
+        assert_eq!(study.chain, probe.chain);
+        assert_eq!(study.root, probe.genesis);
+        study
+    }
+
+    fn with_config(control: bool, config: &[u8]) -> Self {
         let label = "study-testnet";
         let initial = genesis(label, START).unwrap().header;
         let recipe = canonical_block_header_bytes_v3(&initial, label).unwrap();
-        let chain = fork_study_chain(probe.control, &recipe);
-        assert_eq!(chain, probe.chain);
+        let chain = fork_study_chain(control, &recipe, config);
         let frozen = genesis(&chain, START).unwrap();
-        assert_eq!(frozen.hash, probe.genesis);
         assert_eq!(frozen.header, initial);
-        let matrix = (!probe.control).then(|| PulseHashV1Chain::new(&chain).unwrap());
+        let matrix = (!control).then(|| PulseHashV1Chain::new(&chain).unwrap());
         Self {
             chain,
             root: frozen.hash,

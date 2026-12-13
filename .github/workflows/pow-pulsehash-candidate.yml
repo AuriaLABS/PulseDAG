@@ -13,9 +13,19 @@ on:
       - "crates/pulsedag-core/src/retarget.rs"
       - "docs/fixtures/pulsehash_v1_1_*.json"
       - "docs/fixtures/pulsehash_v1_1_study_spec.txt"
+      - "docs/fixtures/pulsehash_v1_1_work_profile.txt"
       - "crates/pulsedag-core/src/genesis_v3.rs"
       - "crates/pulsedag-core/src/retarget_v3.rs"
       - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/pqc.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/src/block_envelope_v3.rs"
+      - "crates/pulsedag-core/src/reward_settlement_v3.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs"
+      - "crates/pulsedag-core/src/state.rs"
       - "crates/pulsedag-core/src/monetary_v3.rs"
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/pulsehash_matrix_controls.py"
@@ -23,7 +33,9 @@ on:
       - "scripts/pulsehash_identity_study.py"
       - "scripts/pulsehash_pq13_study.py"
       - "scripts/pulsehash_fork_study.py"
+      - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
@@ -94,6 +106,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/pulsehash_fork_study.py | tee ci-evidence/pulsehash/forks.txt
+
+      - name: Mixed blue/red fork and work identity vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_mixed_study.py | tee ci-evidence/pulsehash/mixed.txt
 
       - name: Rust vector tests
         run: |

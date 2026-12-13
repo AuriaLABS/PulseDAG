@@ -1087,7 +1087,7 @@ pub(crate) mod tests {
         assert!(study_network_commitment("a", [1; 32], [2; 32], &[0; 8192]).is_some());
     }
 
-    fn study_config(k: u32) -> Option<Vec<u8>> {
+    pub(crate) fn study_config(k: u32) -> Option<Vec<u8>> {
         use crate::{
             monetary_v3::PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3,
             native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
@@ -1110,7 +1110,7 @@ pub(crate) mod tests {
         Some(out)
     }
 
-    pub(crate) fn fork_study_chain(control: bool, recipe: &[u8]) -> String {
+    pub(crate) fn fork_study_chain(control: bool, recipe: &[u8], config: &[u8]) -> String {
         use sha2::{Digest, Sha256};
 
         let spec = if control {
@@ -1119,7 +1119,7 @@ pub(crate) mod tests {
             let profile = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
             Sha256::digest(profile.replace("\r\n", "\n").as_bytes())
         };
-        let config = Sha256::digest(study_config(3).unwrap());
+        let config = Sha256::digest(config);
         study_network_commitment("study-testnet", spec.into(), config.into(), recipe).unwrap()
     }
 

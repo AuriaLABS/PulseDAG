@@ -1,0 +1,584 @@
+//! Offline mixed-color fork, spend-only state and authenticated prefix replay.
+//! No network, issuance, maturity, settlement or restoration authority.
+
+use super::*;
+use crate::{
+    block_envelope_v3::{
+        inspect_dormant_native_hybrid_witness_root_v3 as witness_root,
+        validate_dormant_native_hybrid_witness_envelope_v3 as check_envelope, BlockEnvelopeV3,
+        DormantNativeHybridBodyBudgetV3,
+    },
+    hybrid_authorization::{sign_hybrid, HybridAuthSignature},
+    ml_dsa_65,
+    native_v3_checkpoint_external_signature::{
+        dormant_native_v3_hybrid_checkpoint_preimage as preimage,
+        NativeV3ExternallyTrustedHybridCheckpointPin as Pin, NativeV3HybridCheckpointClaim as Claim,
+        NativeV3HybridCheckpointPayload as Payload, NativeV3HybridCheckpointSigner as Signer,
+        NativeV3PreviousAuthenticatedPosition as Position,
+    },
+    native_v3_checkpoint_snapshot_bytes_trial as snapshot,
+    pqc::{
+        address_from_hybrid_public_key_v1, decode_hybrid_signature_v1, encode_hybrid_public_key_v1,
+        encode_hybrid_signature_v1, pq_address_from_commitment_v1,
+    },
+    reward_settlement_v3::{
+        build_dormant_hybrid_reward_claim_v3 as reward,
+        validate_dormant_hybrid_non_genesis_reward_v3 as check_reward,
+    },
+    state::UtxoState,
+    tx_v3::{
+        apply_dormant_hybrid_utxo_spend_v3, compute_txid_v3, compute_wtxid_v3, signing_message_v3,
+        ChainBindingV3, TRANSACTION_VERSION_V3,
+    },
+    types::{OutPoint, Transaction, TxInput, TxOutput, Utxo},
+};
+use snapshot::read_dormant_verified_hybrid_checkpoint_bytes as read;
+use zeroize::Zeroizing;
+
+const RULES: &str = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile.txt");
+const BUDGET: DormantNativeHybridBodyBudgetV3 = DormantNativeHybridBodyBudgetV3 {
+    max_transactions: 2,
+    max_inputs_and_outputs: 3,
+    max_canonical_bytes: 8192,
+    max_hybrid_authorizations: 1,
+    max_outputs: 2,
+};
+const LIMIT: u64 = 64 * 1024;
+const SPENDS: [usize; 3] = [10, 17, 32];
+
+type View = BTreeMap<OutPoint, Utxo>;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    control: bool,
+    precision: u8,
+    address: String,
+    config: String,
+    chain: String,
+    genesis: String,
+    spends: [[String; 2]; 3],
+    bits: [u32; 32],
+    checkpoint: String,
+    checkpoint_state: String,
+    snapshot: String,
+    signature: String,
+    tip: String,
+    state: String,
+    work: String,
+    transcript: String,
+}
+
+fn cases() -> [Case; 4] {
+    serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_mixed.json"
+    ))
+    .unwrap()
+}
+
+fn raw(text: &str) -> [u8; 32] {
+    hex::decode(text).unwrap().try_into().unwrap()
+}
+
+// Fixed public test seeds only. Checkpoint and spending keys are distinct.
+struct Keys {
+    seed: u8,
+    pq: Zeroizing<[u8; ml_dsa_65::SECRET_KEY_BYTES]>,
+    public: Signer,
+}
+
+impl Keys {
+    fn new(seed: u8, pq_seed: u8) -> Self {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let (pk, secret) = ml_dsa_65::keygen_from_seed(&[pq_seed; 32]);
+        Self {
+            seed,
+            pq: Zeroizing::new(secret),
+            public: Signer {
+                ed25519: sk.verifying_key().to_bytes(),
+                ml_dsa_65: pk.to_vec(),
+            },
+        }
+    }
+
+    fn sign(&self, bytes: &[u8]) -> HybridAuthSignature {
+        sign_hybrid(&[self.seed; 32], &self.pq[..], bytes).unwrap()
+    }
+
+    fn key(&self) -> String {
+        encode_hybrid_public_key_v1(&self.public.ed25519, &self.public.ml_dsa_65).unwrap()
+    }
+
+    fn spend(&self, coin: &Utxo, n: usize, binding: &ChainBindingV3) -> Transaction {
+        let mut tx = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: coin.outpoint.clone(),
+                public_key: self.key(),
+                signature: String::new(),
+            }],
+            outputs: vec![TxOutput {
+                address: coin.address.clone(),
+                amount: coin.amount - 1,
+            }],
+            fee: 1,
+            nonce: n as u64,
+        };
+        let sig = self.sign(&signing_message_v3(&tx, binding).unwrap());
+        tx.inputs[0].signature = encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+        tx.txid = compute_txid_v3(&tx, binding).unwrap();
+        tx
+    }
+}
+
+fn root(view: &View) -> String {
+    let mut state = UtxoState::default();
+    for (outpoint, coin) in view {
+        state.utxos.insert(outpoint.clone(), coin.clone());
+        let index = state.address_index.entry(coin.address.clone()).or_default();
+        index.push(outpoint.clone());
+    }
+    state.compute_state_root().unwrap()
+}
+
+// This prestate is pinned outside genesis. No credit for the reward claims.
+fn opening(address: &str) -> View {
+    let outpoint = OutPoint {
+        txid: "aa".repeat(32),
+        index: 0,
+    };
+    let coin = Utxo {
+        outpoint: outpoint.clone(),
+        address: address.into(),
+        amount: 100,
+        coinbase: false,
+        height: 0,
+    };
+    View::from([(outpoint, coin)])
+}
+
+fn config(p: u8, opening_root: &str) -> Option<Vec<u8>> {
+    if !matches!(p, 0 | 64) {
+        return None;
+    }
+    let mut out = b"PulseDAG/PulseHash/fork-config/v2".to_vec();
+    out.extend(study_config(K as u32)?);
+    out.extend(Sha256::digest(RULES.replace("\r\n", "\n").as_bytes()));
+    out.push(p);
+    out.extend(raw(opening_root));
+    Some(out)
+}
+
+// The test chooses both parameters locally. No precision comes from a block.
+struct Local {
+    study: Study,
+    binding: ChainBindingV3,
+    precision: u8,
+    config_hash: [u8; 32],
+    opening: View,
+}
+
+impl Local {
+    fn new(control: bool, precision: u8, address: &str) -> Self {
+        let opening = opening(address);
+        let bytes = config(precision, &root(&opening)).unwrap();
+        let study = Study::with_config(control, &bytes);
+        let binding = ChainBindingV3::new(&study.chain, raw(&study.root)).unwrap();
+        Self {
+            study,
+            binding,
+            precision,
+            config_hash: Sha256::digest(bytes).into(),
+            opening,
+        }
+    }
+
+    fn mine(&self, h: &mut BlockHeaderV3) -> String {
+        let target = target_from_bits(h.difficulty);
+        for nonce in 0..1024 {
+            h.nonce = nonce;
+            let hash = self.study.digest(h).unwrap();
+            if compare_pow_hash_to_target(&hash, &target) {
+                return compute_block_hash_v3(h, &self.study.chain).unwrap();
+            }
+        }
+        panic!("fixture nonce budget exhausted");
+    }
+}
+
+// One-based construction positions including a 3-parent merge at 9.
+// Both side branches are claim-only. Spends occur strictly after the join.
+fn parents(n: usize) -> Vec<usize> {
+    match n {
+        1 | 3 | 8 => vec![0],
+        5 => vec![2, 4],
+        6 => vec![2],
+        9 => vec![5, 7, 8],
+        _ => vec![n - 1],
+    }
+}
+
+fn apply(view: &mut View, tx: &Transaction, binding: &ChainBindingV3, height: u64) -> bool {
+    let eligible = view.keys().cloned().collect();
+    matches!(
+        apply_dormant_hybrid_utxo_spend_v3(tx, binding, view, &eligible, height),
+        Ok(1)
+    )
+}
+
+fn build(case: &Case) -> (Local, Vec<BlockEnvelopeV3>) {
+    let keys = Keys::new(17, 35);
+    let account = address_from_hybrid_public_key_v1(&keys.key()).unwrap();
+    assert_eq!(account, case.address);
+    let local = Local::new(case.control, case.precision, &account);
+    assert_eq!(local.config_hash, raw(&case.config));
+    assert_eq!(local.study.chain, case.chain);
+    assert_eq!(local.study.root, case.genesis);
+
+    let mut view = local.opening.clone();
+    let mut ids = vec![case.genesis.clone()];
+    let beneficiary = pq_address_from_commitment_v1(&[0x55; 32]);
+    let mut blocks = Vec::new();
+    let mut transcript = Sha256::new();
+    for n in 1..=32 {
+        let mut h = local.study.initial.clone();
+        h.parents = parents(n).iter().map(|&i| ids[i].clone()).collect();
+        h.parents.sort();
+        h.height = match n {
+            1 | 3 | 8 => 1,
+            2 | 4 => 2,
+            5 | 6 => 3,
+            7 => 4,
+            _ => n as u64 - 4,
+        };
+        h.blue_score = match n {
+            5 => 5,
+            9.. => n as u64 - 2,
+            _ => h.height,
+        };
+        h.timestamp_ns = START + TICK * h.height;
+        if matches!(n, 1 | 2 | 6 | 7) {
+            h.timestamp_ns = START + TICK / 2 * h.height;
+        } else if n == 8 {
+            h.timestamp_ns = START + 3 * TICK / 2;
+        }
+        h.difficulty = case.bits[n - 1];
+        let mut txs = vec![reward(&beneficiary, n as u64, &local.binding).unwrap()];
+        if let Some(i) = SPENDS.iter().position(|&slot| slot == n) {
+            let tx = keys.spend(view.values().next().unwrap(), n, &local.binding);
+            assert_eq!(tx.txid, case.spends[i][0]);
+            let witness = compute_wtxid_v3(&tx, &local.binding).unwrap();
+            assert_eq!(witness, case.spends[i][1]);
+            assert!(apply(&mut view, &tx, &local.binding, h.height));
+            txs.push(tx);
+        }
+        h.state_root = root(&view);
+        h.merkle_root = witness_root(&txs, &local.binding, BUDGET).unwrap();
+        let hash = local.mine(&mut h);
+        transcript.update(raw(&hash));
+        transcript.update(local.study.digest(&h).unwrap());
+        ids.push(hash.clone());
+        blocks.push(BlockEnvelopeV3 {
+            chain_id: case.chain.clone(),
+            hash,
+            header: h,
+            transactions: txs,
+        });
+    }
+    assert_eq!(hex::encode(transcript.finalize()), case.transcript);
+    assert_eq!(ids[16], case.checkpoint);
+    assert_eq!(ids[32], case.tip);
+    (local, blocks)
+}
+
+// The claim nonce labels a slot in this fixed fixture only. Verify the entire
+// graph, every body and the exact slot-to-parent map before applying any spend.
+fn verify(
+    local: &Local,
+    blocks: &[BlockEnvelopeV3],
+) -> Result<CandidateGhostdagEvaluation, &'static str> {
+    if !matches!(blocks.len(), 16 | 32) {
+        return Err("length");
+    }
+    let mut ids = vec![local.study.root.clone()];
+    let mut headers = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        let n = i + 1;
+        check_envelope(block, &local.binding, BUDGET).map_err(|_| "envelope")?;
+        let txs = &block.transactions;
+        let claim = check_reward(txs, &local.binding).map_err(|_| "reward")?;
+        if claim.nonce != n as u64 || txs.len() != 1 + usize::from(SPENDS.contains(&n)) {
+            return Err("schedule");
+        }
+        let mut expected = parents(n).iter().map(|&j| &ids[j]).collect::<Vec<_>>();
+        expected.sort_unstable();
+        if !block.header.parents.iter().eq(expected) {
+            return Err("ancestry");
+        }
+        headers.push(block.header.clone());
+        ids.push(block.hash.clone());
+    }
+    local.study.replay(&headers, u32::from(local.precision))
+}
+
+fn advance(
+    local: &Local,
+    mut view: View,
+    verified: &[BlockEnvelopeV3],
+) -> Result<View, &'static str> {
+    for block in verified {
+        for tx in block.transactions.iter().skip(1) {
+            if !apply(&mut view, tx, &local.binding, block.header.height) {
+                return Err("spend");
+            }
+        }
+        if block.header.state_root != root(&view) {
+            return Err("state");
+        }
+    }
+    Ok(view)
+}
+
+fn checkpoint(case: &Case, local: &Local) -> (Claim, Pin) {
+    // All expected values are pinned before reading the serialized snapshot.
+    let payload = Payload {
+        chain_id: local.study.chain.clone(),
+        genesis_hash: raw(&local.study.root),
+        checkpoint_hash: raw(&case.checkpoint),
+        selected_tip_hash: raw(&case.checkpoint),
+        snapshot_sha256: raw(&case.snapshot),
+        consensus_digest: local.config_hash,
+        monetary_digest: raw(&case.checkpoint_state),
+        position: Position {
+            height: 12,
+            blue_score: 14,
+            sequence: 1,
+        },
+    };
+    let keys = Keys::new(49, 69);
+    let signature = keys.sign(&preimage(&payload, &keys.public).unwrap());
+    let mut check = Sha256::new();
+    check.update(signature.ed25519);
+    check.update(&signature.ml_dsa_65);
+    assert_eq!(hex::encode(check.finalize()), case.signature);
+    let pin = Pin {
+        expected_payload: payload.clone(),
+        signer: keys.public.clone(),
+    };
+    let claim = Claim {
+        payload,
+        signer: keys.public,
+        signature,
+    };
+    (claim, pin)
+}
+
+#[test]
+fn mixed_colors_match_independent_pins_and_require_all_side_proofs() {
+    let mut chains = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    for case in cases() {
+        let (local, blocks) = build(&case);
+        assert!(chains.insert(local.study.chain.clone()));
+        assert!(roots.insert(local.study.root.clone()));
+        let trial = verify(&local, &blocks).unwrap();
+        let merge = &trial.blocks[&blocks[8].hash];
+        assert_eq!(merge.selected_parent.as_ref(), Some(&blocks[4].hash));
+        assert_eq!(merge.merge_blues, [blocks[5].hash.clone()]);
+        assert_eq!(merge.merge_reds, [blocks[6].hash.clone(), blocks[7].hash.clone()]);
+        assert_eq!(merge.blue_score, 7);
+        let last = &trial.blocks[&case.tip];
+        assert_eq!(last.blue_score, 30);
+        assert_eq!(last.blue_work.decimal(), case.work);
+        assert_eq!(trial.blocks.len(), 33);
+
+        // One red would overflow two old blues, the other exceeds K itself.
+        // Neither one may skip proof verification.
+        for i in [6, 7] {
+            let mut rows: Vec<_> = blocks.iter().map(|b| b.header.clone()).collect();
+            let h = &mut rows[i];
+            let t = target_from_bits(h.difficulty);
+            for nonce in 0..1024 {
+                h.nonce = nonce;
+                if !compare_pow_hash_to_target(&local.study.digest(h).unwrap(), &t) {
+                    break;
+                }
+            }
+            let p = u32::from(local.precision);
+            assert_eq!(local.study.replay(&rows, p), Err("proof"));
+        }
+        let mut missing = blocks.clone();
+        missing.remove(6);
+        assert_eq!(verify(&local, &missing), Err("length"));
+        let mut bad = blocks.clone();
+        bad[7].transactions.clear();
+        assert_eq!(verify(&local, &bad), Err("envelope"));
+        let view = advance(&local, local.opening.clone(), &blocks).unwrap();
+        assert_eq!(root(&view), case.state);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view.values().next().unwrap().amount, 97);
+    }
+    assert_eq!(chains.len(), 4);
+    assert_eq!(roots.len(), 4);
+}
+
+#[test]
+fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
+    for case in cases() {
+        let (local, blocks) = build(&case);
+        let expected = verify(&local, &blocks).unwrap();
+        let final_view = advance(&local, local.opening.clone(), &blocks).unwrap();
+        let (claim, pin) = checkpoint(&case, &local);
+        let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
+        let token = read(&claim, &pin, None, &bytes[..], LIMIT).unwrap();
+        let v = token.verdict();
+        assert!(v.signature_matches_pinned_key && v.snapshot_bytes_verified);
+        assert!(!v.checkpoint_restore_authorized && !v.testnet_or_mainnet_launch_authorized);
+        assert!(!v.full_dag_consensus_verified && !v.monetary_replay_verified);
+
+        // Discard all derived scores and state. Decode exactly the bytes the
+        // hybrid reader authenticated. Recompute the prefix under local policy.
+        let mut recovered: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
+        assert_eq!(recovered.len(), 16);
+        let prefix = verify(&local, &recovered).unwrap();
+        let tip = recovered.last().unwrap();
+        assert_eq!(raw(&tip.hash), pin.expected_payload.selected_tip_hash);
+        assert_eq!(tip.header.height, pin.expected_payload.position.height);
+        let score = prefix.blocks[&tip.hash].blue_score;
+        assert_eq!(score, pin.expected_payload.position.blue_score);
+        let mid = advance(&local, local.opening.clone(), &recovered).unwrap();
+        assert_eq!(raw(&root(&mid)), pin.expected_payload.monetary_digest);
+        for (hash, entry) in prefix.blocks {
+            assert_eq!(expected.blocks[&hash], entry);
+        }
+        recovered.extend(blocks[16..].iter().rev().cloned());
+        recovered[16..].sort_by_key(|b| b.header.height);
+        assert_eq!(verify(&local, &recovered).unwrap(), expected);
+        let resumed = advance(&local, mid, &recovered[16..]).unwrap();
+        assert_eq!(resumed, final_view);
+        assert_eq!(root(&resumed), case.state);
+
+        let prior = Some(claim.payload.position);
+        assert!(read(&claim, &pin, prior, &bytes[..], LIMIT).is_err());
+        let cap = bytes.len() as u64 - 1;
+        assert!(read(&claim, &pin, None, &bytes[..], cap).is_err());
+        assert!(read(&claim, &pin, None, &bytes[1..], LIMIT).is_err());
+        let mut corrupt = bytes.clone();
+        corrupt[10] ^= 1;
+        assert!(read(&claim, &pin, None, &corrupt[..], LIMIT).is_err());
+        let mut bad = claim.clone();
+        bad.signature.ed25519[0] ^= 1;
+        assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
+        let mut bad = claim.clone();
+        bad.signature.ml_dsa_65[0] ^= 1;
+        assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
+    }
+}
+
+#[test]
+fn work_profile_is_local_and_cannot_be_substituted_on_replay() {
+    for case in cases() {
+        let (local, blocks) = build(&case);
+        let (claim, pin) = checkpoint(&case, &local);
+        let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
+        let other = Local::new(case.control, 64 - case.precision, &case.address);
+        assert_ne!(other.config_hash, local.config_hash);
+        assert_ne!(other.study.chain, local.study.chain);
+        assert_ne!(other.study.root, local.study.root);
+        assert_eq!(verify(&other, &blocks), Err("envelope"));
+        let tx = &blocks[9].transactions[1];
+        let check = crate::tx_v3::verify_transaction_authorization_v3;
+        assert!(check(tx, &local.binding).is_ok());
+        assert!(check(tx, &other.binding).is_err());
+        let mut changed = claim.clone();
+        changed.payload.consensus_digest = other.config_hash;
+        let mut altered = pin.clone();
+        altered.expected_payload = changed.payload.clone();
+        assert!(read(&changed, &pin, None, &bytes[..], LIMIT).is_err());
+        assert!(read(&changed, &altered, None, &bytes[..], LIMIT).is_err());
+        let changed = Local::new(!case.control, case.precision, &case.address);
+        assert_eq!(verify(&changed, &blocks), Err("envelope"));
+        let address = pq_address_from_commitment_v1(&[0x76; 32]);
+        let changed = Local::new(case.control, case.precision, &address);
+        assert_ne!(changed.config_hash, local.config_hash);
+        assert_eq!(verify(&changed, &blocks), Err("envelope"));
+        assert!(config(22, &root(&local.opening)).is_none());
+    }
+}
+
+#[test]
+fn valid_proofs_and_witness_roots_do_not_authorize_invalid_spends_or_state() {
+    for case in cases() {
+        let (local, blocks) = build(&case);
+        for mutation in 0..3 {
+            let mut rows = blocks.clone();
+            let last = rows.last_mut().unwrap();
+            let txs = &mut last.transactions;
+            if mutation == 2 {
+                last.header.state_root = "11".repeat(32);
+            } else {
+                let input = &mut txs[1].inputs[0];
+                let mut sig = decode_hybrid_signature_v1(&input.signature).unwrap();
+                if mutation == 0 {
+                    sig.ed25519[0] ^= 1;
+                } else {
+                    sig.ml_dsa_65[0] ^= 1;
+                }
+                let encoded = encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65);
+                input.signature = encoded.unwrap();
+                last.header.merkle_root = witness_root(txs, &local.binding, BUDGET).unwrap();
+            }
+            last.hash = local.mine(&mut last.header);
+            verify(&local, &rows).unwrap();
+            let reason = if mutation == 2 { "state" } else { "spend" };
+            assert_eq!(advance(&local, local.opening.clone(), &rows), Err(reason));
+        }
+    }
+}
+
+#[test]
+#[ignore = "informational CPU timing, run serially in release mode"]
+fn bench_mixed_fork_scoring() {
+    use std::{hint::black_box, time::Instant};
+
+    // One fixed authenticated graph, including both red blocks. Time only
+    // the scoring step with map allocation and ordered-ID copying. Do not
+    // use either benchmark result for acceptance or policy selection.
+    let case = &cases()[1];
+    let (local, blocks) = build(case);
+    let expected = verify(&local, &blocks).unwrap();
+    let study = &local.study;
+    let mut headers = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+    for block in &blocks {
+        headers.insert(block.hash.clone(), block.header.clone());
+    }
+    let mut ordered: Vec<_> = headers.keys().cloned().collect();
+    ordered.sort_by_key(|id| headers[id].height);
+    let score = |scaled| {
+        let credit = match scaled {
+            true => scaled_work,
+            false => candidate_work,
+        };
+        score_ordered(&study.root, &headers, ordered.clone(), K, credit).unwrap()
+    };
+    assert_eq!(score(true), expected);
+    black_box(score(false));
+    let mut samples = [Vec::new(), Vec::new()];
+    for round in 0..9 {
+        for index in [round % 2, 1 - round % 2] {
+            let start = Instant::now();
+            for _ in 0..64 {
+                black_box(score(black_box(index == 1)));
+            }
+            samples[index].push(start.elapsed().as_secs_f64() * 1e6 / 64.0);
+        }
+    }
+    for (p, mut batch) in [0, 64].into_iter().zip(samples) {
+        batch.sort_by(f64::total_cmp);
+        println!(
+            "BENCH fork-score p={p} median {:.2} us/32 blocks [{:.2}, {:.2}]",
+            batch[4], batch[0], batch[8]
+        );
+    }
+}

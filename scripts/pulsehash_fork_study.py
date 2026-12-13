@@ -27,12 +27,14 @@ def credit(bits, precision):
     return (1 << (256 + precision)) // (target(bits) + 1)
 
 
-def profile(control):
+def algorithm_digest(control):
     if control:
-        spec = hashlib.sha256(LABEL + b"/SHAKE256-24").digest()
-    else:
-        spec = hashlib.sha256(identity.PROFILE.read_bytes().replace(b"\r\n", b"\n")).digest()
-    return identity.identity("study-testnet", 3, START, spec)
+        return hashlib.sha256(LABEL + b"/SHAKE256-24").digest()
+    return hashlib.sha256(identity.PROFILE.read_bytes().replace(b"\r\n", b"\n")).digest()
+
+
+def profile(control):
+    return identity.identity("study-testnet", 3, START, algorithm_digest(control))
 
 
 def run(control, precision, red):
