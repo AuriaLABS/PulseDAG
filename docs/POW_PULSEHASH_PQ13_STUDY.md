@@ -1,0 +1,145 @@
+# PulseHash search economics and work accounting
+
+13 December 2026 · Research for #1628 and #1601/PQ-13 · Inactive
+
+**Decision for this review.** Keep selection open. Use the matrix-free full-round control
+as the conservative comparison for the next measurement. A smaller CPU time alone cannot
+justify either the quantized matrix or the reduced-round margin. There is no evidence here
+of quantum resistance, energy savings, a full PoW collision or an active consensus change.
+
+## Scope and reproducibility
+
+The code baseline is [#1707](https://github.com/AuriaLABS/PulseDAG/pull/1707)
+at `d0ea7d42b5b9c082d9c1522e3eb4e339b172d81a`. Run from the repository root.
+
+```sh
+python3 scripts/pulsehash_pq13_study.py
+python3 -O scripts/pulsehash_pq13_study.py
+cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1
+```
+
+[Python](../scripts/pulsehash_pq13_study.py) computes the search and economic scenarios,
+replays the intermediate matrix pair and recomputes 13 fixed-spacing windows from integers.
+[The fixture](fixtures/pulsehash_v1_1_retarget.json) pins compact bits, work multiplier
+and exact work before and after each window. The Rust test exercises the actual dormant
+retarget and GHOSTDAG work functions. No floating-point number influences consensus.
+The search scenarios assume uniform independent outputs. They are sensitivity calculations,
+not measured quantum performance or an estimate of network compromise.
+
+## The relevant search space
+
+For an inclusive target T, one ideal hash succeeds with p = (T+1)/2^256.
+Classical mean attempts across fresh independent trials are 1/p. One fixed template has
+N = 2^64 nonce choices. Its expected marked count is Np. Its chance of having any
+solution is 1−(1−p)^N. A 256-bit output alone does not determine mining security.
+
+| Compact bits | p per hash | Expected marked nonces | Chance of any hit | First peak j, density proxy |
+| --- | ---: | ---: | ---: | ---: |
+| 0x207fffff | 0.49999994 | 9.223e18 | ≈1 | Omitted, already easy |
+| 0x1f7fffff | 0.001953125 | 3.603e16 | ≈1 | 17 |
+| 0x1d00ffff | 2.32827e−10 | 4.295e9 | ≈1 | 51,472 |
+| 0x1b00ffff | 3.55266e−15 | 65,535 | ≈1 | 13,176,895 |
+| 0x19010000 | 5.42101e−20 | ≈1 | 0.632121 | Omitted, sparse |
+| 0x01010000 | 2^−255 | 2^−191 | ≈3.186e−58 | Omitted, sparse |
+
+With M marked nonces and j ideal Grover iterations, success is
+`sin²((2j+1) asin(sqrt(M/N)))`. The table estimates the first peak by rounding
+`π/(4 asin(sqrt(p))) − 1/2` for illustrative dense cases only. The actual M is unknown.
+At M=0 every iteration fails. Substituting mean density in a sparse search can seriously
+overstate success. At approximately one expected solution, about 36.8% of templates
+have none. Extra valid templates may enlarge the space at a cost. Their construction,
+validation and coherent access cannot be assumed free.
+
+## Timing, cost and concentration
+
+A 500 ms target cadence does not imply a 500 ms job lifetime. A new DAG parent may
+reduce the value of an older job without invalidating it. Treat 5, 50 and 500 ms as
+hypothetical usable windows after setup, communication and readout. For 0x1d00ffff,
+reaching the first density peak would require respectively 10,294,400, 1,029,440
+and 102,944 complete iterations/s. A complete iteration must reversibly evaluate the
+nonce-dependent stages and comparator, uncompute workspace and perform diffusion.
+The template prehash and fixed public matrix can be reused. No physical iteration
+rate, error-correction overhead, qubit budget, energy or stale-work fraction is known.
+
+At the same target, assume an illustrative 10,000 complete iterations/s, a single
+measurement per worker and independent templates. Q4 is the chance of at least one
+success for four workers, `1−(1−Q)^4`. C compares j independent classical hashes,
+without equating one hash to one quantum iteration in time or cost.
+
+| Window | j | Q | C | Q4 | Break-even iteration cost / hash cost |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 ms | 50 | 0.000002375 | 1.164e−8 | 0.000009500 | 204 |
+| 50 ms | 500 | 0.0002333 | 1.164e−7 | 0.0009328 | 2,004 |
+| 500 ms | 5,000 | 0.02311 | 1.164e−6 | 0.08927 | 19,849 |
+
+The last column solves `j × cost_iteration / Q = cost_hash / p`, assuming identical
+credit probability after success and zero fixed costs. Actual parity requires including
+job preparation, cooling, capital, measurement, failed jobs, latency, reward eligibility
+and blue/red classification. If a fraction f of comparable capacity gains an effective
+credited-work factor a, its normalized share becomes `f a / (1−f+f a)`. For f=0.1
+and a=4 it rises to 30.77%. These are example inputs. No share or takeover threshold
+is inferred for PulseDAG. A global difficulty response cannot by itself equalize shares.
+A quantum speed advantage can also vary with the target and job duration.
+
+## Retarget and GHOSTDAG boundary
+
+The study uses 20 newest-first samples, 19 intervals, a 500 ms target, an inclusive
+9,200–10,800 basis-point deadband, half damping and work multipliers clamped to
+8,000–12,500. It rounds the reciprocal as in the repository and uses ceiling when
+easing, then clamps and compact-encodes the target. For constant spacing starting
+at 0x1d00ffff, the following are single decisions, not a dynamic convergence model.
+
+| Interval | Next bits | Trial work floor(2^256/(T+1)) |
+| --- | --- | ---: |
+| 250 ms | 0x1d00cccc | 5,368,791,041 |
+| 500 ms | 0x1d00ffff | 4,295,032,833 |
+| 1,000 ms | 0x1d013ffe | 3,436,057,724 |
+
+**Quantization finding.** At the easiest allowed target, 250 ms changes 0x207fffff to
+0x20666665. Mean ideal trials rise from about 2.0 to 2.5. Both targets still receive
+2 integer work units. This follows the trial floor rule. It establishes neither a fault
+in the implementation nor exploitable fork choice. Exercise mixed-target sibling forks,
+tie-breaking, changing hash share, timestamp skew and interrupted quantum jobs before
+freezing work precision or bootstrap difficulty. Changing the weight formula would
+require a separately reviewed consensus decision and new fixtures.
+
+## Primitive and matrix review
+
+[#1707 cross-check](https://github.com/AuriaLABS/PulseDAG/actions/runs/49118129376)
+jobs 151093019412 (x86-64) and 151093019668 (ARM64) each passed 18 candidate tests.
+
+| Same-run control | x86-64 | ARM64 |
+| --- | ---: | ---: |
+| Matrix / two stages without matrix, CPU cost per nonce | 1.459× | 1.694× |
+| Matrix / two stages without matrix, CPU cost per header | 1.304× | 1.457× |
+| Matched framing TurboSHAKE256 / SHAKE256, ns per nonce | 704.6 / 1212.8 | 686.8 / 1136.2 |
+| Matched framing TurboSHAKE256 / SHAKE256, ns per header | 1223.8 / 2110.6 | 1173.6 / 1977.5 |
+
+Compare within each row. Implementations and framing differ across benchmark families.
+TurboSHAKE256 uses 12 rounds and SHAKE256 uses 24. More rounds increase the permutation
+work but do not change the generic search exponent. Neither primitive's specification
+certifies this PoW composition. The fixed public 4-bit matrix offers no demonstrated
+barrier to parallel hardware. Its full rank before quantization says nothing about
+injectivity after shifting and XOR. The script reproduces the [#1631 intermediate pair](https://github.com/AuriaLABS/PulseDAG/pull/1631#issuecomment-7457075526).
+Those inputs are arbitrary S values. No two reachable header/nonce preimages are known
+from that observation. No mining shortcut or independent human review is claimed.
+
+## Open selection and release evidence
+
+1. Compare reversible circuit depth, width and uncomputation for the exact framed
+   alternatives. Retain the matrix only with a demonstrated benefit that justifies
+   its extra review and verification cost. Measure CPU energy, end-to-end tails,
+   GPU feasibility and rental concentration on identified hardware.
+2. Run deterministic multi-parent replay with changing shares, propagation delay,
+   repeated retargeting and validated non-genesis work. Track selected-chain rate,
+   blue work, orphaned jobs and reward concentration separately.
+3. Re-evaluate the approved algorithm, identity manifest and precise work rule on
+   the final code. Joint technical review and explicit owner selection remain open.
+   Full PQ-13 review is required before mainnet. No network activation follows.
+   Transaction and checkpoint signature security is a separate assessment.
+
+## References
+
+- Boyer, Brassard, Høyer and Tapp, [Tight bounds on quantum searching](https://arxiv.org/abs/quant-ph/9605034), multiple solutions and unknown counts.
+- Nerem and Gaur, [Conditions for advantageous quantum Bitcoin mining](https://doi.org/10.1016/j.bcra.2023.100141), cost and measurement timing. Its Bitcoin timing assumptions are not applied to the DAG.
+- [RFC 9861](https://www.rfc-editor.org/rfc/rfc9861.html) and [FIPS 202](https://csrc.nist.gov/pubs/fips/202/final) for the primitive definitions.

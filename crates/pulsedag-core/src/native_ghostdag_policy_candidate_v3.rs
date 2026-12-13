@@ -433,6 +433,44 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
 mod tests {
     use super::*;
 
+    // PQ-13 research only. Compare independent integer windows with both
+    // existing arithmetic paths. No trial header or work is admitted here.
+    #[test]
+    fn pow_pulsehash_v1_retarget_and_work_probes() {
+        use crate::retarget_v3::{
+            expected_difficulty_for_v3_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+        };
+
+        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_retarget.json"
+        ))
+        .unwrap();
+        assert_eq!(rows.len(), 13);
+        assert_eq!(PRODUCTION_V3_RETARGET_WINDOW, 20);
+        for row in rows {
+            let bits = u32::try_from(row["bits"].as_u64().unwrap()).unwrap();
+            let step = row["interval_ns"].as_u64().unwrap();
+            let samples: Vec<_> = (0..20_u64)
+                .rev()
+                .map(|i| V3RetargetSample {
+                    timestamp_ns: 1 + i * step,
+                    bits,
+                })
+                .collect();
+            let d = expected_difficulty_for_v3_window_ns(&samples).unwrap();
+            assert_eq!(d.observed_intervals, 19);
+            assert_eq!(d.average_interval_ns, step);
+            let multiplier = row["multiplier_bps"].as_u64().unwrap();
+            let expected = row["next_bits"].as_u64().unwrap();
+            assert_eq!(d.work_multiplier_bps, multiplier);
+            assert_eq!(u64::from(d.expected_bits), expected);
+            let before = candidate_work(bits).unwrap().decimal();
+            let after = candidate_work(d.expected_bits).unwrap().decimal();
+            assert_eq!(before, row["work_before"].as_str().unwrap());
+            assert_eq!(after, row["work_after"].as_str().unwrap());
+        }
+    }
+
     #[test]
     fn independent_256_bit_work_and_checked_512_bit_math() {
         assert_eq!(candidate_work(0x207f_ffff).unwrap().decimal(), "2");

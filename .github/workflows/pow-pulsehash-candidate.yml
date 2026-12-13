@@ -21,6 +21,8 @@ on:
       - "scripts/pulsehash_matrix_controls.py"
       - "scripts/pulsehash_round_study.mjs"
       - "scripts/pulsehash_identity_study.py"
+      - "scripts/pulsehash_pq13_study.py"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"
@@ -80,6 +82,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/pulsehash_identity_study.py | tee ci-evidence/pulsehash/identity-study.txt
+
+      - name: PQ-13 finite search and retarget arithmetic
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_pq13_study.py | tee ci-evidence/pulsehash/pq13.txt
 
       - name: Rust vector tests
         run: |
