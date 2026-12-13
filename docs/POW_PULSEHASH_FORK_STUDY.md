@@ -37,6 +37,27 @@ checked 512-bit addition and unsigned division. The bound does not eliminate eve
 possible tie. The existing deterministic tie rules are retained. The extra 64 division
 steps are per credited block, outside nonce search. End-to-end overhead is unmeasured.
 
+## A reversal without a tie
+
+Extend the 250 ms path to five headers and the 500 ms path to eight. Use the same
+genesis, retarget function and trial K=3 as before. Each block on either path is
+incomparable to every block on the other path. Both paths exceed K. At the join
+the entire non-selected path is red and contributes neither score nor work.
+Every side proof and expected target still has to verify.
+
+| Credit rule | Five fast blocks | Eight regular blocks | Selected length | Reds | Merge score | Merge bits |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Integer | 14 | 16 | 8 | 5 | 9 | 0x207fffff |
+| 64 fractional bits, normalized | 16.41406770 | 16.00000191 | 5 | 8 | 6 | 0x2029f169 |
+
+The fast branch receives integer credits 2, 2, 3, 3, 4. The regular branch gets
+eight times 2. Both inequalities are strict. Changing a hash tie-break cannot fix
+this reversal. With scaled credit, the selected parent has height 5 while the
+other parent has height 8. The merge has height 9 under either rule. Its committed
+blue score now depends on the weight rule, so replay with the opposite rule fails
+at scoring before the retarget check. Template construction must derive height from
+all parents and derive the difficulty window along the selected path.
+
 ## How much precision is needed?
 
 Under the current canonical compact encoding, **22 fractional bits suffice to
@@ -61,7 +82,7 @@ the four-target sequences are reachable under the retarget policy. Retain the
 deterministic tie rule. The 64-bit study uses one extra limb to reduce cumulative
 rounding error. It establishes no universal minimum for cumulative comparisons.
 
-## Four reproducible cases
+## Eight reproducible cases
 
 - The matrix candidate uses the [identity study](POW_PULSEHASH_IDENTITY_STUDY.md)
   row 0. The comparison uses the full-round matrix-free SHAKE256 framing from #1705.
@@ -69,10 +90,11 @@ rounding error. It establishes no universal minimum for cumulative comparisons.
   `PulseDAG/PulseHash/round-study/v1/SHAKE256-24`. This is a control identifier.
   The two weight variants deliberately hold each algorithm's identity fixed so the
   same fork prefix can be examined. Never ship both semantics under the same ID.
-- Each case contains 32 post-genesis headers. The two paths join at height 3, then
-  27 single-parent descendants follow at 500 ms spacing. Trial K=3 makes both
-  non-selected branch blocks blue. Height finishes at 30 and blue score at 32.
-  Empty roots are retained from genesis. No transactions or rewards are replayed.
+- Each case contains 32 post-genesis headers. The short paths join at height 3, then
+  27 single-parent descendants follow at 500 ms spacing. Both side blocks are blue.
+  Final height is 30 and score is 32. The longer paths join at height 9, followed
+  by 18 descendants for a final height of 27 and score of 27 or 24. Empty roots
+  are retained from genesis. No transactions or rewards are replayed.
 - [Python](../scripts/pulsehash_fork_study.py) derives exact target credits with
   arbitrary-precision integers and bounds rounding against rational arithmetic.
   Its known topology uses the mean selected interval over up to 20 newest samples.
@@ -98,6 +120,6 @@ cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1
 ```
 
 Before selection, measure scoring overhead and compare more fork shapes, including
-red merge blocks, long mixed-difficulty histories and higher bootstrap difficulty.
+mixed blue/red merge sets, long mixed-difficulty histories and higher bootstrap difficulty.
 Bind any approved work rule to the versioned identity before generating release
 fixtures. Independent replay of full blocks under the selected proof remains open.

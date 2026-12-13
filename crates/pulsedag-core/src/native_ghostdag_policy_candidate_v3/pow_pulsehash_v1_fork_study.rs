@@ -25,6 +25,7 @@ const K: usize = 3;
 #[serde(deny_unknown_fields)]
 struct Probe {
     control: bool,
+    red: bool,
     fraction_bits: u32,
     chain: String,
     genesis: String,
@@ -37,7 +38,19 @@ struct Probe {
     transcript: String,
 }
 
-fn probes() -> [Probe; 4] {
+impl Probe {
+    // Number of fast blocks, index of the merge header and its blue score.
+    fn shape(&self) -> (usize, usize, u64) {
+        match (self.red, self.fraction_bits) {
+            (false, _) => (2, 4, 5),
+            (true, 0) => (5, 13, 9),
+            (true, 64) => (5, 13, 6),
+            _ => panic!("unrecognized precision"),
+        }
+    }
+}
+
+fn probes() -> [Probe; 8] {
     serde_json::from_str(include_str!(
         "../../../../docs/fixtures/pulsehash_v1_1_forks.json"
     ))
@@ -151,18 +164,24 @@ impl Study {
         let mut ids = Vec::<String>::new();
         let mut transcript = Sha256::new();
         let mut headers = Vec::new();
+        let (split, join, merge_score) = probe.shape();
         for (i, &(bits, nonce)) in probe.bits_nonce.iter().enumerate() {
             let mut h = self.initial.clone();
-            h.parents = match i {
-                0 | 2 => vec![self.root.clone()],
-                4 => vec![ids[1].clone(), ids[3].clone()],
-                _ => vec![ids[i - 1].clone()],
+            h.parents = if i == 0 || i == split {
+                vec![self.root.clone()]
+            } else if i == join {
+                vec![ids[split - 1].clone(), ids[join - 1].clone()]
+            } else {
+                vec![ids[i - 1].clone()]
             };
             h.parents.sort();
-            let n = i as u64;
-            h.height = if i < 4 { n % 2 + 1 } else { n - 1 };
-            h.blue_score = if i < 4 { h.height } else { h.height + 2 };
-            let spacing = if i < 2 { TICK / 2 } else { TICK };
+            h.height = (if i < split { i } else { i - split }) as u64 + 1;
+            h.blue_score = if i < join {
+                h.height
+            } else {
+                merge_score + (i - join) as u64
+            };
+            let spacing = if i < split { TICK / 2 } else { TICK };
             h.timestamp_ns = START + h.height * spacing;
             h.difficulty = bits;
             h.nonce = nonce;
@@ -172,8 +191,8 @@ impl Study {
             ids.push(id);
             headers.push(h);
         }
-        assert_eq!(ids[1], probe.tips[0]);
-        assert_eq!(ids[3], probe.tips[1]);
+        assert_eq!(ids[split - 1], probe.tips[0]);
+        assert_eq!(ids[join - 1], probe.tips[1]);
         assert_eq!(ids[31], probe.tip);
         assert_eq!(hex::encode(transcript.finalize()), probe.transcript);
         headers
@@ -264,20 +283,28 @@ fn mixed_target_forks_and_header_replay() {
         for (id, weight) in probe.tips.iter().zip(&probe.weights) {
             assert_eq!(&trial.blocks[id].blue_work.decimal(), weight);
         }
-        let merge = compute_block_hash_v3(&rows[4], &study.chain).unwrap();
+        let (split, join, score) = probe.shape();
+        let merge = compute_block_hash_v3(&rows[join], &study.chain).unwrap();
         let meta = &trial.blocks[&merge];
         assert_eq!(meta.selected_parent.as_ref(), Some(&probe.selected));
-        assert_eq!(meta.merge_blues.len(), 2);
         let fast = probe.selected == probe.tips[0];
-        let side_start = if fast { 2 } else { 0 };
-        for (i, id) in meta.merge_blues.iter().enumerate() {
+        assert_eq!(fast, p == 64);
+        let (side_start, side_end) = if fast { (split, join) } else { (0, split) };
+        let side = if probe.red {
+            assert!(meta.merge_blues.is_empty());
+            &meta.merge_reds
+        } else {
+            assert!(meta.merge_reds.is_empty());
+            &meta.merge_blues
+        };
+        assert_eq!(side.len(), side_end - side_start);
+        for (i, id) in side.iter().enumerate() {
             let block = &rows[side_start + i];
             assert_eq!(id, &compute_block_hash_v3(block, &study.chain).unwrap());
         }
-        assert!(meta.merge_reds.is_empty());
-        assert_eq!(meta.blue_score, 5);
+        assert_eq!(meta.blue_score, score);
         let end = &trial.blocks[&probe.tip];
-        assert_eq!(end.blue_score, 32);
+        assert_eq!(end.blue_score, 32 - meta.merge_reds.len() as u64);
         assert_eq!(end.blue_work.decimal(), probe.total);
         assert_eq!(trial.blocks.len(), 33);
 
@@ -294,8 +321,14 @@ fn mixed_target_forks_and_header_replay() {
         assert_eq!(study.replay(&restored, p).unwrap(), trial);
 
         // Every proof still meets its own target. Switching weights changes
-        // the selected history and therefore the required bits at the merge.
-        assert_eq!(study.replay(&rows, 64 - p), Err("unexpected bits"));
+        // the selected history. With reds, the committed score already fails
+        // before the expected-bits check because the paths differ in length.
+        let switched = study.replay(&rows, 64 - p);
+        if probe.red {
+            assert_eq!(switched, Err("score"));
+        } else {
+            assert_eq!(switched, Err("unexpected bits"));
+        }
         let mut missing = rows.clone();
         missing.remove(side_start);
         assert_eq!(study.replay(&missing, p), Err("missing parent"));

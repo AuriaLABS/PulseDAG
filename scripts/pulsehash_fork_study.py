@@ -35,7 +35,7 @@ def profile(control):
     return identity.identity("study-testnet", 3, START, spec)
 
 
-def run(control, precision):
+def run(control, precision, red):
     pins = profile(control)
     chain, root = pins["chain"], pins["genesis"]
     matrix = None if control else oracle.chain_matrix(chain)
@@ -43,11 +43,8 @@ def run(control, precision):
     paths = {root: [root]}
     transcript = hashlib.sha256()
     rows = []
-    credited = 0
-    exact = Fraction()
 
     def add(parents, selected, height, elapsed_ns, score):
-        nonlocal credited, exact
         history = paths[selected][-20:]
         delta = records[selected]["timestamp_ns"] - records[history[0]]["timestamp_ns"]
         mean = delta // (len(history) - 1) if len(history) > 1 else TICK
@@ -67,27 +64,40 @@ def run(control, precision):
         records[block] = header
         rows.append([bits, nonce])
         paths[block] = paths[selected] + [block]
-        # All four fork blocks are blue at K=3 in this fixed topology.
-        credited += credit(bits, precision)
-        exact += Fraction(1 << 256, target(bits) + 1)
         return block
 
     tips = []
-    for step in (TICK // 2, TICK):
-        first = add([root], root, 1, step, 1)
-        tips.append(add([first], first, 2, 2 * step, 2))
+    lengths = (5, 8) if red else (2, 2)
+    for step, length in zip((TICK // 2, TICK), lengths):
+        tip = root
+        for height in range(1, length + 1):
+            tip = add([tip], tip, height, height * step, height)
+        tips.append(tip)
 
     def weight(tip):
         return sum(credit(records[b]["difficulty"], precision) for b in paths[tip][1:])
 
-    # The tips have equal height and score. Lowest block ID breaks a work tie.
-    best = min(tips, key=lambda tip: (-weight(tip), tip))
-    tip = add(tips, best, 3, 3 * TICK, 5)
-    for height in range(4, 31):
-        tip = add([tip], tip, height, height * TICK, height + 2)
-    if len(rows) != 32 or not 0 <= exact * (1 << precision) - credited < 32:
+    best = min(tips, key=lambda tip: (-weight(tip), -len(paths[tip]), tip))
+    # K=3. In the 2+2 case each side block is incomparable to two selected
+    # blocks. In the 5+8 case even the shorter path already exceeds K.
+    score = len(paths[best]) if red else sum(lengths) + 1
+    height = max(lengths) + 1
+    tip = add(tips, best, height, height * TICK, score)
+    for _ in range(31 - sum(lengths)):
+        height += 1
+        score += 1
+        tip = add([tip], tip, height, height * TICK, score)
+    included = paths[tip][1:] if red else [b for b in records if b != root]
+    credited = sum(credit(records[b]["difficulty"], precision) for b in included)
+    exact = sum(Fraction(1 << 256, target(records[b]["difficulty"]) + 1) for b in included)
+    expected_score = 32
+    if red:
+        expected_score = 24 if precision else 27
+    if len(included) != score or score != expected_score:
+        raise ValueError("unexpected credited block count")
+    if len(rows) != 32 or not 0 <= exact * (1 << precision) - credited < score:
         raise ValueError("unexpected work truncation")
-    return dict(control=control, fraction_bits=precision, chain=chain, genesis=root,
+    return dict(control=control, red=red, fraction_bits=precision, chain=chain, genesis=root,
                 tips=tips, weights=[str(weight(tip)) for tip in tips], selected=best,
                 bits_nonce=rows, tip=tip, total=str(credited), transcript=transcript.hexdigest())
 
@@ -117,14 +127,17 @@ def check_precision():
 
 def study():
     check_precision()
-    cases = [run(control, p) for control in (False, True) for p in (0, 64)]
-    for plain, scaled in ((cases[0], cases[1]), (cases[2], cases[3])):
-        if not (plain["tips"] == scaled["tips"] and plain["weights"] == ["4", "4"]
+    cases = [run(control, p, red) for red in (False, True)
+             for control in (False, True) for p in (0, 64)]
+    for plain, scaled in zip(cases[::2], cases[1::2]):
+        expected = ["14", "16"] if plain["red"] else ["4", "4"]
+        if not (plain["tips"] == scaled["tips"] and plain["weights"] == expected
+                and plain["selected"] == plain["tips"][1]
                 and scaled["selected"] == scaled["tips"][0]
                 and int(scaled["weights"][0]) > int(scaled["weights"][1])):
             raise ValueError("fork prefix or work precision mismatch")
-    if cases[0]["chain"] == cases[2]["chain"] or cases[0]["selected"] == cases[1]["selected"]:
-        raise ValueError("missing domain separation or original tie")
+    if cases[0]["chain"] == cases[2]["chain"]:
+        raise ValueError("missing domain separation")
     return cases
 
 
@@ -139,8 +152,9 @@ def main():
     for row in cases:
         winner = (250, 500)[row["tips"].index(row["selected"])]
         name = "SHAKE24" if row["control"] else "matrix"
+        merge = 13 if row["red"] else 4
         print(f"PASS {name} fraction={row['fraction_bits']} winner={winner}ms "
-              f"merge_bits={row['bits_nonce'][4][0]:#010x} tip={row['tip']}")
+              f"red={row['red']} merge_bits={row['bits_nonce'][merge][0]:#010x} tip={row['tip']}")
 
 
 if __name__ == "__main__":
