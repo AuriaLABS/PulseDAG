@@ -169,13 +169,18 @@ fn rank_mod_p(matrix: &Matrix) -> usize {
 /// the bound fails closed instead of looping.
 pub const PULSEHASH_V1_MAX_MATRIX_ATTEMPTS: u32 = 16;
 
-/// Chain identifiers accepted for the matrix seed: 1 to 64 bytes, the same bound
-/// as the v3 chain binding (`MAX_CHAIN_ID_BYTES_V3`).
+/// Study labels fit the v3 transaction binding and both checkpoint grammars.
+/// The generic v3 header accepts a wider set. Do not widen this profile with it.
 pub const PULSEHASH_V1_MAX_CHAIN_ID_BYTES: usize = 64;
+
+fn valid_study_id(id: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':');
+    !id.is_empty() && id.len() <= PULSEHASH_V1_MAX_CHAIN_ID_BYTES && id.bytes().all(valid)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PulseHashV1Error {
-    /// Empty or longer than `PULSEHASH_V1_MAX_CHAIN_ID_BYTES`.
+    /// Outside the bounded ASCII study profile.
     InvalidChainId,
     /// No full-rank matrix within `PULSEHASH_V1_MAX_MATRIX_ATTEMPTS` draws.
     MatrixNotFound,
@@ -214,10 +219,10 @@ impl PulseHashV1Chain {
     }
 
     fn with_attempt_bound(chain_id: &str, max_attempts: u32) -> Result<Self, PulseHashV1Error> {
-        let id = chain_id.as_bytes();
-        if id.is_empty() || id.len() > PULSEHASH_V1_MAX_CHAIN_ID_BYTES {
+        if !valid_study_id(chain_id) {
             return Err(PulseHashV1Error::InvalidChainId);
         }
+        let id = chain_id.as_bytes();
         // Lossless: the length is at most 64.
         let mut msg = Vec::with_capacity(MATRIX_LABEL.len() + 4 + id.len());
         msg.extend_from_slice(MATRIX_LABEL);
@@ -937,12 +942,7 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-study/v1";
-        if network.is_empty()
-            || network.len() > 64
-            || !network.bytes().all(|b| b.is_ascii_graphic())
-            || recipe.is_empty()
-            || recipe.len() > 8192
-        {
+        if !valid_study_id(network) || recipe.is_empty() || recipe.len() > 8192 {
             return None;
         }
         let mut h = Sha256::new();
@@ -1058,6 +1058,152 @@ mod tests {
                 &genesis.hash,
             )
             .is_err());
+        }
+    }
+
+    #[test]
+    fn study_labels_have_one_profile_for_matrix_and_commitment() {
+        use crate::tx_v3::MAX_CHAIN_ID_BYTES_V3;
+
+        assert_eq!(PULSEHASH_V1_MAX_CHAIN_ID_BYTES, MAX_CHAIN_ID_BYTES_V3);
+        let valid = |id: &str| study_network_commitment(id, [1; 32], [2; 32], b"x").is_some();
+        for label in ["a", "Z9-_.:", &"x".repeat(64)] {
+            assert!(valid(label));
+            assert!(PulseHashV1Chain::new(label).is_ok());
+        }
+        let long = "x".repeat(65);
+        for id in ["", &long, "a b", "a\0", "é", "a/b", "a\n", "a\x7f", "!"] {
+            assert!(!valid(id));
+            // No draws allowed. Invalid inputs must fail before matrix generation.
+            let error = PulseHashV1Chain::with_attempt_bound(id, 0).err();
+            assert_eq!(error, Some(PulseHashV1Error::InvalidChainId));
+        }
+        assert!(study_network_commitment("a", [1; 32], [2; 32], &[0; 8192]).is_some());
+    }
+
+    fn study_config(k: u32) -> Option<Vec<u8>> {
+        use crate::{
+            monetary_v3::PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3,
+            native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
+            protocol::BLOCK_HEADER_VERSION_V3,
+            retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS},
+            retarget_v3::{PRODUCTION_V3_MAX_FUTURE_DRIFT_NS, PRODUCTION_V3_RETARGET_WINDOW},
+        };
+
+        if k as usize > MAX_DORMANT_V3_DAG_HEADERS {
+            return None;
+        }
+        let mut out = b"PulseDAG/PulseHash/config-study/v1".to_vec();
+        out.extend_from_slice(&BLOCK_HEADER_VERSION_V3.to_le_bytes());
+        out.extend_from_slice(&CONSENSUS_MIN_TARGET_BITS.to_le_bytes());
+        out.extend_from_slice(&CONSENSUS_POW_LIMIT_BITS.to_le_bytes());
+        out.extend_from_slice(&PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3.to_le_bytes());
+        out.extend_from_slice(&(PRODUCTION_V3_RETARGET_WINDOW as u32).to_le_bytes());
+        out.extend_from_slice(&PRODUCTION_V3_MAX_FUTURE_DRIFT_NS.to_le_bytes());
+        out.extend_from_slice(&k.to_le_bytes());
+        Some(out)
+    }
+
+    fn identity_vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_identity_vectors.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn study_reproduces_config_genesis_and_transaction_binding() {
+        use crate::{
+            genesis_v3::{
+                dormant_native_genesis_envelope_v3_ns, verify_dormant_native_genesis_freeze_v3_ns,
+            },
+            header_v3::canonical_block_header_bytes_v3,
+            tx_v3::ChainBindingV3,
+        };
+        use sha2::{Digest, Sha256};
+
+        let data = identity_vectors();
+        let profile = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+        let spec: [u8; 32] = Sha256::digest(profile.replace("\r\n", "\n").as_bytes()).into();
+        assert_eq!(hex::encode(spec), data["spec_sha256"].as_str().unwrap());
+        assert!(study_config(129).is_none());
+        let rows = data["identities"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let label = row["label"].as_str().unwrap();
+            let time = row["time_ns"].as_str().unwrap().parse().unwrap();
+            let k = u32::try_from(row["trial_k"].as_u64().unwrap()).unwrap();
+            let config = study_config(k).unwrap();
+            assert_eq!(hex::encode(&config), row["config_hex"].as_str().unwrap());
+            let hash: [u8; 32] = Sha256::digest(&config).into();
+            assert_eq!(hex::encode(hash), row["config_sha256"].as_str().unwrap());
+
+            let initial = dormant_native_genesis_envelope_v3_ns(label, time).unwrap();
+            let recipe = canonical_block_header_bytes_v3(&initial.header, label).unwrap();
+            let chain = study_network_commitment(label, spec, hash, &recipe).unwrap();
+            assert_eq!(chain, row["chain"].as_str().unwrap());
+            let genesis = dormant_native_genesis_envelope_v3_ns(&chain, time).unwrap();
+            let pin = row["genesis"].as_str().unwrap();
+            verify_dormant_native_genesis_freeze_v3_ns(&genesis, &chain, time, pin).unwrap();
+            let raw = hex::decode(pin).unwrap().try_into().unwrap();
+            let binding = ChainBindingV3::new(chain.clone(), raw).unwrap();
+            assert_eq!(binding.chain_id(), chain);
+            assert_eq!(hex::encode(binding.genesis_hash()), genesis.hash);
+        }
+    }
+
+    #[test]
+    fn study_work_cannot_replace_genesis_ancestry_or_expected_bits() {
+        use std::collections::BTreeMap;
+
+        use crate::{
+            genesis_v3::dormant_native_genesis_envelope_v3_ns,
+            header_v3::BlockHeaderV3,
+            native_ghostdag_policy_candidate_v3::derive_dormant_native_v3_ghostdag_trial as trial,
+            pow::{compare_pow_hash_to_target, target_from_bits},
+            pow_v3::v3_pow_preimage_bytes,
+            retarget_context_v3::expected_difficulty_for_selected_parent_v3_ns as retarget,
+        };
+
+        let data = identity_vectors();
+        let local = &data["identities"][0];
+        let chain = local["chain"].as_str().unwrap();
+        let time = local["time_ns"].as_str().unwrap().parse().unwrap();
+        let k = usize::try_from(local["trial_k"].as_u64().unwrap()).unwrap();
+        let genesis = dormant_native_genesis_envelope_v3_ns(chain, time).unwrap();
+        let tip = genesis.hash;
+        assert_eq!(tip, local["genesis"].as_str().unwrap());
+        let headers = BTreeMap::from([(tip.clone(), genesis.header)]);
+        let ctx = PulseHashV1Chain::new(chain).unwrap();
+        let children = data["children"].as_array().unwrap();
+        assert_eq!(children.len(), 3);
+        for probe in children {
+            let h: BlockHeaderV3 = serde_json::from_value(probe["header"].clone()).unwrap();
+            let name = probe["name"].as_str().unwrap();
+            let pre = v3_pow_preimage_bytes(&h, chain).unwrap();
+            let digest = ctx.template(&pre).hash_nonce(h.nonce);
+            assert_eq!(digest, ctx.digest(&pre, h.nonce));
+            assert_eq!(hex::encode(digest), probe["digest"].as_str().unwrap());
+            let target = target_from_bits(h.difficulty);
+            assert!(compare_pow_hash_to_target(&digest, &target));
+
+            // Only genesis is in the parent DAG. No non-genesis KHeavyHash proof
+            // is consumed and the child is never inserted into the DAG.
+            let dag = trial(chain, time, &tip, &h.parents, &headers, k);
+            if name == "foreign-parent" {
+                assert!(dag.is_err());
+                continue;
+            }
+            let dag = dag.unwrap();
+            let meta = &dag.blocks[&tip];
+            assert_eq!(meta.blue_work.decimal(), "0");
+            let selected = BTreeMap::from([(tip.clone(), meta.selected_parent.clone())]);
+            let decision = retarget(chain, &tip, &headers, &selected).unwrap();
+            match name {
+                "local" => assert_eq!(h.difficulty, decision.expected_bits),
+                "wrong-bits" => assert_ne!(h.difficulty, decision.expected_bits),
+                _ => panic!("unexpected first-child probe"),
+            }
         }
     }
 }

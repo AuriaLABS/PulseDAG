@@ -24,6 +24,15 @@ RC = [
 ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61],
        [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
 RATE = 136
+MAX_MATRIX_ATTEMPTS = 16
+
+
+def study_id(label):
+    """Intersection of the candidate, v3 signing and checkpoint alphabets."""
+    if (not isinstance(label, str) or not 1 <= len(label) <= 64
+            or not label.isascii() or not all(c.isalnum() or c in "-_.:" for c in label)):
+        raise ValueError("invalid study identifier")
+    return label.encode("ascii")
 
 
 def rol(v, n):
@@ -102,10 +111,10 @@ def rank_mod_p(m, p=65521):
 
 
 def chain_matrix(chain_id):
-    cid = chain_id.encode()
+    cid = study_id(chain_id)
     seed = turboshake256(0x10, b"PulseDAG/PulseHash/v1.1/matrix" + len(cid).to_bytes(4, "little") + cid, 32)
     rng = xoshiro256pp(seed)
-    while True:
+    for _attempt in range(MAX_MATRIX_ATTEMPTS):
         m = []
         for _ in range(64):
             row = []
@@ -115,6 +124,7 @@ def chain_matrix(chain_id):
             m.append(row)
         if rank_mod_p(m) == 64:
             return m
+    raise ValueError("no full-rank matrix within the study bound")
 
 
 def digest(matrix, pre_pow_bytes, nonce):
@@ -204,6 +214,7 @@ def _header_encoder():
 def evaluate_header(enc, matrix, header, chain_id, target_hex):
     """Consensus-style check: shape/encoding gate, then digest <= target."""
     try:
+        study_id(chain_id)
         pre = enc.canonical_header(header, chain_id, include_nonce=False)
     except ValueError as exc:
         return {"accepted": False, "reason": f"header rejected: {exc}"}

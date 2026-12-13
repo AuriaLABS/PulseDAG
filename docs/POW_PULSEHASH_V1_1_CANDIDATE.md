@@ -52,7 +52,7 @@ digest = TS256(0x13, X, 32)
 
 ## Genesis / chain binding (noncircular)
 
-- The matrix seed depends only on `chain_id` (1 to 64 bytes, the v3 chain-binding bound), which is fixed
+- The matrix seed depends only on `chain_id` (1 to 64 ASCII bytes from `[A-Za-z0-9._:-]`), which is fixed
   before genesis exists. The chain context is built once from the locally pinned identity and is never
   rebuilt from peer data; construction fails closed on an invalid id or after 16 singular draws.
 - `pre_pow_bytes` already binds `chain_id`, parents, roots, timestamp, difficulty, blue score and height.
@@ -62,7 +62,7 @@ digest = TS256(0x13, X, 32)
   *Chain identity* below), not from PoW.
 - `chain_id` alone does not distinguish two genesis or configuration identities that share it; that
   separation also comes from the chain-bound genesis and ancestry, and is an open freeze item.
-- No field depends on the genesis hash, so the genesis block can be mined without circularity.
+- The dormant genesis is deterministic and unmined. The [identity study](POW_PULSEHASH_IDENTITY_STUDY.md) commits its recipe before computing the final hash.
 
 ## Why one matrix per chain (v1 to v1.1)
 
@@ -115,8 +115,8 @@ by up to 2x between runs, so only ratios within one run are meaningful.
   KHeavyHash (~40 to 60 us) and below hybrid signature verification (~177 us), which dominates.
 - **Energy:** the matrix makes each hash ~1.3x to 1.6x more expensive in CPU time, but network energy is
   set by economics (reward x price), not by the cost of one hash: difficulty absorbs any per-hash change.
-  Removing the matrix would not lower network energy. It would lower the hardware and energy needed to
-  *verify*, and remove the 4-bit matrix and quantization from the cryptanalysis surface (#1631 review item 3).
+  The effect on network energy is unknown. Removing the matrix reduces measured CPU time for
+  verification and removes the 4-bit matrix and quantization from the cryptanalysis surface (#1631 review item 3).
 - **What the matrix does not buy:** ASIC resistance and CPU fairness, the only usual reasons for a
   matrix stage, were explicitly not selected as objectives.
 
@@ -193,7 +193,7 @@ x86-64 and ARM64 runners and archives the output.
 ## Known trade-offs and open items
 
 - Favors efficient specialized hardware long term; CPU competitiveness is strongest at launch only.
-- No existing hardware or rental market at launch removes the KHeavyHash rented-hash risk.
+- Availability and concentration of specialized hardware and rented hash power remain unmeasured.
 - Quantum search (PQ-13): Grover gives the same quadratic speedup for any hash-based PoW; no claim made.
-- Open: independent implementation and vectors; external review of the construction; GPU kernels and
+- Open: full cross-implementation coverage and review of the vectors; external review of the construction; GPU kernels and
   measured GPU hashrate; work/blue-work and retarget integration per the POW-01 order.
