@@ -12,8 +12,9 @@ use crate::{
     ml_dsa_65,
     native_v3_checkpoint_external_signature::{
         dormant_native_v3_hybrid_checkpoint_preimage as preimage,
-        NativeV3ExternallyTrustedHybridCheckpointPin as Pin, NativeV3HybridCheckpointClaim as Claim,
-        NativeV3HybridCheckpointPayload as Payload, NativeV3HybridCheckpointSigner as Signer,
+        NativeV3ExternallyTrustedHybridCheckpointPin as Pin,
+        NativeV3HybridCheckpointClaim as Claim, NativeV3HybridCheckpointPayload as Payload,
+        NativeV3HybridCheckpointSigner as Signer,
         NativeV3PreviousAuthenticatedPosition as Position,
     },
     native_v3_checkpoint_snapshot_bytes_trial as snapshot,
@@ -386,7 +387,10 @@ fn mixed_colors_match_independent_pins_and_require_all_side_proofs() {
         let merge = &trial.blocks[&blocks[8].hash];
         assert_eq!(merge.selected_parent.as_ref(), Some(&blocks[4].hash));
         assert_eq!(merge.merge_blues, [blocks[5].hash.clone()]);
-        assert_eq!(merge.merge_reds, [blocks[6].hash.clone(), blocks[7].hash.clone()]);
+        assert_eq!(
+            merge.merge_reds,
+            [blocks[6].hash.clone(), blocks[7].hash.clone()]
+        );
         assert_eq!(merge.blue_score, 7);
         let last = &trial.blocks[&case.tip];
         assert_eq!(last.blue_score, 30);
@@ -456,7 +460,15 @@ fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
         recovered[16..].sort_by_key(|b| b.header.height);
         assert_eq!(verify(&local, &recovered).unwrap(), expected);
         let resumed = advance(&local, mid, &recovered[16..]).unwrap();
-        assert_eq!(resumed, final_view);
+        assert_eq!(resumed.len(), final_view.len());
+        for (outpoint, coin) in &resumed {
+            let other = &final_view[outpoint];
+            assert_eq!(coin.outpoint, other.outpoint);
+            assert_eq!(coin.address, other.address);
+            assert_eq!(coin.amount, other.amount);
+            assert_eq!(coin.coinbase, other.coinbase);
+            assert_eq!(coin.height, other.height);
+        }
         assert_eq!(root(&resumed), case.state);
 
         let prior = Some(claim.payload.position);
@@ -532,7 +544,8 @@ fn valid_proofs_and_witness_roots_do_not_authorize_invalid_spends_or_state() {
             last.hash = local.mine(&mut last.header);
             verify(&local, &rows).unwrap();
             let reason = if mutation == 2 { "state" } else { "spend" };
-            assert_eq!(advance(&local, local.opening.clone(), &rows), Err(reason));
+            let result = advance(&local, local.opening.clone(), &rows);
+            assert_eq!(result.unwrap_err(), reason);
         }
     }
 }
