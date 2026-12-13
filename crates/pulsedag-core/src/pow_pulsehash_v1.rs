@@ -926,4 +926,139 @@ mod tests {
             );
         }
     }
+
+    // Identity study only. No public API or runtime consumer.
+    fn study_network_commitment(
+        network: &str,
+        algorithm_spec: [u8; 32],
+        config: [u8; 32],
+        recipe: &[u8],
+    ) -> Option<String> {
+        use sha2::{Digest, Sha256};
+
+        const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-study/v1";
+        if network.is_empty()
+            || network.len() > 64
+            || !network.bytes().all(|b| b.is_ascii_graphic())
+            || recipe.is_empty()
+            || recipe.len() > 8192
+        {
+            return None;
+        }
+        let mut h = Sha256::new();
+        let field = |h: &mut Sha256, value: &[u8]| {
+            Digest::update(h, (value.len() as u32).to_le_bytes());
+            Digest::update(h, value);
+        };
+        field(&mut h, DOMAIN);
+        field(&mut h, network.as_bytes());
+        Digest::update(&mut h, algorithm_spec);
+        Digest::update(&mut h, config);
+        field(&mut h, recipe);
+        Some(hex::encode(h.finalize()))
+    }
+
+    #[test]
+    fn pre_genesis_commitment_matches_independent_sha256_pins() {
+        let cases = [
+            (
+                "study-testnet",
+                17,
+                34,
+                b"synthetic-genesis-recipe".as_slice(),
+                "b025a9b39a84657d6cc100493c96cd677955b52d11e8eb606a9740a8610228a0",
+            ),
+            (
+                "study-mainnet",
+                17,
+                34,
+                b"synthetic-genesis-recipe".as_slice(),
+                "dc9ea6a1f1481a4c0305759340de4e6843d5fdb45440d0671d46a2020a9b5c4e",
+            ),
+            (
+                "study-testnet",
+                18,
+                34,
+                b"synthetic-genesis-recipe".as_slice(),
+                "92a5c43ad932e59933fdaf42f03561d070077d57e36b68029f32cab10ba4043c",
+            ),
+            (
+                "study-testnet",
+                17,
+                35,
+                b"synthetic-genesis-recipe".as_slice(),
+                "bba206d903f035f919dbb86de317d734e43be4f13d958c2228c5ebd2d448d2a9",
+            ),
+            (
+                "study-testnet",
+                17,
+                34,
+                b"synthetic-genesis-recipe!".as_slice(),
+                "8bf540a044923c753d09dbab8e8f64fd5e8cf6dfe5d7d80acc527766ad9d38d0",
+            ),
+        ];
+        for (network, algorithm, config, recipe, pin) in cases {
+            assert_eq!(
+                study_network_commitment(network, [algorithm; 32], [config; 32], recipe)
+                    .as_deref(),
+                Some(pin)
+            );
+        }
+        for network in ["", "has space", "é", &"x".repeat(65)] {
+            assert!(study_network_commitment(network, [17; 32], [34; 32], b"x").is_none());
+        }
+        for recipe in [b"".as_slice(), &[0_u8; 8193]] {
+            assert!(study_network_commitment("study-testnet", [17; 32], [34; 32], recipe)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn pre_genesis_commitment_binds_real_dormant_genesis_without_cycle() {
+        use crate::{
+            genesis_v3::{
+                dormant_native_genesis_envelope_v3_ns,
+                verify_dormant_native_genesis_freeze_v3_ns,
+            },
+            header_v3::canonical_block_header_bytes_v3,
+        };
+
+        // Synthetic study timestamps, not a launch freeze.
+        let make = |network: &str, algorithm: u8, config: u8, time: u64| {
+            let recipe = dormant_native_genesis_envelope_v3_ns(network, time).unwrap();
+            let bytes = canonical_block_header_bytes_v3(&recipe.header, network).unwrap();
+            let chain =
+                study_network_commitment(network, [algorithm; 32], [config; 32], &bytes).unwrap();
+            let genesis = dormant_native_genesis_envelope_v3_ns(&chain, time).unwrap();
+            assert!(genesis.transactions.is_empty());
+            assert_eq!(genesis.header.nonce, 0);
+            assert_eq!(genesis.header, recipe.header);
+            assert_eq!(chain.len(), 64);
+            assert!(PulseHashV1Chain::new(&chain).is_ok());
+            verify_dormant_native_genesis_freeze_v3_ns(&genesis, &chain, time, &genesis.hash)
+                .unwrap();
+            (chain, genesis)
+        };
+        let time = 1_800_000_000_000_000_001;
+        let (chain, genesis) = make("study-testnet", 17, 34, time);
+        let (same_chain, same_genesis) = make("study-testnet", 17, 34, time);
+        assert_eq!(chain, same_chain);
+        assert_eq!(genesis.hash, same_genesis.hash);
+        for (other_chain, other_genesis) in [
+            make("study-mainnet", 17, 34, time),
+            make("study-testnet", 18, 34, time),
+            make("study-testnet", 17, 35, time),
+            make("study-testnet", 17, 34, time + 1),
+        ] {
+            assert_ne!(chain, other_chain);
+            assert_ne!(genesis.hash, other_genesis.hash);
+            assert!(verify_dormant_native_genesis_freeze_v3_ns(
+                &other_genesis,
+                &chain,
+                time,
+                &genesis.hash,
+            )
+            .is_err());
+        }
+    }
 }

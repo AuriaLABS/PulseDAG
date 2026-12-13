@@ -15,6 +15,7 @@ on:
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/pulsehash_matrix_controls.py"
       - "scripts/pulsehash_round_study.mjs"
+      - "scripts/pulsehash_identity_study.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"
@@ -69,6 +70,11 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pulsehash_round_study.mjs | tee ci-evidence/pulsehash/round-study.txt
+
+      - name: Independent pre-genesis framing vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_identity_study.py | tee ci-evidence/pulsehash/identity-study.txt
 
       - name: Rust vector tests
         run: |
