@@ -13,6 +13,8 @@ on:
       - "crates/pulsedag-core/src/retarget.rs"
       - "docs/fixtures/pulsehash_v1_1_*.json"
       - "scripts/pulsehash_v1_1_oracle.py"
+      - "scripts/pulsehash_matrix_controls.py"
+      - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"
       - ".github/workflows/pow-pulsehash-candidate.yml"
   workflow_dispatch:
@@ -55,6 +57,11 @@ jobs:
             --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json \
             --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
             | tee ci-evidence/pulsehash/oracle.txt
+
+      - name: Matrix-free diagnostic vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_matrix_controls.py | tee ci-evidence/pulsehash/matrix-controls.txt
 
       - name: Rust vector tests
         run: |
