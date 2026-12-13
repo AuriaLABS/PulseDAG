@@ -999,8 +999,7 @@ mod tests {
         ];
         for (network, algorithm, config, recipe, pin) in cases {
             assert_eq!(
-                study_network_commitment(network, [algorithm; 32], [config; 32], recipe)
-                    .as_deref(),
+                study_network_commitment(network, [algorithm; 32], [config; 32], recipe).as_deref(),
                 Some(pin)
             );
         }
@@ -1008,8 +1007,9 @@ mod tests {
             assert!(study_network_commitment(network, [17; 32], [34; 32], b"x").is_none());
         }
         for recipe in [b"".as_slice(), &[0_u8; 8193]] {
-            assert!(study_network_commitment("study-testnet", [17; 32], [34; 32], recipe)
-                .is_none());
+            assert!(
+                study_network_commitment("study-testnet", [17; 32], [34; 32], recipe).is_none()
+            );
         }
     }
 
@@ -1017,8 +1017,7 @@ mod tests {
     fn pre_genesis_commitment_binds_real_dormant_genesis_without_cycle() {
         use crate::{
             genesis_v3::{
-                dormant_native_genesis_envelope_v3_ns,
-                verify_dormant_native_genesis_freeze_v3_ns,
+                dormant_native_genesis_envelope_v3_ns, verify_dormant_native_genesis_freeze_v3_ns,
             },
             header_v3::canonical_block_header_bytes_v3,
         };
