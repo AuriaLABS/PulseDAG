@@ -831,4 +831,99 @@ mod tests {
         println!("BENCH verify   ns/hdr  : pulsehash {ph_verify:.0} | kheavyhash {kh_verify:.0} | speedup {:.1}x", kh_verify / ph_verify);
         println!("BENCH chain build ns   : {chain_build:.0} (once at startup)");
     }
+
+    // Research-only fair comparison: identical framing and same Rust crypto
+    // crate for both XOFs, rather than optimized Turbo vs generic SHAKE.
+    const ROUND_STUDY_LABEL: &[u8] = b"PulseDAG/PulseHash/round-study/v1";
+
+    fn round_study_xof(full: bool, stage: u8, message: &[u8]) -> [u8; 32] {
+        let mut out = [0_u8; 32];
+        if full {
+            let mut h = sha3::Shake256::default();
+            h.update(ROUND_STUDY_LABEL);
+            h.update(&[stage]);
+            h.update(message);
+            h.finalize_xof().read(&mut out);
+        } else {
+            let mut h = TurboShake256::from_core(TurboShake256Core::new(0x1f));
+            h.update(ROUND_STUDY_LABEL);
+            h.update(&[stage]);
+            h.update(message);
+            h.finalize_xof().read(&mut out);
+        }
+        out
+    }
+
+    fn round_study_nonce(full: bool, prehash: &[u8; 32], nonce: u64) -> [u8; 32] {
+        let mut input = [0_u8; 40];
+        input[..32].copy_from_slice(prehash);
+        input[32..].copy_from_slice(&nonce.to_le_bytes());
+        round_study_xof(full, 2, &input)
+    }
+
+    #[test]
+    fn round_study_matches_independent_js_pins() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_round_study_vectors.json"
+        ))
+        .unwrap();
+        let rows = fixture["vectors"].as_array().unwrap();
+        assert_eq!(rows.len(), 10);
+        for row in rows {
+            let pre = hex::decode(row["pre_pow_hex"].as_str().unwrap()).unwrap();
+            let nonce: u64 = row["nonce"].as_str().unwrap().parse().unwrap();
+            for (full, key) in [(false, "turbo12"), (true, "shake24")] {
+                let p = round_study_xof(full, 1, &pre);
+                let a = round_study_nonce(full, &p, nonce);
+                let b = round_study_xof(full, 3, &a);
+                for (value, field) in [(p, "prehash"), (a, "nonce_stage"), (b, "two_stage")] {
+                    assert_eq!(hex::encode(value), row[key][field].as_str().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "informational release benchmark; run serially"]
+    fn bench_round_study_same_crate() {
+        use std::{hint::black_box, time::Instant};
+
+        const HASHES: u64 = 100_000;
+        const HEADERS: usize = 10_000;
+        const ROUNDS: usize = 5;
+        let mut mining = [Vec::new(), Vec::new()];
+        let mut verify = [Vec::new(), Vec::new()];
+        let pre = [7_u8; 150];
+        for round in 0..ROUNDS {
+            for i in 0..2 {
+                let m = (round + i) % 2;
+                let full = m == 1;
+                let p = round_study_xof(full, 1, &pre);
+                let start = Instant::now();
+                for n in 0..HASHES {
+                    let a = round_study_nonce(full, &p, black_box(n));
+                    black_box(round_study_xof(full, 3, &a));
+                }
+                mining[m].push(start.elapsed().as_nanos() as f64 / HASHES as f64);
+                let start = Instant::now();
+                for n in 0..HEADERS {
+                    let mut header = pre;
+                    header[..8].copy_from_slice(&(n as u64).to_le_bytes());
+                    let p = round_study_xof(full, 1, black_box(&header));
+                    let a = round_study_nonce(full, &p, 7);
+                    black_box(round_study_xof(full, 3, &a));
+                }
+                verify[m].push(start.elapsed().as_nanos() as f64 / HEADERS as f64);
+            }
+        }
+        for (m, name) in ["TurboSHAKE256-12", "SHAKE256-24"].iter().enumerate() {
+            mining[m].sort_by(f64::total_cmp);
+            verify[m].sort_by(f64::total_cmp);
+            println!(
+                "BENCH round-study {name}: {:.1} ns/hash | {:.1} ns/header (median)",
+                mining[m][ROUNDS / 2],
+                verify[m][ROUNDS / 2]
+            );
+        }
+    }
 }
