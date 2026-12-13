@@ -92,7 +92,31 @@ def run(control, precision):
                 bits_nonce=rows, tip=tip, total=str(credited), transcript=transcript.hexdigest())
 
 
+def check_precision():
+    # The 23-bit mantissa and the current PoW limit make 22 fraction
+    # bits sufficient per target. Include the transitions between exponents.
+    easy = oracle.POW_LIMIT_BITS
+    if credit(easy - 1, 21) != credit(easy - 2, 21):
+        raise ValueError("missing 21-bit counterexample")
+    pairs = [(easy - 2, easy - 1), (easy - 1, easy)]
+    for exponent in range(4, 33):
+        pairs.append((((exponent - 1) << 24) | 0x7fffff, (exponent << 24) | 0x008000))
+    for hard, soft in pairs:
+        if credit(hard, 22) <= credit(soft, 22):
+            raise ValueError("target separation failed")
+
+    # Arithmetic only. No claim these target sequences follow a retarget path.
+    bits = [0x207ffff8 - i for i in range(4)]
+    scaled = [credit(b, 64) for b in bits]
+    exact = [Fraction(1 << 256, target(b) + 1) for b in bits]
+    if scaled[0] + 3 * scaled[2] != 3 * scaled[1] + scaled[3]:
+        raise ValueError("missing scaled aggregate tie")
+    if exact[0] + 3 * exact[2] >= 3 * exact[1] + exact[3]:
+        raise ValueError("aggregate tie must have unequal exact sums")
+
+
 def study():
+    check_precision()
     cases = [run(control, p) for control in (False, True) for p in (0, 64)]
     for plain, scaled in ((cases[0], cases[1]), (cases[2], cases[3])):
         if not (plain["tips"] == scaled["tips"] and plain["weights"] == ["4", "4"]
@@ -111,6 +135,7 @@ def main():
         return
     if sys.argv[1:] or cases != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("fork study mismatch")
+    print("PASS 31 compact pairs, 21-bit counterexample and 64-bit aggregate tie")
     for row in cases:
         winner = (250, 500)[row["tips"].index(row["selected"])]
         name = "SHAKE24" if row["control"] else "matrix"

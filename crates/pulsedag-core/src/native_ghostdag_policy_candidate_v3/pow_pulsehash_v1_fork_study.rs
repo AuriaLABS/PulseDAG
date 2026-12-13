@@ -92,6 +92,25 @@ fn precision_limits_and_carry_are_exact() {
     }
 }
 
+// Four canonical target credits per sum. Python checks the strict order
+// using exact fractions. This arithmetic example is not an admitted fork.
+#[test]
+fn scaled_aggregate_still_needs_a_tie_rule() {
+    fn sum(a: u32, b: u32) -> CandidateWork512 {
+        let mut total = scaled_work(a).unwrap();
+        let other = scaled_work(b).unwrap();
+        for _ in 0..3 {
+            total = total.checked_add(other).unwrap();
+        }
+        total
+    }
+
+    let left = sum(0x207f_fff8, 0x207f_fff6);
+    let right = sum(0x207f_fff5, 0x207f_fff7);
+    assert_eq!(left, right);
+    assert_eq!(left.decimal(), "147574119715634675930");
+}
+
 struct Study {
     chain: String,
     root: String,

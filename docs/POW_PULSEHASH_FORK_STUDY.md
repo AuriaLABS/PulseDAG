@@ -37,6 +37,30 @@ checked 512-bit addition and unsigned division. The bound does not eliminate eve
 possible tie. The existing deterministic tie rules are retained. The extra 64 division
 steps are per credited block, outside nonce search. End-to-end overhead is unmeasured.
 
+## How much precision is needed?
+
+Under the current canonical compact encoding, **22 fractional bits suffice to
+distinguish every individual target**. This bound depends on the present PoW limit.
+For any two valid targets A < B, the 23-bit mantissa implies
+`B − A >= B / 2^23`. Within one exponent this follows from a single mantissa step.
+At an exponent change, the last lower mantissa is 0x7fffff and the next is
+0x008000 with a factor of 256, giving the same relative bound. Small integral
+targets up to 0x7fffff differ by at least 1.
+
+With `W(T) = 2^256 / (T+1)`, the limit ensures W(B) > 2. Since A+1 <= B,
+`W(A) − W(B) = W(B) × (B−A)/(A+1) > 2^−22`. Scaling by 2^22 before flooring thus
+separates adjacent targets. With 21 bits, 0x207ffffe and 0x207ffffd both yield
+4,194,305 units. The Python check exercises that counterexample and 31 boundary pairs.
+
+**Sums can still tie.** Let q(i) be the scaled 64-bit-fraction credit for
+compact bits `0x207ffff8 − i`. Both q(0)+3q(2) and 3q(1)+q(3) equal
+147574119715634675930. The second exact rational sum is slightly larger.
+Both implementations check the tie. Only Python computes the exact fractions.
+These are mathematical sums of canonical credits, without any assertion that
+the four-target sequences are reachable under the retarget policy. Retain the
+deterministic tie rule. The 64-bit study uses one extra limb to reduce cumulative
+rounding error. It establishes no universal minimum for cumulative comparisons.
+
 ## Four reproducible cases
 
 - The matrix candidate uses the [identity study](POW_PULSEHASH_IDENTITY_STUDY.md)
