@@ -37,6 +37,7 @@ on:
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
+      - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"

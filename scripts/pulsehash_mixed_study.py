@@ -124,10 +124,30 @@ def witness_root(ids):
                + inner.hex().encode()).hex()
 
 
-def signer_pin(keys, chain, root, tip, snapshot, config, header):
+def order_digest(chain, ids, spine, parents, past, blue):
+    # Infer sides from first inclusion in a spine ancestor set, independently
+    # of the Rust bridge's per-merge role lists.
+    remaining = set(past[spine[-1]])
+    slots = {}
+    for j in remaining:
+        anchor = next(a for a, v in enumerate(spine) if j in past[v])
+        role = 2 if j in spine else (0 if j in blue else 1)
+        slots[j] = (anchor, role, ids[j])
+    stream = hashlib.sha256(b"PulseDAG:UNAPPROVED:GD08:authenticated-order-kernel:v1")
+    stream.update(le(len(chain)) + chain.encode() + le(len(spine)))
+    while remaining:
+        ready = [j for j in remaining if not remaining.intersection(parents[j])]
+        j = min(ready, key=slots.get)
+        anchor, role, name = slots[j]
+        stream.update(le(len(name)) + name.encode() + le(anchor) + bytes([role]))
+        remaining.remove(j)
+    return stream.hexdigest()
+
+
+def signer_pin(keys, chain, root, tip, snapshot, order, header):
     public, sign = keys
     domain = b"PulseDAG:checkpoint:native-v3:hybrid:v1"
-    hashes = (root, tip, tip, snapshot, config, header["state_root"])
+    hashes = (root, tip, tip, snapshot, order, header["state_root"])
     msg = le(len(domain)) + domain + le(len(chain)) + chain.encode()
     msg += b"".join(bytes.fromhex(h) for h in hashes)
     msg += le(header["height"]) + le(header["blue_score"]) + le(1) + b"\x01" + b"".join(public)
@@ -236,15 +256,18 @@ def run(control, p, keys=None, pins=None):
             blocks.append(dict(chain_id=chain, hash=ids[i], header=h, transactions=txs))
     if blues[32] != set(range(33)) - {7, 8} or headers[32]["blue_score"] != 30:
         raise ValueError("wrong blue past")
+    prefix = order_digest(chain, ids, paths[16], parent_sets, ancestors, blues[16])
+    order = order_digest(chain, ids, paths[32], parent_sets, ancestors, blues[32])
     if keys:
         data = json.dumps(blocks[:16], separators=(",", ":")).encode()
         snapshot = sha(data).hex()
-        signature = signer_pin(keys[1], chain, root, ids[16], snapshot, config.hex(), headers[16])
+        signature = signer_pin(keys[1], chain, root, ids[16], snapshot, prefix, headers[16])
     else:
         snapshot, signature = pins["snapshot"], pins["signature"]
     return dict(control=control, precision=p, address=account, config=config.hex(),
                 chain=chain, genesis=root, spends=spends, bits=[h["difficulty"] for h in headers[1:]],
                 checkpoint=ids[16], checkpoint_state=headers[16]["state_root"],
+                checkpoint_order=prefix, final_order=order,
                 snapshot=snapshot, signature=signature, tip=ids[32], state=balance,
                 work=str(work[32]), transcript=transcript.hexdigest())
 

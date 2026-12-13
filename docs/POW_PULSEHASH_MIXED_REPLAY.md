@@ -1,7 +1,9 @@
 # PulseHash mixed merges and hybrid checkpoint replay
 
 Research for #1628, stacked on [#1710](https://github.com/AuriaLABS/PulseDAG/pull/1710)
-at `8f980c7ba3ec7b309160cfb45556d66e35e7a038`. Every new Rust path is test-only.
+at `8f980c7ba3ec7b309160cfb45556d66e35e7a038`. The existing dormant GD-08 kernel
+shares its private role assignment and ordering steps with the test. Its public
+entry points retain full native proof verification. The study bridge is test-only.
 This experiment tests consistency across implementations and architectures.
 KHeavyHash, the live miner, wallets, daemons and network configuration are unchanged.
 
@@ -63,7 +65,13 @@ The fixture has no competing spends, reward settlement or maturity rules.
 
 The checkpoint covers the first 16 envelopes, ending at height 12 and score 14.
 Its signed payload binds the local chain, genesis, checkpoint and selected tip,
-snapshot digest, config digest, spend-state root and position. The snapshot is a
+snapshot digest, GD-08 order digest, spend-state root and position. The effective
+chain ID already commits to configuration. Preserve the existing meaning of
+`consensus_digest` as the order digest. Python infers slots from earliest spine
+inclusion. Rust uses the native GD-08 kernel with replayed trial metadata. Compare
+the two order digests at positions 16 and 32. Even if both signatures and the
+expected payload are replaced, substituting a configuration hash for the order,
+a different state root or a changed score must fail replay. The snapshot is a
 compact JSON array in Rust field order, used only to compare exact test bytes.
 The bounded hybrid reader verifies both signatures and retains the actual stream.
 Rebuild the prefix from those bytes, compare its view to the pin, receive the linear

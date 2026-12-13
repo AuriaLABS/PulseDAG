@@ -10,6 +10,7 @@ use crate::{
     },
     hybrid_authorization::{sign_hybrid, HybridAuthSignature},
     ml_dsa_65,
+    native_gd08_order_kernel_v3::order_replayed_study,
     native_v3_checkpoint_external_signature::{
         dormant_native_v3_hybrid_checkpoint_preimage as preimage,
         NativeV3ExternallyTrustedHybridCheckpointPin as Pin,
@@ -62,6 +63,8 @@ struct Case {
     bits: [u32; 32],
     checkpoint: String,
     checkpoint_state: String,
+    checkpoint_order: String,
+    final_order: String,
     snapshot: String,
     signature: String,
     tip: String,
@@ -341,6 +344,51 @@ fn advance(
     Ok(view)
 }
 
+fn order_digest(
+    local: &Local,
+    blocks: &[BlockEnvelopeV3],
+    trial: &CandidateGhostdagEvaluation,
+) -> [u8; 32] {
+    let study = &local.study;
+    let tip = &blocks.last().unwrap().hash;
+    let mut headers = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+    for block in blocks {
+        headers.insert(block.hash.clone(), block.header.clone());
+    }
+    let order = order_replayed_study(&study.chain, &study.root, tip, &headers, trial).unwrap();
+    assert_eq!(order.ordered.len(), blocks.len() + 1);
+    assert_eq!((order.blue_count, order.red_count), (3, 2));
+    raw(&order.digest)
+}
+
+fn check_prefix(
+    local: &Local,
+    payload: &Payload,
+    blocks: &[BlockEnvelopeV3],
+) -> Result<(CandidateGhostdagEvaluation, View), &'static str> {
+    if blocks.len() != 16 || payload.chain_id != local.study.chain {
+        return Err("prefix");
+    }
+    let trial = verify(local, blocks)?;
+    let tip = &blocks[15];
+    if raw(&local.study.root) != payload.genesis_hash
+        || raw(&tip.hash) != payload.selected_tip_hash
+        || payload.checkpoint_hash != payload.selected_tip_hash
+        || tip.header.height != payload.position.height
+        || trial.blocks[&tip.hash].blue_score != payload.position.blue_score
+    {
+        return Err("position");
+    }
+    if order_digest(local, blocks, &trial) != payload.consensus_digest {
+        return Err("order");
+    }
+    let view = advance(local, local.opening.clone(), blocks)?;
+    if raw(&root(&view)) != payload.monetary_digest {
+        return Err("view");
+    }
+    Ok((trial, view))
+}
+
 fn checkpoint(case: &Case, local: &Local) -> (Claim, Pin) {
     // All expected values are pinned before reading the serialized snapshot.
     let payload = Payload {
@@ -349,7 +397,7 @@ fn checkpoint(case: &Case, local: &Local) -> (Claim, Pin) {
         checkpoint_hash: raw(&case.checkpoint),
         selected_tip_hash: raw(&case.checkpoint),
         snapshot_sha256: raw(&case.snapshot),
-        consensus_digest: local.config_hash,
+        consensus_digest: raw(&case.checkpoint_order),
         monetary_digest: raw(&case.checkpoint_state),
         position: Position {
             height: 12,
@@ -444,21 +492,16 @@ fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
         // Discard all derived scores and state. Decode exactly the bytes the
         // hybrid reader authenticated. Recompute the prefix under local policy.
         let mut recovered: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
-        assert_eq!(recovered.len(), 16);
-        let prefix = verify(&local, &recovered).unwrap();
-        let tip = recovered.last().unwrap();
-        assert_eq!(raw(&tip.hash), pin.expected_payload.selected_tip_hash);
-        assert_eq!(tip.header.height, pin.expected_payload.position.height);
-        let score = prefix.blocks[&tip.hash].blue_score;
-        assert_eq!(score, pin.expected_payload.position.blue_score);
-        let mid = advance(&local, local.opening.clone(), &recovered).unwrap();
-        assert_eq!(raw(&root(&mid)), pin.expected_payload.monetary_digest);
+        let (prefix, mid) = check_prefix(&local, &pin.expected_payload, &recovered).unwrap();
         for (hash, entry) in prefix.blocks {
             assert_eq!(expected.blocks[&hash], entry);
         }
         recovered.extend(blocks[16..].iter().rev().cloned());
         recovered[16..].sort_by_key(|b| b.header.height);
-        assert_eq!(verify(&local, &recovered).unwrap(), expected);
+        let complete = verify(&local, &recovered).unwrap();
+        assert_eq!(complete, expected);
+        let order = order_digest(&local, &recovered, &complete);
+        assert_eq!(order, raw(&case.final_order));
         let resumed = advance(&local, mid, &recovered[16..]).unwrap();
         assert_eq!(resumed.len(), final_view.len());
         for (outpoint, coin) in &resumed {
@@ -504,7 +547,7 @@ fn work_profile_is_local_and_cannot_be_substituted_on_replay() {
         assert!(check(tx, &local.binding).is_ok());
         assert!(check(tx, &other.binding).is_err());
         let mut changed = claim.clone();
-        changed.payload.consensus_digest = other.config_hash;
+        changed.payload.chain_id = other.study.chain.clone();
         let mut altered = pin.clone();
         altered.expected_payload = changed.payload.clone();
         assert!(read(&changed, &pin, None, &bytes[..], LIMIT).is_err());
@@ -516,6 +559,30 @@ fn work_profile_is_local_and_cannot_be_substituted_on_replay() {
         assert_ne!(changed.config_hash, local.config_hash);
         assert_eq!(verify(&changed, &blocks), Err("envelope"));
         assert!(config(22, &root(&local.opening)).is_none());
+    }
+}
+
+#[test]
+fn valid_signatures_cannot_replace_the_replayed_order_or_state() {
+    let case = &cases()[1];
+    let (local, blocks) = build(case);
+    let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
+    let (claim, pin) = checkpoint(case, &local);
+    let keys = Keys::new(49, 69);
+    for reason in ["order", "view", "position"] {
+        let mut bad = claim.clone();
+        match reason {
+            "order" => bad.payload.consensus_digest = local.config_hash,
+            "view" => bad.payload.monetary_digest = raw(&case.state),
+            _ => bad.payload.position.blue_score += 1,
+        }
+        bad.signature = keys.sign(&preimage(&bad.payload, &bad.signer).unwrap());
+        let mut altered = pin.clone();
+        altered.expected_payload = bad.payload.clone();
+        let token = read(&bad, &altered, None, &bytes[..], LIMIT).unwrap();
+        let prefix: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
+        let result = check_prefix(&local, &altered.expected_payload, &prefix);
+        assert_eq!(result.unwrap_err(), reason);
     }
 }
 
