@@ -36,8 +36,12 @@ on:
       - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
+      - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
+      - "crates/pulsedag-storage/src/root.rs"
+      - "scripts/test_pulsehash_rocksdb.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"
@@ -122,11 +126,37 @@ jobs:
         run: |
           set -euo pipefail
           # One benchmark at a time: concurrent CPU-heavy tests distort each other.
-          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture --test-threads=1 2>&1 \
+          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- \
+            --ignored --skip pulsehash_rocksdb_fixture_exchange --nocapture --test-threads=1 2>&1 \
             | grep BENCH | tee ci-evidence/pulsehash/bench.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: pulsehash-${{ matrix.os }}-${{ github.run_id }}
+          path: ci-evidence/pulsehash/
+
+  rocksdb-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pulsehash-rocksdb
+      - name: Replay four signed PulseHash fixtures after RocksDB restart
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/pulsehash
+          git rev-parse HEAD | tee ci-evidence/pulsehash/rocksdb-sha.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulsehash-rocksdb-${{ github.run_id }}
           path: ci-evidence/pulsehash/

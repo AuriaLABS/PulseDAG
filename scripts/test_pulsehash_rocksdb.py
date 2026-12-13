@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Reproduce the offline Rust core and RocksDB exchange in one temporary directory."""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="pulsehash-rocksdb-") as directory:
+        work = Path(directory)
+        (work / "source").mkdir()
+        (work / "restored").mkdir()
+        steps = (
+            ("pulsedag-core", "pulsehash_rocksdb_fixture_exchange", "source", "PASS fixture export"),
+            ("pulsedag-storage", "pulsehash_rocksdb_restart_exchange", "storage", "PASS RocksDB profile"),
+            ("pulsedag-core", "pulsehash_rocksdb_fixture_exchange", "restored", "PASS disk replay"),
+        )
+        for package, test, phase, marker in steps:
+            env = dict(
+                os.environ, PULSEHASH_ROCKSDB_EXCHANGE=directory,
+                PULSEHASH_ROCKSDB_PHASE=phase,
+            )
+            result = subprocess.run(
+                ["cargo", "test", "--locked", "-p", package, "--lib", test,
+                 "--", "--ignored", "--nocapture"],
+                cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
+            )
+            print(result.stdout, end="", flush=True)
+            result.check_returncode()
+            if result.stdout.count(marker) != 4:
+                raise RuntimeError(f"{phase} did not verify all four fixture profiles")
+        print("PASS PulseHash RocksDB exchange")
+
+
+if __name__ == "__main__":
+    main()

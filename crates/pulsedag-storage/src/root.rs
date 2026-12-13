@@ -15,6 +15,8 @@ mod protocol_identity;
 mod protocol_restore;
 mod protocol_runtime_v2;
 mod protocol_startup_v2;
+#[cfg(test)]
+mod pulsehash_rocksdb_study;
 
 pub use fast_sync_manifest::{
     FastSyncSnapshotBundleV1, FastSyncSnapshotManifestV1, FAST_SYNC_SNAPSHOT_MANIFEST_VERSION,

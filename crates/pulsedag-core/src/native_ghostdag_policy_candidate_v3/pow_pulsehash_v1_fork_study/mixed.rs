@@ -37,6 +37,8 @@ use crate::{
 use snapshot::read_dormant_verified_hybrid_checkpoint_bytes as read;
 use zeroize::Zeroizing;
 
+mod rocksdb;
+
 const RULES: &str = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile.txt");
 const BUDGET: DormantNativeHybridBodyBudgetV3 = DormantNativeHybridBodyBudgetV3 {
     max_transactions: 2,
@@ -475,12 +477,45 @@ fn mixed_colors_match_independent_pins_and_require_all_side_proofs() {
     assert_eq!(roots.len(), 4);
 }
 
+fn assert_resumed_matches(
+    case: &Case,
+    local: &Local,
+    blocks: &[BlockEnvelopeV3],
+    payload: &Payload,
+    prefix_bytes: &[u8],
+    suffix: impl IntoIterator<Item = BlockEnvelopeV3>,
+) {
+    let expected = verify(local, blocks).unwrap();
+    let final_view = advance(local, local.opening.clone(), blocks).unwrap();
+    // Discard all derived scores and state. Recompute the verified prefix.
+    let mut recovered: Vec<BlockEnvelopeV3> = serde_json::from_slice(prefix_bytes).unwrap();
+    let (prefix, mid) = check_prefix(local, payload, &recovered).unwrap();
+    for (hash, entry) in prefix.blocks {
+        assert_eq!(expected.blocks[&hash], entry);
+    }
+    recovered.extend(suffix);
+    recovered[16..].sort_by_key(|b| b.header.height);
+    let complete = verify(local, &recovered).unwrap();
+    assert_eq!(complete, expected);
+    let order = order_digest(local, &recovered, &complete);
+    assert_eq!(order, raw(&case.final_order));
+    let resumed = advance(local, mid, &recovered[16..]).unwrap();
+    assert_eq!(resumed.len(), final_view.len());
+    for (outpoint, coin) in &resumed {
+        let other = &final_view[outpoint];
+        assert_eq!(coin.outpoint, other.outpoint);
+        assert_eq!(coin.address, other.address);
+        assert_eq!(coin.amount, other.amount);
+        assert_eq!(coin.coinbase, other.coinbase);
+        assert_eq!(coin.height, other.height);
+    }
+    assert_eq!(root(&resumed), case.state);
+}
+
 #[test]
 fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
     for case in cases() {
         let (local, blocks) = build(&case);
-        let expected = verify(&local, &blocks).unwrap();
-        let final_view = advance(&local, local.opening.clone(), &blocks).unwrap();
         let (claim, pin) = checkpoint(&case, &local);
         let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
         let token = read(&claim, &pin, None, &bytes[..], LIMIT).unwrap();
@@ -489,30 +524,14 @@ fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
         assert!(!v.checkpoint_restore_authorized && !v.testnet_or_mainnet_launch_authorized);
         assert!(!v.full_dag_consensus_verified && !v.monetary_replay_verified);
 
-        // Discard all derived scores and state. Decode exactly the bytes the
-        // hybrid reader authenticated. Recompute the prefix under local policy.
-        let mut recovered: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
-        let (prefix, mid) = check_prefix(&local, &pin.expected_payload, &recovered).unwrap();
-        for (hash, entry) in prefix.blocks {
-            assert_eq!(expected.blocks[&hash], entry);
-        }
-        recovered.extend(blocks[16..].iter().rev().cloned());
-        recovered[16..].sort_by_key(|b| b.header.height);
-        let complete = verify(&local, &recovered).unwrap();
-        assert_eq!(complete, expected);
-        let order = order_digest(&local, &recovered, &complete);
-        assert_eq!(order, raw(&case.final_order));
-        let resumed = advance(&local, mid, &recovered[16..]).unwrap();
-        assert_eq!(resumed.len(), final_view.len());
-        for (outpoint, coin) in &resumed {
-            let other = &final_view[outpoint];
-            assert_eq!(coin.outpoint, other.outpoint);
-            assert_eq!(coin.address, other.address);
-            assert_eq!(coin.amount, other.amount);
-            assert_eq!(coin.coinbase, other.coinbase);
-            assert_eq!(coin.height, other.height);
-        }
-        assert_eq!(root(&resumed), case.state);
+        assert_resumed_matches(
+            &case,
+            &local,
+            &blocks,
+            &pin.expected_payload,
+            token.bytes(),
+            blocks[16..].iter().rev().cloned(),
+        );
 
         let prior = Some(claim.payload.position);
         assert!(read(&claim, &pin, prior, &bytes[..], LIMIT).is_err());

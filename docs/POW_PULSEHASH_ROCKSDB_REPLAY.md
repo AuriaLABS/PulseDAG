@@ -1,0 +1,64 @@
+# PulseHash replay after a RocksDB restart
+
+This study takes the four [mixed DAG fixtures](POW_PULSEHASH_MIXED_REPLAY.md) from
+[#1711](https://github.com/AuriaLABS/PulseDAG/pull/1711) through a temporary
+RocksDB database. Each profile has 32 post-genesis blocks. The matrix and
+SHAKE256-24 study algorithms each use distinct identities for integer and
+64-bit fractional work.
+
+## Restart and replay
+
+1. The core test exports the exact hybrid-signed 16-envelope snapshot and the
+   16 following envelopes. Independent pins in the repository supply the
+   expected identity, checkpoint, signer, order and state.
+2. The storage test commits the identity seal, generation 16, exact snapshot
+   bytes and both signature components in one synchronous write batch. It
+   closes RocksDB and opens the directory read-only to recover the records.
+3. The test reopens the writer, checks the recovered checkpoint and adds the
+   reverse-delivered suffix in a second synchronous batch with generation 32.
+   After another close and read-only open, it reads all 16 committed suffix
+   records and compares the checkpoint with the first read.
+4. The core test reconstructs the claim from the persisted signature and
+   independently pinned payload. The hybrid checkpoint reader verifies both
+   signatures and the saved byte stream. The v3 replay then verifies the graph,
+   PoW, retarget, GD-08 order, witness roots, spend signatures and UTXO state from
+   those recovered blocks. It compares all GHOSTDAG metadata, order digest and
+   final UTXO fields with uninterrupted replay and verifies the pinned final
+   root. The test applies three synthetic spends, leaving 97 of 100 units.
+
+The on-disk seal holds the fixture schema, effective chain ID, genesis and
+configuration digest. It is compared with the identity supplied by the core
+test before reading the other records. The test persists the raw signatures.
+It reconstructs the signer's public keys and expected payload from the same
+deterministic test inputs used in the in-memory study. Batch generation is a
+count of post-genesis fixture envelopes and differs from block height and blue
+score.
+
+| Control | Expected rejection |
+| --- | --- |
+| Open with another precision profile's seal | Foreign database identity |
+| Request generation 32 from the generation-16 store | Suffix is uncommitted |
+| Delete one committed block while retaining generation 32 | Incomplete suffix |
+| Modify the persisted snapshot | Signed digest mismatch |
+| Modify the persisted ML-DSA component | Hybrid signature verification |
+| Substitute a block from another precision profile | Envelope identity check |
+
+All changes are exercised in disposable unit-test code. The checked-in payloads
+still require the complete signed prefix and its external opening view. The
+storage test uses its own keys and frame layout in a separate database
+directory. Its evidence is limited to orderly close/reopen and sync batches.
+Crash injection, accepted-disk format migration, pruning, peer recovery and
+authoritative monetary replay are further integration work.
+
+## Reproduction
+
+From the repository root with Rust and the dependencies for the existing
+`pulsedag-storage` crate installed:
+
+```sh
+python3 scripts/test_pulsehash_rocksdb.py
+```
+
+The runner invokes the core and storage test binaries in sequence, checks that
+all four profiles ran at each step and removes the temporary databases when
+it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.
