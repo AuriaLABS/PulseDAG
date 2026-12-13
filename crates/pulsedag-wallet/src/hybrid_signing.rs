@@ -159,9 +159,13 @@ mod tests {
     }
 
     fn unlocked_seed_session(label: &str) -> (PathBuf, WalletKeystoreFile, WalletSession) {
+        seed_session_for(label, CHAIN_ID)
+    }
+
+    fn seed_session_for(label: &str, chain: &str) -> (PathBuf, WalletKeystoreFile, WalletSession) {
         let dir = test_dir(label);
         let seed = wallet_seed_from_mnemonic(&SecretString::new(MNEMONIC), None).expect("seed");
-        let network = WalletNetworkContext::new(NETWORK_PROFILE, CHAIN_ID).expect("network");
+        let network = WalletNetworkContext::new(NETWORK_PROFILE, chain).expect("network");
         let anchor =
             derive_wallet_key_from_seed(&seed, &network, 0, WalletDerivationBranch::Receive, 0)
                 .expect("anchor")
@@ -169,7 +173,7 @@ mod tests {
                 .to_string();
         let envelope = encrypt_wallet_seed_with_kdf_costs(
             NETWORK_PROFILE,
-            CHAIN_ID,
+            chain,
             &anchor,
             &seed,
             &SecretString::new(PASSWORD),
@@ -250,6 +254,43 @@ mod tests {
         drop(session);
         drop(file);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pulsehash_identity_wallet_signatures_reject_network_config_and_time_replay() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_identity_vectors.json"
+        ))
+        .unwrap();
+        let rows = doc["identities"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        let local = rows[0]["chain"].as_str().unwrap();
+        let hash = hex::decode(rows[0]["genesis"].as_str().unwrap()).unwrap();
+        let genesis: [u8; 32] = hash.try_into().unwrap();
+        let binding = ChainBindingV3::new(local, genesis).unwrap();
+        let (dir, file, session) = seed_session_for("pulsehash", local);
+        let mut tx = two_input_tx(&session);
+        let branch = WalletDerivationBranch::Receive;
+        let signer = sign_transaction_input_v3_with_session;
+        for i in 0..2 {
+            let sig = signer(&session, &tx, &binding, i, 0, branch, i as u32).unwrap();
+            tx.inputs[i].signature = sig;
+        }
+        verify_transaction_authorization_v3(&tx, &binding).unwrap();
+        for row in &rows[1..] {
+            let other = row["chain"].as_str().unwrap();
+            let raw = hex::decode(row["genesis"].as_str().unwrap()).unwrap();
+            let reset = ChainBindingV3::new(local, raw.try_into().unwrap()).unwrap();
+            let foreign = ChainBindingV3::new(other, genesis).unwrap();
+            assert!(verify_transaction_authorization_v3(&tx, &reset).is_err());
+            assert!(verify_transaction_authorization_v3(&tx, &foreign).is_err());
+            let err = signer(&session, &tx, &foreign, 0, 0, branch, 0);
+            assert!(matches!(
+                err,
+                Err(WalletHybridSigningError::ChainMismatch { .. })
+            ));
+        }
+        cleanup(dir, file, session);
     }
 
     #[test]

@@ -229,6 +229,39 @@ mod tests {
     }
 
     #[test]
+    fn pulsehash_identity_genesis_restore_requires_its_own_external_pins() {
+        use super::NativeV3GenesisRestoreRecordV1 as Record;
+
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_identity_vectors.json"
+        ))
+        .unwrap();
+        let rows = doc["identities"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let id = row["chain"].as_str().unwrap();
+            let ns = row["time_ns"].as_str().unwrap().parse().unwrap();
+            let pin = row["genesis"].as_str().unwrap();
+            let genesis = dormant_native_genesis_envelope_v3_ns(id, ns).unwrap();
+            let record = Record::from_verified_genesis(genesis, id, ns, pin).unwrap();
+            let bytes = record.encode_verified(id, ns, pin).unwrap();
+            let restored = Record::decode_verified(&bytes, id, ns, pin).unwrap();
+            assert_eq!(restored.genesis().hash, pin);
+            assert!(Record::decode_verified(&bytes, id, ns + 1, pin).is_err());
+            for other in rows {
+                let foreign = other["chain"].as_str().unwrap();
+                if foreign == id {
+                    continue;
+                }
+                let time = other["time_ns"].as_str().unwrap().parse().unwrap();
+                let hash = other["genesis"].as_str().unwrap();
+                assert!(Record::decode_verified(&bytes, foreign, time, hash).is_err());
+                assert!(Record::decode_verified(&bytes, id, ns, hash).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn roundtrip_is_bounded_and_external_freeze_authenticated() {
         let initial = record();
         let frozen_hash = initial.genesis.hash.clone();

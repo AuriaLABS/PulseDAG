@@ -81,3 +81,29 @@ does not insert children or authorize transactions, rewards, or persisted blocks
 
 This is a targeted source review. It does not cover every call site, a signed production
 manifest, non-genesis GHOSTDAG integration, or a full RPC and accelerator audit.
+
+## Consumer regression probes
+
+Run the four offline consumer tests with the existing package test jobs or locally.
+
+```sh
+cargo test --locked --lib -p pulsedag-core -p pulsedag-wallet -p pulsedag-storage -p pulsedag-p2p pulsehash_identity_
+```
+
+All use the same four synthetic identity pins. The tests never open a network or
+change a live database. These are separate module checks, with no shared process
+or evidence of end-to-end admission.
+
+- **Wallet** signs a two-input transaction through a temporary test session and
+  checks both signature components with the core verifier. Changing only the genesis
+  or only the effective ID must invalidate authorization. The wallet session checks
+  the ID before signing. It accepts the genesis from its caller, so startup must
+  independently authenticate that caller-supplied binding before signing.
+- **Hybrid checkpoint** binds an Ed25519 and ML-DSA-65 signature to the local pair.
+  Swapping either field must fail even when the expected payload is also changed
+  without re-signing. A valid signature grants no restore or launch authority.
+- **Recovery planner** reconstructs genesis, skips fetching that genesis and rejects
+  a mismatched hash or a one-nanosecond shift. This does not fetch peer data.
+- **Storage** checks all four bounded genesis record round trips, mismatched timestamps,
+  and every ordered pair of distinct identities, including complete replacement of
+  external pins. Non-genesis records and the full database remain out of scope.
