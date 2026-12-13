@@ -71,3 +71,10 @@ path = "fuzz_targets/replay_selftest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "p2p_dispatch"
+path = "fuzz_targets/p2p_dispatch.rs"
+test = false
+doc = false
+bench = false
