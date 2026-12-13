@@ -1,0 +1,313 @@
+//! Test-only comparison using the dormant GHOSTDAG scoring code. Header replay
+//! here grants no admission, storage, checkpoint or monetary authority.
+
+use super::*;
+use crate::{
+    genesis_v3::dormant_native_genesis_envelope_v3_ns as genesis,
+    header_v3::{canonical_block_header_bytes_v3, compute_block_hash_v3},
+    pow::compare_pow_hash_to_target,
+    pow_pulsehash_v1::{
+        tests::{fork_study_chain, shake24_probe},
+        PulseHashV1Chain,
+    },
+    pow_v3::v3_pow_preimage_bytes,
+    retarget_v3::{
+        expected_difficulty_for_v3_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+    },
+};
+use sha2::{Digest, Sha256};
+
+const START: u64 = 1_800_000_000_000_000_001;
+const TICK: u64 = 500_000_000;
+const K: usize = 3;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Probe {
+    control: bool,
+    fraction_bits: u32,
+    chain: String,
+    genesis: String,
+    tips: [String; 2],
+    weights: [String; 2],
+    selected: String,
+    bits_nonce: [(u32, u64); 32],
+    tip: String,
+    total: String,
+    transcript: String,
+}
+
+fn probes() -> [Probe; 4] {
+    serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_forks.json"
+    ))
+    .unwrap()
+}
+
+// floor(2^320 / (T+1)). Starting at remainder 1, each step emits one
+// quotient bit. T >= 1, so at most 320 bits are needed before accumulation.
+fn scaled_work(bits: u32) -> Result<CandidateWork512, PulseError> {
+    validate_v3_pow_target(bits)?;
+    let mut divisor = CandidateWork512::default();
+    for (i, chunk) in target_from_bits(bits).rchunks_exact(8).enumerate() {
+        divisor.0[i] = u64::from_be_bytes(chunk.try_into().unwrap());
+    }
+    let one = CandidateWork512([1, 0, 0, 0, 0, 0, 0, 0]);
+    divisor = divisor.checked_add(one)?;
+    let mut remainder = one;
+    let mut quotient = CandidateWork512::default();
+    for _ in 0..320 {
+        remainder.shift_left_one();
+        quotient.shift_left_one();
+        if remainder.compare(&divisor) != Ordering::Less {
+            remainder = remainder.subtract(divisor);
+            quotient.0[0] |= 1;
+        }
+    }
+    Ok(quotient)
+}
+
+#[test]
+fn precision_limits_and_carry_are_exact() {
+    use crate::retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS};
+
+    let high = scaled_work(CONSENSUS_MIN_TARGET_BITS).unwrap();
+    assert_eq!(high.0, [0, 0, 0, 0, 1_u64 << 63, 0, 0, 0]);
+    let doubled = high.checked_add(high).unwrap();
+    assert_eq!(doubled.0, [0, 0, 0, 0, 0, 1, 0, 0]);
+    let easy = CONSENSUS_POW_LIMIT_BITS;
+    let harder = easy - 1;
+    let a = candidate_work(easy).unwrap();
+    assert_eq!(a, candidate_work(harder).unwrap());
+    let left = scaled_work(harder).unwrap();
+    let right = scaled_work(easy).unwrap();
+    assert_eq!(left.compare(&right), Ordering::Greater);
+    for bits in [easy, harder, 0x1d00_ffff, 0x0101_0000, 0x1f7f_ffff] {
+        let scaled = scaled_work(bits).unwrap();
+        let plain = candidate_work(bits).unwrap();
+        assert_eq!(scaled.0[1..], plain.0[..7]);
+    }
+    for bits in [0, 1, 0x2100_ffff, 0x2080_0000] {
+        assert!(scaled_work(bits).is_err());
+    }
+}
+
+struct Study {
+    chain: String,
+    root: String,
+    initial: BlockHeaderV3,
+    matrix: Option<PulseHashV1Chain>,
+}
+
+impl Study {
+    fn new(probe: &Probe) -> Self {
+        let label = "study-testnet";
+        let initial = genesis(label, START).unwrap().header;
+        let recipe = canonical_block_header_bytes_v3(&initial, label).unwrap();
+        let chain = fork_study_chain(probe.control, &recipe);
+        assert_eq!(chain, probe.chain);
+        let frozen = genesis(&chain, START).unwrap();
+        assert_eq!(frozen.hash, probe.genesis);
+        assert_eq!(frozen.header, initial);
+        let matrix = (!probe.control).then(|| PulseHashV1Chain::new(&chain).unwrap());
+        Self {
+            chain,
+            root: frozen.hash,
+            initial,
+            matrix,
+        }
+    }
+
+    fn digest(&self, h: &BlockHeaderV3) -> Result<[u8; 32], &'static str> {
+        let pre = v3_pow_preimage_bytes(h, &self.chain).map_err(|_| "header")?;
+        Ok(match &self.matrix {
+            Some(ctx) => ctx.template(&pre).hash_nonce(h.nonce),
+            None => shake24_probe(&pre, h.nonce),
+        })
+    }
+
+    // Only bits and nonces are imported. Independently reconstruct every
+    // canonical header, block ID and digest transcript from the recipe.
+    fn build(&self, probe: &Probe) -> Vec<BlockHeaderV3> {
+        let mut ids = Vec::<String>::new();
+        let mut transcript = Sha256::new();
+        let mut headers = Vec::new();
+        for (i, &(bits, nonce)) in probe.bits_nonce.iter().enumerate() {
+            let mut h = self.initial.clone();
+            h.parents = match i {
+                0 | 2 => vec![self.root.clone()],
+                4 => vec![ids[1].clone(), ids[3].clone()],
+                _ => vec![ids[i - 1].clone()],
+            };
+            h.parents.sort();
+            let n = i as u64;
+            h.height = if i < 4 { n % 2 + 1 } else { n - 1 };
+            h.blue_score = if i < 4 { h.height } else { h.height + 2 };
+            let spacing = if i < 2 { TICK / 2 } else { TICK };
+            h.timestamp_ns = START + h.height * spacing;
+            h.difficulty = bits;
+            h.nonce = nonce;
+            let id = compute_block_hash_v3(&h, &self.chain).unwrap();
+            transcript.update(hex::decode(&id).unwrap());
+            transcript.update(self.digest(&h).unwrap());
+            ids.push(id);
+            headers.push(h);
+        }
+        assert_eq!(ids[1], probe.tips[0]);
+        assert_eq!(ids[3], probe.tips[1]);
+        assert_eq!(ids[31], probe.tip);
+        assert_eq!(hex::encode(transcript.finalize()), probe.transcript);
+        headers
+    }
+
+    fn replay(
+        &self,
+        input: &[BlockHeaderV3],
+        precision: u32,
+    ) -> Result<CandidateGhostdagEvaluation, &'static str> {
+        if input.is_empty() || input.len() > 32 {
+            return Err("budget");
+        }
+        let mut headers = BTreeMap::from([(self.root.clone(), self.initial.clone())]);
+        let mut keys = vec![(0, self.root.clone())];
+        for h in input {
+            let digest = self.digest(h)?;
+            if !compare_pow_hash_to_target(&digest, &target_from_bits(h.difficulty)) {
+                return Err("proof");
+            }
+            let id = compute_block_hash_v3(h, &self.chain).map_err(|_| "hash")?;
+            if headers.insert(id.clone(), h.clone()).is_some() {
+                return Err("duplicate");
+            }
+            keys.push((h.height, id));
+        }
+        for h in input {
+            let mut height = 0;
+            if h.parents.is_empty() {
+                return Err("untrusted root");
+            }
+            for hash in &h.parents {
+                let parent = headers.get(hash).ok_or("missing parent")?;
+                if parent.timestamp_ns >= h.timestamp_ns {
+                    return Err("time");
+                }
+                height = height.max(parent.height);
+            }
+            if height.checked_add(1) != Some(h.height) {
+                return Err("height");
+            }
+        }
+        keys.sort_unstable();
+        let ordered = keys.into_iter().map(|(_, id)| id).collect();
+        let credit = match precision {
+            0 => candidate_work,
+            64 => scaled_work,
+            _ => return Err("precision"),
+        };
+        // Provisional metadata only. Check every selected history, including
+        // both sides of the fork, before returning any result to the test.
+        let scores = score_ordered(&self.root, &headers, ordered, K, credit);
+        let trial = scores.map_err(|_| "score")?;
+        for (id, meta) in &trial.blocks {
+            if id == &self.root {
+                continue;
+            }
+            let mut samples = Vec::new();
+            let mut current = meta.selected_parent.as_ref();
+            while let Some(parent) = current {
+                let h = &headers[parent];
+                samples.push(V3RetargetSample {
+                    timestamp_ns: h.timestamp_ns,
+                    bits: h.difficulty,
+                });
+                if samples.len() == PRODUCTION_V3_RETARGET_WINDOW {
+                    break;
+                }
+                current = trial.blocks[parent].selected_parent.as_ref();
+            }
+            let d = expected_difficulty_for_v3_window_ns(&samples).map_err(|_| "window")?;
+            if d.expected_bits != headers[id].difficulty {
+                return Err("unexpected bits");
+            }
+        }
+        Ok(trial)
+    }
+}
+
+#[test]
+fn mixed_target_forks_and_header_replay() {
+    for probe in probes() {
+        let study = Study::new(&probe);
+        let rows = study.build(&probe);
+        let p = probe.fraction_bits;
+        assert!(matches!(p, 0 | 64));
+        let trial = study.replay(&rows, p).unwrap();
+        for (id, weight) in probe.tips.iter().zip(&probe.weights) {
+            assert_eq!(&trial.blocks[id].blue_work.decimal(), weight);
+        }
+        let merge = compute_block_hash_v3(&rows[4], &study.chain).unwrap();
+        let meta = &trial.blocks[&merge];
+        assert_eq!(meta.selected_parent.as_ref(), Some(&probe.selected));
+        assert_eq!(meta.merge_blues.len(), 2);
+        let fast = probe.selected == probe.tips[0];
+        let side_start = if fast { 2 } else { 0 };
+        for (i, id) in meta.merge_blues.iter().enumerate() {
+            let block = &rows[side_start + i];
+            assert_eq!(id, &compute_block_hash_v3(block, &study.chain).unwrap());
+        }
+        assert!(meta.merge_reds.is_empty());
+        assert_eq!(meta.blue_score, 5);
+        let end = &trial.blocks[&probe.tip];
+        assert_eq!(end.blue_score, 32);
+        assert_eq!(end.blue_work.decimal(), probe.total);
+        assert_eq!(trial.blocks.len(), 33);
+
+        // Recompute metadata from a serialized prefix, retaining no trusted
+        // scores. Replay all headers after a reversed-order delivery.
+        let bytes = serde_json::to_vec(&rows[..16]).unwrap();
+        let mut restored: Vec<BlockHeaderV3> = serde_json::from_slice(&bytes).unwrap();
+        let prefix = study.replay(&restored, p).unwrap();
+        for (id, entry) in prefix.blocks {
+            assert_eq!(trial.blocks[&id], entry);
+        }
+        restored.extend_from_slice(&rows[16..]);
+        restored.reverse();
+        assert_eq!(study.replay(&restored, p).unwrap(), trial);
+
+        // Every proof still meets its own target. Switching weights changes
+        // the selected history and therefore the required bits at the merge.
+        assert_eq!(study.replay(&rows, 64 - p), Err("unexpected bits"));
+        let mut missing = rows.clone();
+        missing.remove(side_start);
+        assert_eq!(study.replay(&missing, p), Err("missing parent"));
+        let mut duplicate = rows.clone();
+        duplicate[0] = rows[1].clone();
+        assert_eq!(study.replay(&duplicate, p), Err("duplicate"));
+        let mut bad = rows.clone();
+        let h = &mut bad[side_start + 1];
+        let target = target_from_bits(h.difficulty);
+        h.nonce = (0..1024)
+            .find(|&n| {
+                let mut changed = h.clone();
+                changed.nonce = n;
+                !compare_pow_hash_to_target(&study.digest(&changed).unwrap(), &target)
+            })
+            .unwrap();
+        assert_eq!(study.replay(&bad, p), Err("proof"));
+
+        // Supplying these study headers cannot change the legacy trial entry point.
+        let mut map = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+        for h in &rows {
+            map.insert(compute_block_hash_v3(h, &study.chain).unwrap(), h.clone());
+        }
+        let tips = std::slice::from_ref(&probe.tip);
+        let run = derive_dormant_native_v3_ghostdag_trial;
+        let legacy = run(&study.chain, START, &study.root, tips, &map, K);
+        assert!(legacy.is_err());
+
+        let other = probes().into_iter().find(|r| r.control != probe.control);
+        let foreign = Study::new(&other.unwrap());
+        assert_ne!(study.root, foreign.root);
+        assert!(foreign.replay(&rows, p).is_err());
+    }
+}

@@ -263,6 +263,24 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
         candidate_tips,
         headers,
     )?;
+    score_ordered(
+        frozen_genesis_hash,
+        headers,
+        topo.ordered_reachable_headers,
+        trial_k,
+        candidate_work,
+    )
+}
+
+// Private scoring step. The only non-test caller authenticates the complete DAG
+// above and always supplies the original integer rule. No engine selection here.
+fn score_ordered(
+    frozen_genesis_hash: &str,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    ordered: Vec<BlockId>,
+    trial_k: usize,
+    credit: impl Fn(u32) -> Result<CandidateWork512, PulseError>,
+) -> Result<CandidateGhostdagEvaluation, PulseError> {
     let mut past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     let mut blue_past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     // Exact incomparable-blue counts per authenticated blue past. Carry these
@@ -271,7 +289,7 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
     let mut blue_anticone_counts: BTreeMap<BlockId, BTreeMap<BlockId, usize>> = BTreeMap::new();
     let mut derived: BTreeMap<BlockId, CandidateBlockMetadata> = BTreeMap::new();
 
-    for block in topo.ordered_reachable_headers {
+    for block in ordered {
         let h = headers
             .get(&block)
             .ok_or_else(|| invalid("missing authenticated block"))?;
@@ -396,11 +414,9 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
                 "committed blue score differs from independently derived candidate at {block}"
             )));
         }
-        let mut work = parent
-            .blue_work
-            .checked_add(candidate_work(h.difficulty)?)?;
+        let mut work = parent.blue_work.checked_add(credit(h.difficulty)?)?;
         for blue in &blues {
-            work = work.checked_add(candidate_work(headers[blue].difficulty)?)?;
+            work = work.checked_add(credit(headers[blue].difficulty)?)?;
         }
         past.insert(block.clone(), ancestors);
         // The current block descends from every accepted blue in its inclusive
@@ -428,6 +444,9 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
         k_trial: trial_k,
     })
 }
+
+#[cfg(test)]
+mod pow_pulsehash_v1_fork_study;
 
 #[cfg(test)]
 mod tests {

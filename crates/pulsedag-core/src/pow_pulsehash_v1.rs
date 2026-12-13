@@ -303,7 +303,7 @@ impl PulseHashV1Template<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pow_native_kheavyhash::{native_kheavyhash_digest, NativeKHeavyHasher};
     use sha3::{
@@ -866,6 +866,12 @@ mod tests {
         round_study_xof(full, 2, &input)
     }
 
+    pub(crate) fn shake24_probe(pre: &[u8], nonce: u64) -> [u8; 32] {
+        let p = round_study_xof(true, 1, pre);
+        let a = round_study_nonce(true, &p, nonce);
+        round_study_xof(true, 3, &a)
+    }
+
     #[test]
     fn round_study_matches_independent_js_pins() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -1102,6 +1108,19 @@ mod tests {
         out.extend_from_slice(&PRODUCTION_V3_MAX_FUTURE_DRIFT_NS.to_le_bytes());
         out.extend_from_slice(&k.to_le_bytes());
         Some(out)
+    }
+
+    pub(crate) fn fork_study_chain(control: bool, recipe: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+
+        let spec = if control {
+            Sha256::digest(b"PulseDAG/PulseHash/round-study/v1/SHAKE256-24")
+        } else {
+            let profile = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+            Sha256::digest(profile.replace("\r\n", "\n").as_bytes())
+        };
+        let config = Sha256::digest(study_config(3).unwrap());
+        study_network_commitment("study-testnet", spec.into(), config.into(), recipe).unwrap()
     }
 
     fn identity_vectors() -> serde_json::Value {
