@@ -1,0 +1,149 @@
+# PulseHash v1.1 — POW-01 candidate (#1628)
+
+Status: **CANDIDATE, UNAPPROVED, INACTIVE.** Reference code: `crates/pulsedag-core/src/pow_pulsehash_v1.rs`.
+Not wired into consensus, templates, miner, RPC or genesis. `canonical_pow_engine()` is unchanged.
+This document is the Claude-side deliverable under the POW-01 split in
+`docs/NATIVE_POW_REPLACEMENT_PLAN.md` (PR #1629): candidate reference,
+cryptographic rationale and benchmarks. Independent vectors, integration and CI are out of scope here.
+
+## Owner objectives (2026-12-05)
+
+1. Very cheap verification (500 ms cadence, header-first recovery, DoS on invalid headers).
+2. Low energy per hash.
+
+ASIC resistance and CPU fairness were explicitly not selected as objectives.
+
+## No new cryptographic primitive
+
+PulseHash introduces a new *construction*, not a new primitive:
+
+- every hash is TurboSHAKE256 (Keccak-p[1600,12]), IRTF RFC 9861, with distinct domain bytes;
+- xoshiro256++ is used only to expand a public seed into a public matrix (no secrecy required);
+- the work core is an integer 64x64 4-bit matrix-vector product, as in kHeavyHash.
+
+The construction still requires independent review before selection.
+
+## Algorithm identity
+
+| Item | Value |
+| --- | --- |
+| Algorithm ID | `pulsehash-v1.1` (`PULSEHASH_V1_NAME`) |
+| Permutation | Keccak-p[1600, 12] via TurboSHAKE256, rate 136 bytes |
+| Domain bytes | `0x10` matrix seed, `0x11` prehash, `0x12` nonce hash, `0x13` final |
+| Matrix label | `PulseDAG/PulseHash/v1.1/matrix` |
+| Nonce | `u64`, little-endian |
+| Digest | 32 bytes, compared to the target as a 256-bit **big-endian** integer (byte 0 most significant), i.e. existing `compare_pow_hash_to_target(hash, target)`: `hash <= target` lexicographically |
+
+## Specification
+
+```text
+seed   = TS256(0x10, "PulseDAG/PulseHash/v1.1/matrix" || u32le(len(chain_id)) || chain_id, 32)
+M      = first 64x64 matrix with rank 64 over GF(65521), drawn from xoshiro256++(seed):
+         state lanes = seed as 4 x u64le; each output u64 gives 16 entries, low nibble first,
+         row-major; all-zero state replaced by s0 = 1
+P      = TS256(0x11, pre_pow_bytes, 32)               pre_pow_bytes = canonical_mining_preimage_bytes_v3
+S      = TS256(0x12, P || u64le(nonce), 32)
+v_j    = nibbles of S, high nibble of each byte first (64 values, 0..=15)
+w_i    = (sum_j M[i][j] * v_j) >> 10                   (max 64*225 = 14400, so 0..=14)
+X_k    = ((w_{2k} << 4) | w_{2k+1}) XOR S_k            k = 0..31
+digest = TS256(0x13, X, 32)
+```
+
+## Genesis / chain binding (noncircular)
+
+- The matrix seed depends only on `chain_id`, which is fixed before genesis exists.
+- `pre_pow_bytes` already binds `chain_id`, parents, roots, timestamp, difficulty, blue score and height.
+- Work for one chain id is invalid on every other chain id (different matrix and different prehash).
+- No field depends on the genesis hash, so the genesis block can be mined without circularity.
+
+## Why one matrix per chain (v1 to v1.1)
+
+v1 rotated the matrix every 2^16 blue score. The epoch came from the header's *claimed* blue score,
+so a peer could force matrix rebuilds (~0.23 ms each) before GHOSTDAG checks; rotation served
+neither objective. v1.1 builds the matrix once at startup.
+
+## Benchmarks (one CPU core, release, same machine; three runs)
+
+| Measure | PulseHash v1.1 | KHeavyHash (current) |
+| --- | --- | --- |
+| Mining, ns per hash | ~450 | ~725 |
+| Verifying one header, ns | ~630 | ~31,000–34,000 |
+| Matrix build, once at startup | ~0.23 ms | per header |
+| Hybrid Ed25519 + ML-DSA-65 verify (reference) | ~177,000 ns | — |
+
+Context: at 2 blocks/s, one year is ~63 M headers: ~36 min per core of PoW checks with KHeavyHash,
+~41 s with PulseHash. Invalid-header DoS cost drops from ~227 ns to ~4 ns per received byte (150-byte
+header). In steady state, hybrid signature verification dominates validation either way.
+
+CPU time is an energy proxy only; no power measurement was made. Network-wide energy is set by
+economics (reward x price), not by hash efficiency.
+
+## Statistical checks
+
+16,777,216 nonces: share of digests meeting 8/12/16/20-bit difficulty within -1.8..+0.8 sigma of
+expectation; last-byte chi-squared 234.7 (255 d.o.f.).
+
+## Reference vectors (self-generated pins, `pre_pow_bytes = "PulseDAG:PulseHash:v1:test-preimage"`)
+
+| chain_id | nonce | digest |
+| --- | --- | --- |
+| `pulsedag-v3-pulsehash-test` | 0 | `0e90241551db24aaa9f147cb0f7f824c89abecc3f60ebf6e0dd8b097da289758` |
+| `pulsedag-v3-pulsehash-test` | 18446744073709551615 | `5dc56fea9215c6519069b8e657de330475266c5c74d86d36c4adb9a24e0d419f` |
+| `pulsedag-other` | 42 | `eed3db4b8646808ecd30d9a27f18cf1c64e1ce11d2aa8f3b3067b52af31b5ed9` |
+
+`scripts/pulsehash_v1_1_oracle.py` is an independent pure-Python implementation written from
+this document (own Keccak-p[1600,12] and TurboSHAKE256, no shared code). It reproduces the three
+pins above and generated the ten golden algorithm vectors in
+`docs/fixtures/pulsehash_v1_1_vectors.json` (empty, 135/136/300-byte preimages across the
+TurboSHAKE rate boundary, max nonce, nonce bit flip, other chain, length-prefixed chain ids).
+The Rust test `matches_independent_python_oracle_vectors` checks all ten. The oracle also checks
+its TurboSHAKE256 core against the RFC 9861 test vector:
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --self-test docs/fixtures/pulsehash_v1_1_vectors.json
+```
+
+These are algorithm vectors. Consensus vectors are separate:
+`docs/fixtures/pulsehash_v1_1_consensus_vectors.json` (9 cases, generated with
+`--generate-consensus`) combine the repository's independent Python v3 header encoder, the PulseHash
+digest and the big-endian target comparison: valid work, target boundary (equal accepts, minus one
+rejects), mutated nonce / merkle root / timestamp, swapped parent order, other chain, and work that is
+valid under native KHeavyHash but rejected here. The Rust test `matches_independent_consensus_vectors`
+runs them through the node's own shape gate, `canonical_mining_preimage_bytes_v3` and
+`compare_pow_hash_to_target`.
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json
+```
+
+The consensus vectors above impose an explicit target, so they test the digest and comparator in
+isolation, not difficulty encoding. `docs/fixtures/pulsehash_v1_1_bits_vectors.json`
+(`--generate-bits`) covers the real path **header difficulty bits -> target -> validation** with the
+node rules (pow limit `0x207fffff`, minimum target `0x01010000`, canonical encoding required):
+valid and insufficient work at the pow limit and at harder bits `0x1f7fffff`, and rejection before
+hashing for a sign-bit mantissa, an exponent-33 alias, the legacy-difficulty path and a zero target.
+With 3-byte mantissas no canonical encoding exceeds the pow limit, and only a zero target falls
+below the minimum, so both bounds are enforced through canonicality. The Rust test
+`matches_independent_bits_and_identity_vectors` runs them through `validate_v3_pow_target`,
+`target_from_bits` and `v3_pow_preimage_bytes`.
+
+**Chain identity.** The same fixture holds work that meets the pow-limit target on two chains. PoW
+binds the chain only probabilistically (the chain id is in the preimage and the matrix seed);
+this is also true of KHeavyHash. Deterministic cross-network rejection comes from ancestry: the v3
+block hash is chain-bound (`compute_block_hash_v3`), so parents and genesis never resolve on another
+chain. The vector pins both digests and both block hashes.
+
+```sh
+python3 scripts/pulsehash_v1_1_oracle.py --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json
+```
+
+`.github/workflows/pow-pulsehash-candidate.yml` runs all three oracles, the Rust tests and the benchmark on
+x86-64 and ARM64 runners and archives the output.
+
+## Known trade-offs and open items
+
+- Favors efficient specialized hardware long term; CPU competitiveness is strongest at launch only.
+- No existing hardware or rental market at launch removes the KHeavyHash rented-hash risk.
+- Quantum search (PQ-13): Grover gives the same quadratic speedup for any hash-based PoW; no claim made.
+- Open: independent implementation and vectors; external review of the construction; GPU kernels and
+  measured GPU hashrate; work/blue-work and retarget integration per the POW-01 order.

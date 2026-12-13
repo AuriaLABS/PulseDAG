@@ -1,0 +1,624 @@
+//! PulseHash v1.1 — UNAPPROVED, INACTIVE proof-of-work candidate for PulseDAG.
+//!
+//! Not wired into consensus, templates, the miner or RPC;
+//! `canonical_pow_engine()` is unchanged. Activation needs an explicit
+//! roadmap decision and independent cryptographic review.
+//!
+//! Design goals (in priority order):
+//! 1. Very cheap verification, suited to high-cadence DAG validation and to
+//!    rejecting invalid headers cheaply (DoS).
+//! 2. Low energy per hash.
+//!
+//! How it gets there, compared with kHeavyHash:
+//! * Keccak-p[1600, 12] via TurboSHAKE256 (RFC 9861) instead of the 24-round
+//!   Keccak-f[1600]: half the permutation work per hash.
+//! * The 64x64 4-bit matrix is fixed per *chain* (derived from `chain_id`),
+//!   not regenerated per header. Validators and miners build it once at
+//!   startup, so verifying a header costs 3 short permutations + 4096 small
+//!   MACs, with no PRNG and no rank check on the hot path.
+//! * v1.1 removed the v1 per-epoch matrix: the epoch came from the header's
+//!   claimed blue score, so a peer could force matrix rebuilds (DoS), and
+//!   rotation served neither design goal.
+//! * Matrix acceptance uses an exact integer rank over GF(65521), not f64.
+//! * Own domain bytes and a matrix seed bound to the chain id: no stage is
+//!   shared with Kaspa kHeavyHash hardware.
+//!
+//! The low-precision matrix-vector product stays as the "work core": it is
+//! cheap in silicon and analog/photonic hardware, which serves goal 2.
+//!
+//! Specification (integers little-endian; TS256(D, M, L) = TurboSHAKE256):
+//!
+//! ```text
+//! seed    = TS256(0x10, "PulseDAG/PulseHash/v1.1/matrix" || u32(len(chain_id)) || chain_id, 32)
+//! M       = first 64x64 matrix from xoshiro256++(seed) with rank 64 over GF(65521);
+//!           each u64 gives 16 entries, low nibble first, row-major
+//! P       = TS256(0x11, pre_pow_bytes, 32)                       per template
+//! S       = TS256(0x12, P || u64(nonce), 32)                     per nonce
+//! v       = nibbles(S), high nibble of each byte first           (64 values)
+//! w_i     = (sum_j M[i][j] * v_j) >> 10                          (0..=14)
+//! X       = pack(w) XOR S
+//! digest  = TS256(0x13, X, 32)
+//! ```
+//!
+//! Valid when `digest` (as the current engine's 32-byte output) <= target.
+
+use keccak::p1600;
+
+pub const PULSEHASH_V1_NAME: &str = "pulsehash-v1.1";
+pub const PULSEHASH_V1_ROUNDS: usize = 12;
+const RANK_PRIME: u64 = 65_521;
+
+const D_MATRIX: u8 = 0x10;
+const D_PREHASH: u8 = 0x11;
+const D_NONCE: u8 = 0x12;
+const D_FINAL: u8 = 0x13;
+const MATRIX_LABEL: &[u8] = b"PulseDAG/PulseHash/v1.1/matrix";
+
+const N: usize = 64;
+const RATE: usize = 136; // TurboSHAKE256 rate in bytes
+type Matrix = [[u16; N]; N];
+
+/// Generic TurboSHAKE256 (sponge over Keccak-p[1600,12]).
+fn turboshake256(domain: u8, message: &[u8], out: &mut [u8]) {
+    debug_assert!((0x01..=0x7f).contains(&domain));
+    let mut state = [0_u64; 25];
+    let mut block = [0_u8; RATE];
+    let full = message.len() / RATE * RATE;
+    for chunk in message[..full].chunks_exact(RATE) {
+        absorb_block(&mut state, chunk);
+    }
+    let tail = &message[full..];
+    block[..tail.len()].copy_from_slice(tail);
+    block[tail.len()] ^= domain;
+    block[RATE - 1] ^= 0x80;
+    absorb_block(&mut state, &block);
+    let mut offset = 0;
+    loop {
+        let n = (out.len() - offset).min(RATE);
+        squeeze(&state, &mut out[offset..offset + n]);
+        offset += n;
+        if offset == out.len() {
+            break;
+        }
+        p1600(&mut state, PULSEHASH_V1_ROUNDS);
+    }
+}
+
+fn absorb_block(state: &mut [u64; 25], block: &[u8]) {
+    for (lane, bytes) in state.iter_mut().zip(block.chunks_exact(8)) {
+        *lane ^= u64::from_le_bytes(bytes.try_into().expect("8-byte lane"));
+    }
+    p1600(state, PULSEHASH_V1_ROUNDS);
+}
+
+fn squeeze(state: &[u64; 25], out: &mut [u8]) {
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (state[i / 8] >> (8 * (i % 8))) as u8;
+    }
+}
+
+struct Xoshiro256PlusPlus([u64; 4]);
+
+impl Xoshiro256PlusPlus {
+    fn from_seed(seed: [u8; 32]) -> Self {
+        let mut s = [0_u64; 4];
+        for (i, lane) in s.iter_mut().enumerate() {
+            *lane = u64::from_le_bytes(seed[i * 8..i * 8 + 8].try_into().expect("8-byte lane"));
+        }
+        if s == [0; 4] {
+            s[0] = 1; // all-zero is a fixed point; unreachable in practice
+        }
+        Self(s)
+    }
+
+    fn next(&mut self) -> u64 {
+        let s = &mut self.0;
+        let result = s[0].wrapping_add(s[3]).rotate_left(23).wrapping_add(s[0]);
+        let t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3].rotate_left(45);
+        result
+    }
+}
+
+fn mod_inv(a: u64) -> u64 {
+    let (mut base, mut exp, mut acc) = (a % RANK_PRIME, RANK_PRIME - 2, 1_u64);
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc = acc * base % RANK_PRIME;
+        }
+        base = base * base % RANK_PRIME;
+        exp >>= 1;
+    }
+    acc
+}
+
+/// Exact rank over GF(65521). Rank 64 mod p implies rank 64 over Q.
+fn rank_mod_p(matrix: &Matrix) -> usize {
+    let mut m: Vec<[u64; N]> = matrix.iter().map(|row| row.map(u64::from)).collect();
+    let mut rank = 0;
+    for col in 0..N {
+        let Some(pivot) = (rank..N).find(|&r| m[r][col] != 0) else {
+            continue;
+        };
+        m.swap(rank, pivot);
+        let inv = mod_inv(m[rank][col]);
+        for cell in &mut m[rank][col..] {
+            *cell = *cell * inv % RANK_PRIME;
+        }
+        let pivot_row = m[rank];
+        for (r, row) in m.iter_mut().enumerate() {
+            if r != rank && row[col] != 0 {
+                let f = row[col];
+                for (cell, &p) in row[col..].iter_mut().zip(&pivot_row[col..]) {
+                    *cell = (*cell + RANK_PRIME - f * p % RANK_PRIME) % RANK_PRIME;
+                }
+            }
+        }
+        rank += 1;
+    }
+    rank
+}
+
+fn generate_matrix(seed: [u8; 32]) -> Matrix {
+    let mut rng = Xoshiro256PlusPlus::from_seed(seed);
+    loop {
+        let mut matrix = [[0_u16; N]; N];
+        for row in matrix.iter_mut() {
+            for chunk in row.chunks_exact_mut(16) {
+                let word = rng.next();
+                for (k, cell) in chunk.iter_mut().enumerate() {
+                    *cell = ((word >> (4 * k)) & 0xf) as u16;
+                }
+            }
+        }
+        if rank_mod_p(&matrix) == N {
+            return matrix;
+        }
+    }
+}
+
+/// Per-chain context. Build once at node/miner startup and keep it; it is
+/// the only part that needs the PRNG and the rank check.
+#[derive(Clone)]
+pub struct PulseHashV1Chain {
+    matrix: Matrix,
+}
+
+impl PulseHashV1Chain {
+    pub fn new(chain_id: &str) -> Self {
+        let id = chain_id.as_bytes();
+        let mut msg = Vec::with_capacity(MATRIX_LABEL.len() + 4 + id.len());
+        msg.extend_from_slice(MATRIX_LABEL);
+        msg.extend_from_slice(&(id.len() as u32).to_le_bytes());
+        msg.extend_from_slice(id);
+        let mut seed = [0_u8; 32];
+        turboshake256(D_MATRIX, &msg, &mut seed);
+        Self {
+            matrix: generate_matrix(seed),
+        }
+    }
+
+    /// Nonce-independent state for one mining template / header preimage.
+    pub fn template(&self, pre_pow_bytes: &[u8]) -> PulseHashV1Template<'_> {
+        let mut prehash = [0_u8; 32];
+        turboshake256(D_PREHASH, pre_pow_bytes, &mut prehash);
+        // S = TS256(D_NONCE, P || nonce): 40-byte message fits one block.
+        // Precompute every lane except lane 4 (the nonce).
+        let mut base = [0_u64; 25];
+        for (lane, bytes) in base.iter_mut().zip(prehash.chunks_exact(8)) {
+            *lane = u64::from_le_bytes(bytes.try_into().expect("8-byte lane"));
+        }
+        base[5] ^= u64::from(D_NONCE); // byte 40
+        base[16] ^= 0x80_u64 << 56; // byte 135
+        PulseHashV1Template {
+            matrix: &self.matrix,
+            nonce_base: base,
+        }
+    }
+
+    /// Full verification path for one header: what a validator runs.
+    pub fn digest(&self, pre_pow_bytes: &[u8], nonce: u64) -> [u8; 32] {
+        self.template(pre_pow_bytes).hash_nonce(nonce)
+    }
+}
+
+pub struct PulseHashV1Template<'a> {
+    matrix: &'a Matrix,
+    nonce_base: [u64; 25],
+}
+
+impl PulseHashV1Template<'_> {
+    pub fn hash_nonce(&self, nonce: u64) -> [u8; 32] {
+        let mut state = self.nonce_base;
+        state[4] ^= nonce;
+        p1600(&mut state, PULSEHASH_V1_ROUNDS);
+        let mut s = [0_u8; 32];
+        squeeze(&state, &mut s);
+
+        let mut v = [0_u16; N];
+        for (i, byte) in s.iter().enumerate() {
+            v[2 * i] = u16::from(byte >> 4);
+            v[2 * i + 1] = u16::from(byte & 0xf);
+        }
+        let mut x = [0_u8; 32];
+        for (i, out) in x.iter_mut().enumerate() {
+            let (mut hi, mut lo) = (0_u16, 0_u16);
+            let (even, odd) = (&self.matrix[2 * i], &self.matrix[2 * i + 1]);
+            for j in 0..N {
+                hi += even[j] * v[j];
+                lo += odd[j] * v[j];
+            }
+            *out = (((hi >> 10) << 4) as u8 | (lo >> 10) as u8) ^ s[i];
+        }
+
+        // digest = TS256(D_FINAL, X): 32-byte message, one block.
+        let mut fin = [0_u64; 25];
+        for (lane, bytes) in fin.iter_mut().zip(x.chunks_exact(8)) {
+            *lane = u64::from_le_bytes(bytes.try_into().expect("8-byte lane"));
+        }
+        fin[4] ^= u64::from(D_FINAL); // byte 32
+        fin[16] ^= 0x80_u64 << 56; // byte 135
+        p1600(&mut fin, PULSEHASH_V1_ROUNDS);
+        let mut digest = [0_u8; 32];
+        squeeze(&fin, &mut digest);
+        digest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pow_native_kheavyhash::{native_kheavyhash_digest, NativeKHeavyHasher};
+    use sha3::{
+        digest::{ExtendableOutput, Update, XofReader},
+        TurboShake256, TurboShake256Core,
+    };
+
+    const CHAIN: &str = "pulsedag-v3-pulsehash-test";
+    const PRE: &[u8] = b"PulseDAG:PulseHash:v1:test-preimage";
+
+    fn reference_ts256(domain: u8, msg: &[u8], len: usize) -> Vec<u8> {
+        let mut h = TurboShake256::from_core(TurboShake256Core::new(domain));
+        h.update(msg);
+        let mut out = vec![0_u8; len];
+        h.finalize_xof().read(&mut out);
+        out
+    }
+
+    /// Straightforward spec implementation using the sha3 crate only.
+    fn spec_digest(chain: &str, pre: &[u8], nonce: u64) -> [u8; 32] {
+        let ctx = PulseHashV1Chain::new(chain);
+        let p = reference_ts256(D_PREHASH, pre, 32);
+        let mut m = p.clone();
+        m.extend_from_slice(&nonce.to_le_bytes());
+        let s = reference_ts256(D_NONCE, &m, 32);
+        let v: Vec<u32> = s
+            .iter()
+            .flat_map(|b| [u32::from(b >> 4), u32::from(b & 0xf)])
+            .collect();
+        let w: Vec<u8> = (0..N)
+            .map(|i| {
+                ((0..N)
+                    .map(|j| u32::from(ctx.matrix[i][j]) * v[j])
+                    .sum::<u32>()
+                    >> 10) as u8
+            })
+            .collect();
+        let x: Vec<u8> = (0..32)
+            .map(|i| ((w[2 * i] << 4) | w[2 * i + 1]) ^ s[i])
+            .collect();
+        reference_ts256(D_FINAL, &x, 32).try_into().unwrap()
+    }
+
+    #[test]
+    fn local_turboshake_matches_sha3_crate() {
+        for len in [0, 1, 31, 32, 40, 135, 136, 137, 300] {
+            let msg: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            for out_len in [32, 200] {
+                let mut ours = vec![0_u8; out_len];
+                turboshake256(0x1f, &msg, &mut ours);
+                assert_eq!(
+                    ours,
+                    reference_ts256(0x1f, &msg, out_len),
+                    "len {len} out {out_len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn optimized_path_matches_spec() {
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        for nonce in [0, 1, 0xdead_beef, u64::MAX] {
+            assert_eq!(ctx.digest(PRE, nonce), spec_digest(CHAIN, PRE, nonce));
+        }
+        assert_eq!(ctx.digest(b"", 0), spec_digest(CHAIN, b"", 0));
+    }
+
+    #[test]
+    fn known_answer_vectors_are_stable() {
+        // Self-generated pins: detect accidental changes, do not prove
+        // correctness. An independent implementation must reproduce them.
+        let got: Vec<String> = [(CHAIN, 0_u64), (CHAIN, u64::MAX), ("pulsedag-other", 42)]
+            .iter()
+            .map(|&(chain, nonce)| hex::encode(PulseHashV1Chain::new(chain).digest(PRE, nonce)))
+            .collect();
+        println!("PULSEHASH_V1_VECTORS {got:?}");
+        assert_eq!(got, PINNED.to_vec());
+    }
+
+    const PINNED: [&str; 3] = [
+        "0e90241551db24aaa9f147cb0f7f824c89abecc3f60ebf6e0dd8b097da289758",
+        "5dc56fea9215c6519069b8e657de330475266c5c74d86d36c4adb9a24e0d419f",
+        "eed3db4b8646808ecd30d9a27f18cf1c64e1ce11d2aa8f3b3067b52af31b5ed9",
+    ];
+
+    #[test]
+    fn chain_matrices_are_full_rank_stable_and_chain_bound() {
+        let a = PulseHashV1Chain::new(CHAIN);
+        let b = PulseHashV1Chain::new(CHAIN);
+        let c = PulseHashV1Chain::new("another-chain");
+        for ctx in [&a, &b, &c] {
+            assert_eq!(rank_mod_p(&ctx.matrix), N);
+        }
+        assert_eq!(a.matrix, b.matrix);
+        assert_ne!(a.matrix, c.matrix);
+        // Length-prefixed chain id: no ambiguity between ids that share bytes.
+        assert_ne!(
+            PulseHashV1Chain::new("ab").matrix,
+            PulseHashV1Chain::new("a").matrix
+        );
+    }
+
+    /// Golden vectors generated by the independent pure-Python oracle
+    /// (`scripts/pulsehash_v1_1_oracle.py`), written from the specification.
+    #[test]
+    fn matches_independent_python_oracle_vectors() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_vectors.json"
+        ))
+        .expect("vector fixture parses");
+        let vectors = fixture["vectors"].as_array().expect("vector list");
+        assert!(vectors.len() >= 10);
+        for v in vectors {
+            let ctx = PulseHashV1Chain::new(v["chain_id"].as_str().unwrap());
+            let pre = hex::decode(v["pre_pow_hex"].as_str().unwrap()).unwrap();
+            let nonce: u64 = v["nonce"].as_str().unwrap().parse().unwrap();
+            assert_eq!(
+                hex::encode(ctx.digest(&pre, nonce)),
+                v["digest"].as_str().unwrap(),
+                "vector {}",
+                v["name"]
+            );
+        }
+    }
+
+    /// Consensus-level vectors from the Python oracle: the node's own v3 shape
+    /// gate, canonical mining preimage and `compare_pow_hash_to_target` must
+    /// reach the same accept/reject decision and digest.
+    #[test]
+    fn matches_independent_consensus_vectors() {
+        use crate::{
+            header_v3::{
+                canonical_mining_preimage_bytes_v3, validate_block_header_v3_shape, BlockHeaderV3,
+            },
+            pow::compare_pow_hash_to_target,
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
+        ))
+        .expect("consensus fixture parses");
+        let vectors = fixture["vectors"].as_array().expect("vector list");
+        assert_eq!(vectors.len(), 9);
+        for v in vectors {
+            let name = v["name"].as_str().unwrap();
+            let chain = v["chain_id"].as_str().unwrap();
+            let header: BlockHeaderV3 = serde_json::from_value(v["header"].clone()).unwrap();
+            let mut target = [0_u8; 32];
+            target.copy_from_slice(&hex::decode(v["target"].as_str().unwrap()).unwrap());
+            let expect_accept = v["expect"] == "accept";
+
+            if validate_block_header_v3_shape(&header, chain).is_err() {
+                assert!(!expect_accept, "{name}: shape-invalid header must reject");
+                assert!(
+                    v.get("digest").is_none(),
+                    "{name}: oracle also rejected early"
+                );
+                continue;
+            }
+            let pre = canonical_mining_preimage_bytes_v3(&header, chain).unwrap();
+            assert_eq!(
+                hex::encode(&pre),
+                v["pre_pow_hex"].as_str().unwrap(),
+                "{name}"
+            );
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                compare_pow_hash_to_target(&digest, &target),
+                expect_accept,
+                "{name}"
+            );
+            if name == "old-kheavyhash-work" {
+                // The same work is valid under native KHeavyHash: old work is
+                // rejected because the algorithm changed, not by accident.
+                let old = native_kheavyhash_digest(&pre, header.nonce);
+                assert!(compare_pow_hash_to_target(&old, &target), "{name}");
+            }
+        }
+    }
+
+    /// Difficulty-bits vectors from the Python oracle: header bits go through
+    /// the node's own `validate_v3_pow_target`, `target_from_bits` and
+    /// `v3_pow_preimage_bytes`; chain identity is checked via the v3 block hash.
+    #[test]
+    fn matches_independent_bits_and_identity_vectors() {
+        use crate::{
+            header_v3::{compute_block_hash_v3, BlockHeaderV3},
+            pow::{compare_pow_hash_to_target, target_from_bits},
+            pow_v3::{v3_pow_preimage_bytes, validate_v3_pow_target},
+        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_bits_vectors.json"
+        ))
+        .expect("bits fixture parses");
+        let vectors = fixture["vectors"].as_array().expect("vector list");
+        assert_eq!(vectors.len(), 9);
+        for v in vectors {
+            let name = v["name"].as_str().unwrap();
+            let chain = v["chain_id"].as_str().unwrap();
+            let header: BlockHeaderV3 = serde_json::from_value(v["header"].clone()).unwrap();
+            let target = target_from_bits(header.difficulty);
+            assert_eq!(hex::encode(target), v["target"].as_str().unwrap(), "{name}");
+            let bits_valid = v["bits_valid"].as_bool().unwrap();
+            assert_eq!(
+                validate_v3_pow_target(header.difficulty).is_ok(),
+                bits_valid,
+                "{name}"
+            );
+            let preimage = v3_pow_preimage_bytes(&header, chain);
+            if !bits_valid {
+                assert!(
+                    preimage.is_err(),
+                    "{name}: invalid bits must stop before hashing"
+                );
+                assert_eq!(v["expect"], "reject", "{name}");
+                continue;
+            }
+            let pre = preimage.unwrap();
+            assert_eq!(
+                hex::encode(&pre),
+                v["pre_pow_hex"].as_str().unwrap(),
+                "{name}"
+            );
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(hex::encode(digest), v["digest"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                compare_pow_hash_to_target(&digest, &target),
+                v["expect"] == "accept",
+                "{name}"
+            );
+        }
+
+        // Same work meets the target on two chains: PoW binds the chain only
+        // probabilistically; the chain-bound block hash is the deterministic part.
+        let identity = &fixture["identity"];
+        let header: BlockHeaderV3 = serde_json::from_value(identity["header"].clone()).unwrap();
+        let chains = identity["chains"].as_object().unwrap();
+        assert_eq!(chains.len(), 2);
+        let mut hashes = Vec::new();
+        for (chain, row) in chains {
+            let pre = v3_pow_preimage_bytes(&header, chain).unwrap();
+            let digest = PulseHashV1Chain::new(chain).digest(&pre, header.nonce);
+            assert_eq!(
+                hex::encode(digest),
+                row["digest"].as_str().unwrap(),
+                "{chain}"
+            );
+            assert!(compare_pow_hash_to_target(
+                &digest,
+                &target_from_bits(header.difficulty)
+            ));
+            let hash = compute_block_hash_v3(&header, chain).unwrap();
+            assert_eq!(hash, row["block_hash_v3"].as_str().unwrap(), "{chain}");
+            hashes.push(hash);
+        }
+        assert_ne!(hashes[0], hashes[1]);
+    }
+
+    #[test]
+    fn rank_detects_singular_matrices() {
+        let mut m = PulseHashV1Chain::new(CHAIN).matrix;
+        m[9] = m[2];
+        assert!(rank_mod_p(&m) < N);
+        assert_eq!(rank_mod_p(&[[0; N]; N]), 0);
+    }
+
+    #[test]
+    fn differs_from_kheavyhash() {
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        for nonce in 0..64 {
+            assert_ne!(ctx.digest(PRE, nonce), native_kheavyhash_digest(PRE, nonce));
+        }
+    }
+
+    #[test]
+    fn avalanche_and_balance() {
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        let base = ctx.digest(PRE, 42);
+        let mut flipped = 0_u32;
+        for bit in 0..64 {
+            let mut pre = PRE.to_vec();
+            pre[bit / 8] ^= 1 << (bit % 8);
+            let d = ctx.digest(&pre, 42);
+            flipped += base
+                .iter()
+                .zip(d.iter())
+                .map(|(a, b)| (a ^ b).count_ones())
+                .sum::<u32>();
+        }
+        let mean = f64::from(flipped) / 64.0;
+        assert!((112.0..144.0).contains(&mean), "avalanche mean {mean}");
+
+        let t = ctx.template(PRE);
+        let ones: u32 = (0..2048_u64)
+            .map(|n| t.hash_nonce(n).iter().map(|b| b.count_ones()).sum::<u32>())
+            .sum();
+        let ratio = f64::from(ones) / (2048.0 * 256.0);
+        assert!((0.495..0.505).contains(&ratio), "ones ratio {ratio}");
+    }
+
+    #[test]
+    #[ignore = "benchmark: cargo test --release -p pulsedag-core --lib pow_pulsehash_v1 -- --ignored --nocapture"]
+    fn bench_pulsehash_v1_vs_kheavyhash() {
+        use std::{hint::black_box, time::Instant};
+        let iters = 200_000_u64;
+        let per = |d: std::time::Duration, n: u64| d.as_nanos() as f64 / n as f64;
+
+        // Mining: hashes per second on a fixed template.
+        let ctx = PulseHashV1Chain::new(CHAIN);
+        let t = ctx.template(PRE);
+        let start = Instant::now();
+        for n in 0..iters {
+            black_box(t.hash_nonce(black_box(n)));
+        }
+        let ph_mine = per(start.elapsed(), iters);
+        let k = NativeKHeavyHasher::new(PRE);
+        let start = Instant::now();
+        for n in 0..iters {
+            black_box(k.hash_nonce(black_box(n)));
+        }
+        let kh_mine = per(start.elapsed(), iters);
+
+        // Verification: one header each time (different preimages).
+        let headers: Vec<Vec<u8>> = (0..2_000_u32)
+            .map(|i| [PRE, &i.to_le_bytes()].concat())
+            .collect();
+        let start = Instant::now();
+        for h in &headers {
+            black_box(ctx.digest(h, 7));
+        }
+        let ph_verify = per(start.elapsed(), headers.len() as u64);
+        let start = Instant::now();
+        for h in &headers {
+            black_box(native_kheavyhash_digest(h, 7));
+        }
+        let kh_verify = per(start.elapsed(), headers.len() as u64);
+
+        let start = Instant::now();
+        let builds = 50;
+        for e in 0..builds {
+            black_box(PulseHashV1Chain::new(&format!("chain-{e}")));
+        }
+        let chain_build = per(start.elapsed(), builds);
+
+        println!("BENCH mining   ns/hash : pulsehash {ph_mine:.0} | kheavyhash {kh_mine:.0} | speedup {:.2}x", kh_mine / ph_mine);
+        println!("BENCH verify   ns/hdr  : pulsehash {ph_verify:.0} | kheavyhash {kh_verify:.0} | speedup {:.1}x", kh_verify / ph_verify);
+        println!("BENCH chain build ns   : {chain_build:.0} (once at startup)");
+    }
+}
