@@ -10,6 +10,7 @@ on:
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
+      - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
@@ -128,6 +129,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+
+      - name: Wallet D=8 wire and identity replay
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --lib pulsehash_d8_wallet_signatures \
+            2>&1 | tee ci-evidence/pulsehash/wallet-study.txt
 
       - name: Offline RPC and miner D=8 round trip
         run: |
