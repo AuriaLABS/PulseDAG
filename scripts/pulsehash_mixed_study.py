@@ -19,6 +19,8 @@ RULES = FIXTURES / "pulsehash_v1_1_work_profile.txt"
 K = 3
 SPENDS = (10, 17, 32)
 FUNDING = "aa" * 32
+D8_RULES = FIXTURES / "pulsehash_v1_1_work_profile_d8.txt"
+D8_FIXTURE = FIXTURES / "pulsehash_v1_1_mixed_d8.json"
 CONFIG = b"PulseDAG/PulseHash/fork-config/v2"
 
 
@@ -55,10 +57,13 @@ def state(owner, txid, amount, height):
     return sha(lp(b"PulseDAG:utxo-state-root:v1") + le(1) + entry).hex()
 
 
-def configuration(p, opening):
+def configuration(p, opening, divisor=2):
     if type(p) is not int or p not in (0, 64):
         raise ValueError("unsupported precision")
-    rules = sha(RULES.read_bytes().replace(b"\r\n", b"\n"))
+    if divisor not in (2, 8):
+        raise ValueError("unsupported identity divisor")
+    profile = D8_RULES if divisor == 8 else RULES
+    rules = sha(profile.read_bytes().replace(b"\r\n", b"\n"))
     return CONFIG + config_bytes(K) + rules + bytes([p]) + bytes.fromhex(opening)
 
 
@@ -161,7 +166,7 @@ def layout(i):
     return front[i-1] if i <= len(front) else ([i-1], 2*(i-4))
 
 
-def run(control, p, keys=None, pins=None, conflict=False):
+def run(control, p, keys=None, pins=None, conflict=False, divisor=2):
     if keys:
         public, _ = keys[0]
         owner = hashlib.sha3_256(b"PulseDAG:pq-address:v1" + lp(public[0]) + lp(public[1])).digest()
@@ -170,7 +175,7 @@ def run(control, p, keys=None, pins=None, conflict=False):
         account = pins["address"]
     value, prev = 100, FUNDING
     balance = state(account, prev, value, 0)
-    config = sha(configuration(p, balance))
+    config = sha(configuration(p, balance, divisor))
     label = "study-testnet"
     initial = genesis(START)
     chain = commitment(label, algorithm_digest(control), config, canonical_header(initial, label, True))
@@ -215,7 +220,7 @@ def run(control, p, keys=None, pins=None, conflict=False):
         window = paths[selected][-20:]
         delta = headers[selected]["timestamp_ns"] - headers[window[0]]["timestamp_ns"]
         mean = delta // (len(window)-1) if len(window) > 1 else TICK
-        bits = retarget(headers[selected]["difficulty"], mean)["next_bits"]
+        bits = retarget(headers[selected]["difficulty"], mean, divisor)["next_bits"]
         height = max(headers[j]["height"] for j in parents) + 1
         txs = [claim(binding, i)]
         witnesses = [txs[0]["txid"]]
@@ -302,9 +307,28 @@ def check(conflict):
         print(f"PASS mixed conflict={conflict} control={r['control']} p={r['precision']} blue=30 red=2 tip={r['tip']}")
 
 
+def check_d8(emit=False):
+    if emit:
+        with tempfile.TemporaryDirectory() as folder:
+            keys = (keypair(Path(folder), 17, 35), keypair(Path(folder), 49, 69))
+            rows = [run(False, 64, keys=keys, conflict=c, divisor=8) for c in (False, True)]
+        print(json.dumps(rows, indent=2))
+        return
+    pins = json.loads(D8_FIXTURE.read_text(encoding="utf-8"))
+    if len(pins) != 2:
+        raise ValueError("expected mixed and conflict D=8 histories")
+    for conflict, row in zip((False, True), pins):
+        if run(False, 64, pins=row, conflict=conflict, divisor=8) != row:
+            raise ValueError("D=8 history mismatch")
+        print(f"PASS matrix Q64 D=8 conflict={conflict} tip={row['tip']}")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:]:
+    if sys.argv[1:] == ["--emit-d8"]:
+        check_d8(emit=True)
+    elif sys.argv[1:]:
         check(sys.argv[1:] == ["--emit-conflicts"])
     else:
         check(False)
         check(True)
+        check_d8()
