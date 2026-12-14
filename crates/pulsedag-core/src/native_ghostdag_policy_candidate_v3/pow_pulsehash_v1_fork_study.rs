@@ -370,3 +370,35 @@ fn mixed_target_forks_and_header_replay() {
         assert!(foreign.replay(&rows, p).is_err());
     }
 }
+
+#[test]
+fn capacity_changes_match_rolling_retarget_vectors() {
+    let traces: Vec<Vec<(u64, u32)>> = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_capacity.json"
+    ))
+    .unwrap();
+    assert_eq!(traces.len(), 5);
+    assert_eq!(PRODUCTION_V3_RETARGET_WINDOW, 20);
+    for trace in traces {
+        assert_eq!(trace.len(), 76);
+        let mut bits = 0x1d00ffff;
+        let mut time = START;
+        let mut history: Vec<_> = (0..20)
+            .map(|i| V3RetargetSample {
+                timestamp_ns: START - i * TICK,
+                bits,
+            })
+            .collect();
+        for (interval, expected) in trace {
+            time += interval;
+            history.rotate_right(1);
+            history[0] = V3RetargetSample {
+                timestamp_ns: time,
+                bits,
+            };
+            let decision = expected_difficulty_for_v3_window_ns(&history).unwrap();
+            assert_eq!(decision.expected_bits, expected);
+            bits = decision.expected_bits;
+        }
+    }
+}

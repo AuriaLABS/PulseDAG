@@ -293,3 +293,46 @@ must be positive. Missing reads, stalls or observed decreases suppress the
 estimate. No rollover correction or idle subtraction is attempted. Confirm
 CPU affinity, domain coverage and background load before comparing energy.
 Absent telemetry gives no basis to infer joules from elapsed time.
+
+## Concentration and changing capacity · 14 December 2026
+
+Ten independent operators start with one unit of effective throughput each.
+For 38 blocks one operator's rate becomes f, followed by 38 blocks at the
+original rates. The control spreads the same aggregate capacity equally
+among all ten. Each row is a hypothetical sensitivity case. No multiplier
+comes from CPU timings, hardware prices or measured accelerator performance.
+
+| Exclusive factor | Largest share | Top three | Sum of squared shares | First 38 mean intervals, min–max (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.00% | 30.00% | 0.1000 | 500–500 |
+| 2 | 18.18% | 36.36% | 0.1074 | 455–537 |
+| 4 | 30.77% | 46.15% | 0.1479 | 322–655 |
+| 8 | 47.06% | 58.82% | 0.2526 | 216–789 |
+| 16 | 64.00% | 72.00% | 0.4240 | 131–993 |
+
+All operators use the same target and have equal eligibility per hit.
+Expected work per second scales with rate times success probability times
+credited work. The last two terms cancel when normalizing across operators
+for either integer or Q64 credit. The distributed control therefore keeps
+10% per operator throughout. At f=4, lowering only the faster operator's
+relative credit to 75% gives 25%. Separately, aggregating four baseline
+operators under one template coordinator gives that coordinator 40% of
+job assignment while each owner retains 10% of capacity.
+
+The single-spine model starts at 0x1d00ffff with 19 intervals of 500 ms.
+For capacity C it floors 500,000,000 × 10/C × (initial target + 1)/(current
+target + 1) to nanoseconds. Each new interval replaces the oldest. The
+19-interval mean feeds the next compact target. Equal aggregate capacity
+produces identical traces by construction. The Python study checks the
+[380 pinned steps](fixtures/pulsehash_v1_1_capacity.json) and Rust replays
+the supplied intervals through the dormant retarget function. At f=4,
+after capacity returns to baseline, modeled intervals span 226–776 ms.
+Test these transients with stochastic arrivals and multiparent propagation
+before drawing conclusions about stability.
+
+These shares describe expected work under the assumptions above. Actual
+pool control, rents, rewards, blue/red selection and security thresholds
+remain unmeasured. To distinguish designs, benchmark sustained nonce rates
+with prehash reuse, energy and availability on comparable CPU, GPU and
+specialized hardware. The paired header measurements alone cannot rank
+concentration risk.

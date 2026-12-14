@@ -2,6 +2,7 @@
 """PQ-13 research only. No live chain state, hardware claims or mining code."""
 import json
 import math
+from fractions import Fraction
 from pathlib import Path
 
 from pulsehash_v1_1_oracle import (
@@ -136,6 +137,69 @@ def check_restarts():
         print(f"dense runs={runs} measured={repeated(q, runs):.9g} discarded_prefixes={q:.9g}")
 
 
+def concentration(rates):
+    """Normalized expected work shares under a common target and credit rule."""
+    if not rates or any(type(r) not in (int, Fraction) or r <= 0 for r in rates):
+        raise ValueError("positive exact rates required")
+    total = sum(rates)
+    shares = sorted((Fraction(r, total) for r in rates), reverse=True)
+    return shares[0], sum(shares[:3]), sum(s * s for s in shares)
+
+
+def capacity_trace(rate):
+    """Synthetic single spine, starting at equilibrium with ten capacity units."""
+    bits = BASE
+    history = [TICK_NS] * 19
+    trace = []
+    for capacity in [rate] * 38 + [10] * 38:
+        # Floor the mean waiting time to integer ns. No random arrivals.
+        interval = 10 * TICK_NS * (target(BASE) + 1) // (capacity * (target(bits) + 1))
+        history = history[1:] + [interval]
+        bits = retarget(bits, sum(history) // 19)["next_bits"]
+        trace.append((interval, bits))
+    return trace
+
+
+def check_concentration():
+    equal = [1] * 10
+    for invalid in ([], [0], [1, -1], [True], [1.5]):
+        try:
+            concentration(invalid)
+        except ValueError:
+            continue
+        raise ValueError("invalid capacity accepted")
+    baseline = concentration(equal)
+    if baseline != (Fraction(1, 10), Fraction(3, 10), Fraction(1, 10)):
+        raise ValueError("baseline concentration mismatch")
+    pins = json.loads(FIXTURE.with_name("pulsehash_v1_1_capacity.json").read_text(encoding="utf-8"))
+    if len(pins) != 5:
+        raise ValueError("capacity trace count mismatch")
+    for index, factor in enumerate((1, 2, 4, 8, 16)):
+        exclusive = [factor] + equal[1:]
+        distributed = [Fraction(sum(exclusive), 10)] * 10
+        expected = concentration(exclusive)
+        trace = capacity_trace(sum(exclusive))
+        if [list(row) for row in trace] != pins[index]:
+            raise ValueError("capacity trace mismatch")
+        if trace != capacity_trace(sum(distributed)) or concentration(distributed) != baseline:
+            raise ValueError("equal capacity control mismatch")
+        if expected[2] != Fraction(factor * factor + 9, (factor + 9) ** 2):
+            raise ValueError("squared share mismatch")
+        for _, bits in trace:
+            for precision in (0, 64):
+                credit = (SPACE << precision) // (target(bits) + 1)
+                weight = Fraction((target(bits) + 1) * credit, SPACE << precision)
+                if concentration([rate * weight for rate in exclusive]) != expected:
+                    raise ValueError("common credit changed normalized shares")
+        print(f"PASS capacity x{factor} top1/top3/HHI={tuple(map(str, expected))} "
+              f"bits38={trace[37][1]:#010x} bits76={trace[-1][1]:#010x}")
+    # Separate ownership, job assignment and conditional credit sensitivity.
+    if concentration([4, 1, 1, 1, 1, 1, 1]) != (Fraction(2, 5), Fraction(3, 5), Fraction(11, 50)):
+        raise ValueError("job coordinator aggregation mismatch")
+    if concentration([4 * Fraction(3, 4)] + equal[1:])[0] != Fraction(1, 4):
+        raise ValueError("relative credit mismatch")
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -156,6 +220,7 @@ def check_matrix_pair():
 def check():
     check_matrix_pair()
     check_restarts()
+    check_concentration()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,
