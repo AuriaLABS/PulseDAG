@@ -696,7 +696,10 @@ fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
     candidate.nonce = first;
     assert!(job.accepts_submission(chain, &candidate));
     assert_eq!(first, block.header.nonce);
-    assert_eq!(compute_block_hash_v3(&candidate, chain).unwrap(), block.hash);
+    assert_eq!(
+        compute_block_hash_v3(&candidate, chain).unwrap(),
+        block.hash
+    );
 
     // Advance to a fresh template and try the same job against its new header.
     assert!(!job.matches_candidate(chain, &blocks[2].header));
@@ -712,7 +715,12 @@ fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
     // The independent Python oracles identify nonce 3 as KHeavyHash-only
     // on this exact v3 header and target.
     candidate.nonce = 3;
-    assert!(evaluate_v3_header_pow(&candidate, chain).unwrap().pow.accepted);
+    assert!(
+        evaluate_v3_header_pow(&candidate, chain)
+            .unwrap()
+            .pow
+            .accepted
+    );
     assert!(!job.accepts_submission(chain, &candidate));
 }
 
