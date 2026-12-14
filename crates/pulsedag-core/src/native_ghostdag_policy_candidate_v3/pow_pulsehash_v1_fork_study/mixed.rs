@@ -19,11 +19,11 @@ use crate::{
         NativeV3PreviousAuthenticatedPosition as Position,
     },
     native_v3_checkpoint_snapshot_bytes_trial as snapshot,
+    pow_pulsehash_v1::tests::fork_study_spec_digest,
     pqc::{
         address_from_hybrid_public_key_v1, decode_hybrid_signature_v1, encode_hybrid_public_key_v1,
         encode_hybrid_signature_v1, pq_address_from_commitment_v1,
     },
-    pow_pulsehash_v1::tests::fork_study_spec_digest,
     reward_settlement_v3::{
         build_dormant_hybrid_reward_claim_v3 as reward,
         validate_dormant_hybrid_non_genesis_reward_v3 as check_reward,
