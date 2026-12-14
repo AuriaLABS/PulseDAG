@@ -41,6 +41,8 @@ use zeroize::Zeroizing;
 mod rocksdb;
 
 const RULES: &str = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile.txt");
+const D8_RULES: &str =
+    include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
 const BUDGET: DormantNativeHybridBodyBudgetV3 = DormantNativeHybridBodyBudgetV3 {
     max_transactions: 2,
     max_inputs_and_outputs: 3,
@@ -174,13 +176,18 @@ fn opening(address: &str) -> View {
     View::from([(outpoint, coin)])
 }
 
-fn config(p: u8, opening_root: &str) -> Option<Vec<u8>> {
+fn config(p: u8, opening_root: &str, divisor: i64) -> Option<Vec<u8>> {
     if !matches!(p, 0 | 64) {
         return None;
     }
     let mut out = b"PulseDAG/PulseHash/fork-config/v2".to_vec();
     out.extend(study_config(K as u32)?);
-    out.extend(Sha256::digest(RULES.replace("\r\n", "\n").as_bytes()));
+    let rules = match divisor {
+        2 => RULES,
+        8 => D8_RULES,
+        _ => return None,
+    };
+    out.extend(Sha256::digest(rules.replace("\r\n", "\n").as_bytes()));
     out.push(p);
     out.extend(raw(opening_root));
     Some(out)
@@ -191,6 +198,7 @@ struct Local {
     study: Study,
     binding: ChainBindingV3,
     precision: u8,
+    divisor: i64,
     config_hash: [u8; 32],
     opening: View,
     schedule: &'static [usize],
@@ -198,14 +206,19 @@ struct Local {
 
 impl Local {
     fn new(control: bool, precision: u8, address: &str) -> Self {
+        Self::with_divisor(control, precision, address, 2)
+    }
+
+    fn with_divisor(control: bool, precision: u8, address: &str, divisor: i64) -> Self {
         let opening = opening(address);
-        let bytes = config(precision, &root(&opening)).unwrap();
+        let bytes = config(precision, &root(&opening), divisor).unwrap();
         let study = Study::with_config(control, &bytes);
         let binding = ChainBindingV3::new(&study.chain, raw(&study.root)).unwrap();
         Self {
             study,
             binding,
             precision,
+            divisor,
             config_hash: Sha256::digest(bytes).into(),
             opening,
             schedule: &SPENDS,
@@ -246,10 +259,14 @@ fn apply(view: &mut View, tx: &Transaction, binding: &ChainBindingV3, height: u6
 }
 
 fn build(case: &Case) -> (Local, Vec<BlockEnvelopeV3>) {
+    build_with_divisor(case, 2)
+}
+
+fn build_with_divisor(case: &Case, divisor: i64) -> (Local, Vec<BlockEnvelopeV3>) {
     let keys = Keys::new(17, 35);
     let account = address_from_hybrid_public_key_v1(&keys.key()).unwrap();
     assert_eq!(account, case.address);
-    let mut local = Local::new(case.control, case.precision, &account);
+    let mut local = Local::with_divisor(case.control, case.precision, &account, divisor);
     if case.spends.len() == CONFLICTS.len() {
         local.schedule = &CONFLICTS;
     }
@@ -351,7 +368,9 @@ fn verify(
         headers.push(block.header.clone());
         ids.push(block.hash.clone());
     }
-    local.study.replay(&headers, u32::from(local.precision))
+    local
+        .study
+        .replay_with_divisor(&headers, u32::from(local.precision), local.divisor)
 }
 
 // Validate each branch against its own parent before resolving conflicts.
@@ -628,60 +647,81 @@ fn competing_hybrid_spends_require_valid_losing_witnesses() {
 #[test]
 fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
     for case in cases() {
-        let (producer, blocks) = build(&case);
-        let (claim, pin) = checkpoint(&case, &producer);
-        let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
-        let authority = Keys::new(73, 89);
-        let startup_bytes = startup_payload(&producer);
-        let startup_signature = authority.sign(&startup_bytes);
-        drop(producer);
-
-        // A fresh verifier derives its own identity and authenticates it before
-        // examining the independent checkpoint authority or snapshot bytes.
-        let local = Local::new(case.control, case.precision, &case.address);
-        let expected = startup_payload(&local);
-        assert!(verify_startup_pin(
-            &expected,
-            &startup_bytes,
-            &authority.public,
-            &startup_signature,
-        ));
-        assert!(!verify_startup_pin(
-            &expected,
-            &startup_bytes,
-            &pin.signer,
-            &startup_signature,
-        ));
-        let token = read(&claim, &pin, None, &bytes[..], LIMIT).unwrap();
-        let v = token.verdict();
-        assert!(v.signature_matches_pinned_key && v.snapshot_bytes_verified);
-        assert!(!v.checkpoint_restore_authorized && !v.testnet_or_mainnet_launch_authorized);
-        assert!(!v.full_dag_consensus_verified && !v.monetary_replay_verified);
-
-        assert_resumed_matches(
-            &case,
-            &local,
-            &blocks,
-            &pin.expected_payload,
-            token.bytes(),
-            blocks[16..].iter().rev().cloned(),
-        );
-
-        let prior = Some(claim.payload.position);
-        assert!(read(&claim, &pin, prior, &bytes[..], LIMIT).is_err());
-        let cap = bytes.len() as u64 - 1;
-        assert!(read(&claim, &pin, None, &bytes[..], cap).is_err());
-        assert!(read(&claim, &pin, None, &bytes[1..], LIMIT).is_err());
-        let mut corrupt = bytes.clone();
-        corrupt[10] ^= 1;
-        assert!(read(&claim, &pin, None, &corrupt[..], LIMIT).is_err());
-        let mut bad = claim.clone();
-        bad.signature.ed25519[0] ^= 1;
-        assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
-        let mut bad = claim.clone();
-        bad.signature.ml_dsa_65[0] ^= 1;
-        assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
+        assert_signed_restart(&case, 2);
     }
+}
+
+#[test]
+fn d8_profile_rebinds_signed_restart_and_conflicting_spends() {
+    let [mixed, conflict]: [Case; 2] = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
+    ))
+    .unwrap();
+    assert_signed_restart(&mixed, 8);
+
+    let (d8, blocks) = build_with_divisor(&conflict, 8);
+    assert_eq!(root(&resolve(&d8, &blocks).unwrap()), conflict.state);
+    let d2 = Local::new(conflict.control, conflict.precision, &conflict.address);
+    assert_ne!(d8.config_hash, d2.config_hash);
+    assert_ne!(d8.study.chain, d2.study.chain);
+    assert_ne!(d8.study.root, d2.study.root);
+    assert_eq!(verify(&d2, &blocks), Err("envelope"));
+}
+
+fn assert_signed_restart(case: &Case, divisor: i64) {
+    let (producer, blocks) = build_with_divisor(case, divisor);
+    let (claim, pin) = checkpoint(case, &producer);
+    let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
+    let authority = Keys::new(73, 89);
+    let startup_bytes = startup_payload(&producer);
+    let startup_signature = authority.sign(&startup_bytes);
+    drop(producer);
+
+    // A fresh verifier derives its own identity and authenticates it before
+    // examining the independent checkpoint authority or snapshot bytes.
+    let local = Local::with_divisor(case.control, case.precision, &case.address, divisor);
+    let expected = startup_payload(&local);
+    assert!(verify_startup_pin(
+        &expected,
+        &startup_bytes,
+        &authority.public,
+        &startup_signature,
+    ));
+    assert!(!verify_startup_pin(
+        &expected,
+        &startup_bytes,
+        &pin.signer,
+        &startup_signature,
+    ));
+    let token = read(&claim, &pin, None, &bytes[..], LIMIT).unwrap();
+    let v = token.verdict();
+    assert!(v.signature_matches_pinned_key && v.snapshot_bytes_verified);
+    assert!(!v.checkpoint_restore_authorized && !v.testnet_or_mainnet_launch_authorized);
+    assert!(!v.full_dag_consensus_verified && !v.monetary_replay_verified);
+
+    assert_resumed_matches(
+        case,
+        &local,
+        &blocks,
+        &pin.expected_payload,
+        token.bytes(),
+        blocks[16..].iter().rev().cloned(),
+    );
+
+    let prior = Some(claim.payload.position);
+    assert!(read(&claim, &pin, prior, &bytes[..], LIMIT).is_err());
+    let cap = bytes.len() as u64 - 1;
+    assert!(read(&claim, &pin, None, &bytes[..], cap).is_err());
+    assert!(read(&claim, &pin, None, &bytes[1..], LIMIT).is_err());
+    let mut corrupt = bytes.clone();
+    corrupt[10] ^= 1;
+    assert!(read(&claim, &pin, None, &corrupt[..], LIMIT).is_err());
+    let mut bad = claim.clone();
+    bad.signature.ed25519[0] ^= 1;
+    assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
+    let mut bad = claim.clone();
+    bad.signature.ml_dsa_65[0] ^= 1;
+    assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
 }
 
 // Four fixed-width digests after a dedicated ASCII domain. The local study
@@ -774,7 +814,7 @@ fn work_profile_is_local_and_cannot_be_substituted_on_replay() {
         let changed = Local::new(case.control, case.precision, &address);
         assert_ne!(changed.config_hash, local.config_hash);
         assert_eq!(verify(&changed, &blocks), Err("envelope"));
-        assert!(config(22, &root(&local.opening)).is_none());
+        assert!(config(22, &root(&local.opening), 2).is_none());
     }
 }
 
