@@ -97,3 +97,18 @@ in this fixed graph. GD-08 replay must spend only at 10 and 17, retaining
 98 units and charging two fees. The state root must match the original
 slot 17. The side blocks are generated in memory after disk recovery.
 This does not exercise peer delivery, pruning or a change of selected tip.
+
+## Selected parent changes after recovery
+
+For each original profile a second, independent fork extends the competing
+pair to eight blocks after slot 9. A new merge selects this branch over the
+seven-block branch ending at the recovered checkpoint. The test requires
+strictly greater blue work and identical metadata for reversed header input.
+The selected-chain delta only describes the spine. Full GD-08 replay from
+the opening view must include the two competing spends (101 and 102),
+exclude spend 10 and remove its output. Both scenarios retain 98 units and
+charge two fees, so the test also compares exact state roots and outpoints.
+
+This is an in-memory replay over retained bodies following RocksDB recovery.
+It exercises neither a live database rollback nor a finality policy allowing
+replacement of a trusted checkpoint.

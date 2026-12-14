@@ -116,12 +116,24 @@ fn check_late_merge(local: &Local, prefix: &[BlockEnvelopeV3], next: &BlockEnvel
         assert!(meta.merge_reds.contains(&block.hash));
     }
     let order = order_replayed_study(&study.chain, &study.root, &merge.hash, &headers, &trial);
+    let (view, accepted, excluded) = replay_effects(local, &rows, order.unwrap().ordered);
+    assert_eq!(accepted, [10, 17]);
+    assert_eq!(excluded, [101, 102]);
+    assert_eq!(root(&view), next.header.state_root);
+    println!("PASS late conflict {}", local.study.chain);
+}
+
+fn replay_effects(
+    local: &Local,
+    rows: &[BlockEnvelopeV3],
+    ids: Vec<String>,
+) -> (View, Vec<u64>, Vec<u64>) {
     let mut view = local.opening.clone();
     let mut accepted = Vec::new();
     let mut excluded = Vec::new();
     let mut fees = 0;
-    for id in order.unwrap().ordered {
-        if id == study.root {
+    for id in ids {
+        if id == local.study.root {
             continue;
         }
         let block = rows.iter().find(|b| b.hash == id).unwrap();
@@ -135,13 +147,79 @@ fn check_late_merge(local: &Local, prefix: &[BlockEnvelopeV3], next: &BlockEnvel
             accepted.push(tx.nonce);
         }
     }
-    assert_eq!(accepted, [10, 17]);
-    assert_eq!(excluded, [101, 102]);
     assert_eq!(fees, 2);
     assert_eq!(view.len(), 1);
     assert_eq!(view.values().next().unwrap().amount, 98);
-    assert_eq!(root(&view), next.header.state_root);
-    println!("PASS late conflict {}", local.study.chain);
+    (view, accepted, excluded)
+}
+
+// The same competing pair can win if its branch later has strictly more
+// work. Reuse heights, timestamps and target windows from the linear suffix.
+fn check_switch(local: &Local, recovered: &[BlockEnvelopeV3]) {
+    use crate::native_ghostdag_policy_candidate_v3 as dag;
+
+    let prefix = &recovered[..16];
+    let mut branch = late_branch(local, prefix);
+    let common = advance(local, local.opening.clone(), &prefix[..9]).unwrap();
+    let winner = advance(local, common, &branch).unwrap();
+    let expected = root(&winner);
+    assert_ne!(expected, recovered[16].header.state_root);
+    let old_output = &recovered[16].transactions[1].inputs[0].previous_output;
+    assert!(!winner.contains_key(old_output));
+
+    for template in &recovered[11..17] {
+        let mut block = template.clone();
+        block.header.parents = vec![branch.last().unwrap().hash.clone()];
+        block.transactions.truncate(1);
+        block.header.state_root = expected.clone();
+        let witness = witness_root(&block.transactions, &local.binding, BUDGET).unwrap();
+        block.header.merkle_root = witness;
+        block.hash = local.mine(&mut block.header);
+        branch.push(block);
+    }
+    let old = &prefix[15].hash;
+    let new = &branch.last().unwrap().hash;
+    let mut merge = recovered[17].clone();
+    merge.header.parents = vec![old.clone(), new.clone()];
+    merge.header.parents.sort();
+    merge.header.state_root = expected.clone();
+    merge.hash = local.mine(&mut merge.header);
+    let mut rows = prefix.to_vec();
+    rows.extend(branch.iter().cloned());
+    rows.push(merge.clone());
+    let study = &local.study;
+    let mut headers = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+    for block in &rows {
+        check_envelope(block, &local.binding, BUDGET).unwrap();
+        check_reward(&block.transactions, &local.binding).unwrap();
+        headers.insert(block.hash.clone(), block.header.clone());
+    }
+    let mut input: Vec<_> = rows.iter().map(|b| b.header.clone()).collect();
+    let precision = u32::from(local.precision);
+    let trial = study.replay(&input, precision).unwrap();
+    input.reverse();
+    assert_eq!(study.replay(&input, precision).unwrap(), trial);
+    let meta = &trial.blocks[&merge.hash];
+    assert_eq!(meta.selected_parent.as_ref(), Some(new));
+    assert_eq!(meta.blue_score, merge.header.blue_score);
+    assert_eq!(meta.merge_reds.len(), 7);
+
+    // Spine diagnostics only. Monetary effects come from full GD-08 order.
+    let change = dag::preview_dormant_v3_candidate_selected_chain_delta(&trial, old, new).unwrap();
+    assert_eq!(change.common_selected_ancestor, prefix[8].hash);
+    assert_eq!(change.detach_tip_first.len(), 7);
+    assert_eq!(change.attach_ancestor_first.len(), 8);
+    let work = change.new_tip_blue_work.compare(&change.old_tip_blue_work);
+    assert!(work.is_gt());
+    let order = order_replayed_study(&study.chain, &study.root, &merge.hash, &headers, &trial);
+    let ids = order.unwrap().ordered;
+    assert_eq!(ids.len(), rows.len() + 1);
+    let (view, accepted, excluded) = replay_effects(local, &rows, ids);
+    assert_eq!(accepted, [101, 102]);
+    assert_eq!(excluded, [10]);
+    assert_eq!(root(&view), expected);
+    assert!(!view.contains_key(old_output));
+    println!("PASS selected switch {}", study.chain);
 }
 
 fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV3]) {
@@ -180,6 +258,7 @@ fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
     combined.extend(suffix.into_iter().rev());
     if local.schedule == SPENDS {
         check_late_merge(local, &combined[..16], &combined[16]);
+        check_switch(local, &combined);
     }
     let foreign = fs::read(path.join("foreign-17")).unwrap();
     combined[16] = serde_json::from_slice(&foreign).unwrap();
