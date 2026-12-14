@@ -11,6 +11,9 @@ on:
       - "crates/pulsedag-rpc/Cargo.toml"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
+      - "crates/pulsedag-wallet/src/lib.rs"
+      - "crates/pulsedag-wallet/Cargo.toml"
+      - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
@@ -135,6 +138,13 @@ jobs:
           set -euo pipefail
           cargo test --locked -p pulsedag-wallet --lib pulsehash_d8_wallet_signatures \
             2>&1 | tee ci-evidence/pulsehash/wallet-study.txt
+
+      - name: Wallet authenticated startup profile
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --features pulsehash-study --lib \
+            pulsehash_wallet_requires_authenticated_startup_binding \
+            2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
 
       - name: Offline RPC and miner D=8 round trip
         run: |
