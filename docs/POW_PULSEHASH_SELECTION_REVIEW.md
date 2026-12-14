@@ -26,6 +26,32 @@ Select one proof, a work precision p (0 or 64 fractional bits) and a retarget da
 
 Prefixes identify fixture rows for review. At startup authenticate the whole local profile, including the algorithm digest, config digest, derived effective ID and final genesis hash. The two constructions have identical configuration digests at equal precision. Peer and RPC inputs must never select the verifier. Changing D to 4 or 8 requires committing revised work-rule bytes, deriving fresh identities and regenerating genesis, first-child, fork, transaction and checkpoint vectors. The [pre-genesis recipe](POW_PULSEHASH_IDENTITY_STUDY.md) gives the exact acyclic encoding.
 
+## Profile for the first offline integration run
+
+Use **matrix v1.1 with Q64 work and D=2** as the first integration baseline.
+Q64 preserves distinctions demonstrated by the mixed-target tests. D=2
+keeps the existing signed fixtures and identity reproducible during wiring.
+The matrix path had the lower CPU verification time in the paired runs.
+The baseline is for the offline harness. SHAKE remains a comparison profile.
+The production difficulty choice still needs measured propagation and a recovery
+criterion. The D=2 baseline recovered in **0 of 16** of the 500 ms per-peer
+trials within 30 seconds.
+
+Use the `control=false`, `precision=64` row of the [mixed fixture](fixtures/pulsehash_v1_1_mixed.json).
+The comparator row `control=true` at the same precision has the same config digest
+and a distinct algorithm digest, chain ID and genesis. Build the first integration
+test around the matrix row, including its 16-block signed prefix and 32-block
+terminal tip, order and state pins.
+
+| Consumer | First check |
+| --- | --- |
+| Node and CPU miner | Derive the same preimage and expected bits from a local template. Submit one fresh solution. Reject an old job after a tip or profile change. |
+| Wallet | Authorize and validate the same spend under the pinned chain ID and genesis. Reject a spend from the comparator profile. |
+| Recovery | Authenticate startup with the local profile authority before accepting a separately signed checkpoint. Restart from its prefix, replay the suffix and match the pinned tip, order and state. |
+
+The offline replay exercises the last row with separate startup and checkpoint
+signers. Node/miner RPC and wallet process wiring remain to be tested.
+
 ## Evidence needed for selection and integration
 
 - **Difficulty.** At 500 ms nominal delay with independent per-peer delivery, 0/16, 6/16 and 12/16 seeds met the recovery criterion within 30 seconds for D=2, 4 and 8. Median selected-spine gaps were 493, 526 and 550 ms respectively. Repeat with measured multi-hop propagation and agree the recovery and cadence criteria before selecting D. [Experiment and metric](POW_PULSEHASH_PQ13_STUDY.md)
