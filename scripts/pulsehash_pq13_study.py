@@ -72,6 +72,70 @@ def grover(marked, n, iterations):
     return math.sin((2 * iterations + 1) * angle) ** 2
 
 
+def repeated(q, runs):
+    if type(runs) is not int or runs < 1 or not 0 <= q <= 1:
+        raise ValueError("invalid repeat parameters")
+    return 1.0 if q == 1 else -math.expm1(runs * math.log1p(-q))
+
+
+def sparse_trials(n, p, steps, runs):
+    """Average over a binomial marked count, keeping M fixed on shared templates."""
+    if type(n) is not int or n < 1 or not 0 < p < 1 or n * p > 1.01:
+        raise ValueError("outside sparse model")
+    if type(steps) is not int or steps < 0:
+        raise ValueError("invalid steps")
+    mass = math.exp(n * math.log1p(-p))
+    single, shared = [], []
+    for m in range(min(n, 24) + 1):
+        q = grover(m, n, steps)
+        single.append(mass * q)
+        shared.append(mass * repeated(q, runs))
+        ratio = (n - m) * p / ((m + 1) * (1 - p))
+        mass *= ratio
+    # Ratios decrease with m. Bound omitted probability, excluding rounding.
+    if ratio >= 1 or mass / (1 - ratio) > 1e-23:
+        raise ValueError("binomial tail too large")
+    one = math.fsum(single)
+    return one, math.fsum(shared), repeated(one, runs)
+
+
+def check_restarts():
+    # Exhaust every marked subset, independently of the mass recurrence.
+    n, p = 8, 0.125
+    for steps in (0, 1, 3, 8):
+        one, shared, fresh = sparse_trials(n, p, steps, 4)
+        ref, same = [], []
+        for mask in range(1 << n):
+            m = bin(mask).count("1")
+            weight = p ** m * (1 - p) ** (n - m)
+            q = grover(m, n, steps)
+            ref.append(weight * q)
+            same.append(weight * (1 - (1 - q) ** 4))
+        expected = math.fsum(ref), math.fsum(same), 1 - (1 - math.fsum(ref)) ** 4
+        for a, b in zip((one, shared, fresh), expected):
+            if not math.isclose(a, b, rel_tol=1e-13):
+                raise ValueError("exhaustive restart check failed")
+    p, _, available, _ = search(0x19010000)
+    budget = 3_373_259_424  # near pi/4 * sqrt(N), divisible by eight
+    # Independently checked via the Poisson(1) limit at 75 decimal digits.
+    pins = {1: (0.495251960436, 0.495251960436), 2: (0.532868114680, 0.650784154226),
+            4: (0.377634897935, 0.450818133756), 8: (0.235068144169, 0.263902036157)}
+    for runs in (1, 2, 4, 8):
+        one, shared, fresh = sparse_trials(NONCES, p, budget // runs, runs)
+        if not (one <= shared + 1e-15 and shared <= available and shared <= fresh + 1e-15):
+            raise ValueError("invalid shared-template result")
+        if any(abs(a - b) > 1e-11 for a, b in zip((shared, fresh), pins[runs])):
+            raise ValueError("sparse restart pin mismatch")
+        print(f"sparse runs={runs} one={one:.9g} shared={shared:.9g} fresh={fresh:.9g}")
+    _, mean, _, _ = search(BASE)
+    dense = {1: 0.0231071591, 2: 0.0115896482, 4: 0.00580980665, 8: 0.00291092909}
+    for runs in (1, 2, 4, 8):
+        q = grover(round(mean), NONCES, 5000 // runs)
+        if not math.isclose(repeated(q, runs), dense[runs], rel_tol=1e-8):
+            raise ValueError("dense restart pin mismatch")
+        print(f"dense runs={runs} measured={repeated(q, runs):.9g} discarded_prefixes={q:.9g}")
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -91,6 +155,7 @@ def check_matrix_pair():
 
 def check():
     check_matrix_pair()
+    check_restarts()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,

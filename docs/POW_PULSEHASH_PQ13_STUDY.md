@@ -81,6 +81,42 @@ and a=4 it rises to 30.77%. These are example inputs. No share or takeover thres
 is inferred for PulseDAG. A global difficulty response cannot by itself equalize shares.
 A quantum speed advantage can also vary with the target and job duration.
 
+## Interrupted searches and template reuse · 14 December 2026
+
+The earlier Q4 example gives each worker the full budget. Here one total
+iteration budget is divided into r equal independent starts. Setup, readout
+and verification are free in the model. A measured result only counts if
+the job is still eligible. Discarding all but the last run models work
+lost before measurement. These cases are hypothetical bounds on scheduling
+assumptions for both candidates. They do not predict relative hardware speeds.
+
+For a fixed template let q(M) be the single-start success probability above.
+With M binomial(N,p), shared-template success averages 1−(1−q(M))^r over M.
+Independent templates instead give 1−(1−E[q(M)])^r. Averaging before taking
+the power overstates shared success when q varies and r exceeds one.
+A template without a solution remains empty across all restarts.
+
+| Starts | Sparse shared | Sparse independent | Dense all measured | Dense only last measured |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 49.5252% | 49.5252% | 2.31072% | 2.31072% |
+| 2 | 53.2868% | 65.0784% | 1.15896% | 0.58117% |
+| 4 | 37.7635% | 45.0818% | 0.58098% | 0.14556% |
+| 8 | 23.5068% | 26.3902% | 0.29109% | 0.03643% |
+
+Sparse uses 0x19010000 with 3,373,259,424 iterations, near the first peak
+for exactly one marked nonce. The binomial recurrence includes M=0 through
+24 and bounds omitted mass below 1e−23, excluding floating-point rounding.
+The script also checks every marked subset of an eight-element domain for
+four iteration counts. Dense uses 0x1d00ffff with 5,000 iterations and
+the rounded mean marked count. Its two columns hold that count fixed.
+
+Two independent starts can exceed the single-template availability ceiling
+of 63.21% because each samples a new template. The same schedule reduces
+success in the dense example. No universal restart rule follows. To compare
+the actual designs, measure valid template diversity, preparation cost,
+usable job durations, and credit after parent updates. Reversible circuit
+costs and end-to-end energy remain open for both constructions.
+
 ## Retarget and GHOSTDAG boundary
 
 The study uses 20 newest-first samples, 19 intervals, a 500 ms target, an inclusive
