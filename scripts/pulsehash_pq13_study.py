@@ -202,10 +202,12 @@ def check_concentration():
         raise ValueError("relative credit mismatch")
 
 
-def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38)):
-    """Fixed-delay event simulation with common exponential and producer draws."""
+def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38), jitter=False):
+    """FIFO event simulation with common exponential and producer draws."""
     import random
     rng = random.Random(seed)
+    latency = random.Random(10000 + seed)
+    delivery = [0]
     times, bits, height, work_sum = [0], [BASE], [0], [0]
     parents, paths, past, blue = [set()], [[0]], [{0}], [{0}]
     miners, rows = [-1], []
@@ -274,7 +276,7 @@ def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38
         hazard = -math.log1p(-rng.random())
         draw = rng.random()
         while True:
-            while cursor < len(times) and times[cursor] + delay <= now:
+            while cursor < len(times) and delivery[cursor] <= now:
                 for m, view in enumerate(views):
                     if m != miners[cursor]:
                         receive(view, cursor)
@@ -283,18 +285,20 @@ def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38
             total = sum(rates)
             rate = total / (100 * TICK_NS * (target(BASE) + 1))
             arrival = now + max(1, math.ceil(hazard / rate))
-            if cursor == len(times) or arrival < times[cursor] + delay:
+            if cursor == len(times) or arrival < delivery[cursor]:
                 break
-            boundary = times[cursor] + delay
+            boundary = delivery[cursor]
             hazard -= rate * (boundary - now)
             now = boundary
         now = arrival
         miner = next(m for m in range(10) if draw < sum(rates[:m + 1]) / total)
         append(now, miner, views[miner].copy())
         receive(views[miner], len(times) - 1)
+        lag = latency.randint(delay // 2, delay * 3 // 2) if jitter else delay
+        delivery.append(max(now + lag, delivery[-1]))
     # Force one observation point after delivery, excluded from arrival statistics.
     tips = set(range(len(times))) - set.union(*parents)
-    append(now + delay + 1, -1, tips)
+    append(delivery[-1] + 1, -1, tips)
     return rows, blue[-1] - {0, len(rows)}
 
 
@@ -376,6 +380,76 @@ def stability():
             print(f"PASS stability delay={ms} divisor={divisor} summary={result}", flush=True)
 
 
+def timed_return(rows, steady, cut):
+    """Compare most recent discovered work on a shared post-pulse time axis."""
+    def changes(data):
+        start = data[cut - 1][0]
+        return {r[0] - start: work(r[4]) for r in data[cut - 1:-1]}
+
+    left, right = changes(rows), changes(steady)
+    end = min(max(left), max(right))
+    since = None
+    a, b = left[0], right[0]
+    for t in sorted(left.keys() | right.keys()):
+        if t > end:
+            break
+        if since is not None and t - since >= 5 * TICK_NS:
+            return since + 5 * TICK_NS
+        a, b = left.get(t, a), right.get(t, b)
+        if abs(a - b) * 10 > b:
+            since = None
+        elif since is None:
+            since = t
+    return None
+
+
+def jitter_runs():
+    from statistics import median
+    pins = json.loads(FIXTURE.with_name("pulsehash_v1_1_jitter.json").read_text())
+    expected = {
+        (100, 2): (544.54, 471, 7, 11.25, 23.86),
+        (100, 4): (558.69, 34, 14, 17.61, 32.91),
+        (100, 8): (544.42, 10, 30, 20.01, 32.67),
+        (500, 2): (589.58, 3682, 1, 8.78, 9.15),
+        (500, 4): (616.58, 2604, 3, 10.67, 12.04),
+        (500, 8): (615.79, 2101, 3, 15.29, 11.14),
+    }
+    for ms in (100, 500):
+        for divisor in (2, 4, 8):
+            gaps, returns, red, horizons = [], [], 0, []
+            for seed in range(32, 64):
+                args = dict(seed=seed, delay=ms * 1_000_000, exclusive=True, divisor=divisor,
+                            phases=(76, 76, 76), jitter=True)
+                rows, accepted = propagation(**args)
+                steady, _ = propagation(**args, shock=False)
+                if seed == 32:
+                    short, _ = propagation(**dict(args, phases=(38, 38, 38)))
+                    if [divisor, list(map(list, short))] != pins.pop(0):
+                        raise ValueError("jitter pin mismatch")
+                if rows[:76] != steady[:76]:
+                    raise ValueError("unpaired jitter warmup")
+                red += 228 - len(accepted)
+                index = rows[-1][3]
+                spine = []
+                while index > 152:
+                    spine.append(rows[index - 1][0])
+                    index = rows[index - 1][3]
+                if len(spine) < 2:
+                    raise ValueError("insufficient spine")
+                gaps.append((spine[0] - spine[-1]) / (len(spine) - 1) / 1e6)
+                horizons.append(min(d[-2][0] - d[151][0] for d in (rows, steady)) / 1e9)
+                completion = timed_return(rows, steady, 152)
+                if completion is not None:
+                    returns.append(completion / 1e9)
+            summary = (round(median(gaps), 2), red, len(returns),
+                       round(median(returns), 2) if returns else None, round(median(horizons), 2))
+            if summary != expected[ms, divisor]:
+                raise ValueError(f"jitter mismatch at {ms} ms, divisor {divisor}: {summary}")
+            print(f"PASS jitter ms={ms} divisor={divisor} summary={summary}", flush=True)
+    if pins:
+        raise ValueError("extra jitter traces")
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -399,6 +473,7 @@ def check():
     check_concentration()
     check_propagation()
     stability()
+    jitter_runs()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,

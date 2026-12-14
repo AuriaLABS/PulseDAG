@@ -415,3 +415,40 @@ red counts here, while D=4 returns more often at 500 ms. Check selected
 spine cadence, elapsed-time recovery, variable propagation and independent
 seeds before proposing any policy. The Rust regression still covers only
 the original six D=2 traces. No new rule is active.
+
+## Variable delay and elapsed return · 14 December 2026
+
+The Python study holds out seeds 32–63. Each discovery gets an independent
+uniform integer delay in nanoseconds within ±50% of the nominal delay,
+using a separate random stream. Delivery to all other miners is simultaneous
+and FIFO. Earlier queued blocks can delay later ones. Keep the 76/76/76
+schedule and paired steady controls above. The six settings total 384 runs
+and 87,552 discoveries, excluding observation merges.
+
+Align clocks at discovery 152 in each run. Compare the work of the most
+recent discovery in each stream at every change. Return requires staying
+within 10% of the steady value for 2.5 uninterrupted seconds. Stop at the
+earlier last discovery. This proxy can also hold across long quiet gaps.
+Spine gap is the mean between consecutive selected ancestors discovered
+after the pulse, excluding the observation merge. The table gives medians
+across seeds except that return times include only successful runs.
+
+| Nominal delay | D | Spine gap ms | Reds /7296 | Returns /32 | Return s | Shared observation s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 ms | 2 | 544.54 | 471 | 7 | 11.25 | 23.86 |
+| 100 ms | 4 | 558.69 | 34 | 14 | 17.61 | 32.91 |
+| 100 ms | 8 | 544.42 | 10 | 30 | 20.01 | 32.67 |
+| 500 ms | 2 | 589.58 | 3682 | 1 | 8.78 | 9.15 |
+| 500 ms | 4 | 616.58 | 2604 | 3 | 10.67 | 12.04 |
+| 500 ms | 8 | 615.79 | 2101 | 3 | 15.29 | 11.14 |
+
+At higher delays the observation windows shrink. A successful subset can
+have a longer median return than the overall median observation window.
+Compare fixed time horizons before interpreting censored outcomes. D=8
+reduces red counts here but the high-delay return data support no selection.
+
+Rust independently replays six shorter seed-32 traces (38/38/38 plus one
+observation merge each) using the existing Q64 scorer and a test-only
+adjustment function. D=2 must also match the dormant rule. The 690 rows
+check selected parents, scores, work and target calculations. Timing,
+delivery and the longer holdout statistics remain Python simulations.

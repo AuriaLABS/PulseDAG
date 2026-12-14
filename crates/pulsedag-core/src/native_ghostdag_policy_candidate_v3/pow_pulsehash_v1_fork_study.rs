@@ -413,8 +413,15 @@ fn arrival_views_match_q64_scoring_and_selected_retarget() {
     .unwrap();
     assert_eq!(traces.len(), 6);
     let id = |i: usize| format!("{i:064x}");
-    for trace in traces {
-        assert_eq!(trace.len(), 77);
+    let jitter: Vec<(i64, Vec<Row>)> = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_jitter.json"
+    ))
+    .unwrap();
+    assert_eq!(jitter.len(), 6);
+    assert!(jitter.iter().all(|(_, rows)| rows.len() == 115));
+    assert!(traces.iter().all(|rows| rows.len() == 77));
+    let fixed = traces.into_iter().map(|rows| (2, rows));
+    for (divisor, trace) in fixed.chain(jitter) {
         let mut initial = genesis("study-testnet", START).unwrap().header;
         initial.difficulty = 0x1d00ffff;
         let mut headers = BTreeMap::from([(id(0), initial.clone())]);
@@ -458,7 +465,46 @@ fn arrival_views_match_q64_scoring_and_selected_retarget() {
                 });
             }
             let decision = expected_difficulty_for_v3_window_ns(&samples).unwrap();
-            assert_eq!(decision.expected_bits, *bits);
+            let expected = study_adjustment(samples[0].bits, decision.average_interval_ns, divisor);
+            if divisor == 2 {
+                assert_eq!(expected, decision.expected_bits);
+            }
+            assert_eq!(expected, *bits);
         }
     }
+}
+
+// Test-only sensitivity rule. The dormant retarget implementation stays fixed.
+fn study_adjustment(bits: u32, mean: u64, divisor: i64) -> u32 {
+    use crate::pow::bits_from_target;
+    use crate::retarget::{
+        consensus_min_target, consensus_pow_limit_target,
+        consensus_target_multiplier_bps_from_work_multiplier, scale_target_ratio,
+    };
+
+    assert!(matches!(divisor, 2 | 4 | 8));
+    let delta = (TICK * 10_000 / mean.max(1)) as i64 - 10_000;
+    let change = i64::from(delta.abs() > 800) * (delta / divisor);
+    let multiplier = (10_000 + change).clamp(8000, 12500) as u64;
+    let ratio = consensus_target_multiplier_bps_from_work_multiplier(multiplier);
+    let current = target_from_bits(bits);
+    let (mut scaled, overflow) = scale_target_ratio(&current, ratio, 10_000);
+    assert!(!overflow);
+    if ratio > 10_000 {
+        let mut residue = 0u64;
+        for byte in current {
+            residue = (residue * 256 + u64::from(byte)) % 10_000;
+        }
+        if !(residue * ratio).is_multiple_of(10_000) {
+            for byte in scaled.iter_mut().rev() {
+                let (next, carry) = byte.overflowing_add(1);
+                *byte = next;
+                if !carry {
+                    break;
+                }
+            }
+        }
+    }
+    let bounded = scaled.clamp(consensus_min_target(), consensus_pow_limit_target());
+    bits_from_target(&bounded)
 }
