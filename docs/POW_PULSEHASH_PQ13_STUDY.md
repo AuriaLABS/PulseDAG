@@ -179,3 +179,49 @@ from that observation. No mining shortcut or independent human review is claimed
 - Boyer, Brassard, Høyer and Tapp, [Tight bounds on quantum searching](https://arxiv.org/abs/quant-ph/9605034), multiple solutions and unknown counts.
 - Nerem and Gaur, [Conditions for advantageous quantum Bitcoin mining](https://doi.org/10.1016/j.bcra.2023.100141), cost and measurement timing. Its Bitcoin timing assumptions are not applied to the DAG.
 - [RFC 9861](https://www.rfc-editor.org/rfc/rfc9861.html) and [FIPS 202](https://csrc.nist.gov/pubs/fips/202/final) for the primitive definitions.
+
+## Reversible fixed-template comparison · 14 December 2026
+
+Run `python3 scripts/pulsehash_reversible_study.py`. The table counts a
+specific unoptimized logical schedule for evaluating and reversing the
+nonce-dependent hash. The two rows for the matrix use different chain IDs
+and hence different public coefficients. Precision itself costs nothing in
+this hash circuit. The prehash and matrix are classical constants.
+
+| Profile | Toffoli gates | Toffoli layers | Allocated logical wires |
+| --- | ---: | ---: | ---: |
+| Matrix v1.1 integer | 1,387,960 | 1,311,400 | 42,560 |
+| Matrix v1.1 Q64 | 1,393,784 | 1,317,224 | 42,560 |
+| SHAKE256-24 either profile | 153,600 | 480 | 80,064 |
+
+Both nonce-dependent calls fit one padded 136-byte rate block apiece.
+Use the [Keccak round equations](https://keccak.team/keccak_specs_summary.html)
+and [RFC 9861](https://www.rfc-editor.org/rfc/rfc9861.html). Retain every
+round boundary. Compute the linear map into a 1,600-bit scratch register
+with CNOTs, write chi into a fresh state, add round constants and reverse
+the linear scratch computation. Each chi output needs one AND implemented
+by a Toffoli with a negated control. Serialize the five x positions and
+parallelize across y and bit positions. With r rounds per call this charges
+4r times 1,600 gates and 4r times five nonlinear layers including reversal.
+Allocate 64 nonce wires, two input states and 2r output states. The output
+of the second call stays available to an external predicate.
+
+For the matrix, retain 64 sums of 14 bits each (maximum 14,400). For each
+set coefficient bit a and each input bit b, conditionally increment the
+sum starting at bit a+b. A suffix of k bits needs k−1 forward carries
+and k−1 reverse carries. Flip bits high to low, clearing each carry before
+changing its lower input. Reuse up to 13 wires of the idle linear scratch.
+Copy bits 10–13 by XOR into the second input alongside the original stage
+output. Reverse the additions after reversing the second call. The script
+simulates the carry logic for patterned and all-maximum inputs on every row.
+It counts round gates analytically and does not synthesize the full hash.
+
+In this schedule the matrix uses about nine times the Toffoli count and
+fewer wires. The depth gap is especially sensitive to serial additions.
+Parallel rows, better constant multipliers, reversible state reuse and
+alternative uncomputation schedules could change the ranking. The table
+excludes Clifford depth, routing, comparison, phase marking, diffusion,
+error correction, physical time and energy. It cannot establish a minimum
+attack cost or justify a claim of quantum resistance. Before selection,
+compare optimized circuits under equal wire budgets and include the full
+search predicate and measured classical verification costs.

@@ -32,6 +32,7 @@ on:
       - "scripts/pulsehash_round_study.mjs"
       - "scripts/pulsehash_identity_study.py"
       - "scripts/pulsehash_pq13_study.py"
+      - "scripts/pulsehash_reversible_study.py"
       - "scripts/pulsehash_fork_study.py"
       - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
@@ -106,6 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/pulsehash_pq13_study.py | tee ci-evidence/pulsehash/pq13.txt
+          python3 scripts/pulsehash_reversible_study.py | tee ci-evidence/pulsehash/reversible.txt
 
       - name: Independent mixed-target fork and replay vectors
         run: |
