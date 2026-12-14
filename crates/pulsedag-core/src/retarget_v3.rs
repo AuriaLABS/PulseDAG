@@ -67,8 +67,7 @@ fn retarget_work_multiplier_bps(average_interval_ns: u64, divisor: i128) -> u64 
     if (lower..=upper).contains(&raw) {
         return BASIS_POINTS;
     }
-    let damped =
-        i128::from(BASIS_POINTS) + ((raw as i128 - i128::from(BASIS_POINTS)) / divisor);
+    let damped = i128::from(BASIS_POINTS) + ((raw as i128 - i128::from(BASIS_POINTS)) / divisor);
     (damped as u64).clamp(MIN_WORK_MULTIPLIER_BPS, MAX_WORK_MULTIPLIER_BPS)
 }
 
