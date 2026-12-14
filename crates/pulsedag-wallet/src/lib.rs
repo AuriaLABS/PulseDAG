@@ -56,6 +56,8 @@ pub use hybrid::{
     derive_wallet_hybrid_key, derive_wallet_hybrid_key_from_seed, WalletHybridDerivedKey,
     WALLET_HYBRID_DERIVATION_VERSION,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use hybrid_signing::sign_transaction_input_v3_with_pulsehash_startup;
 pub use hybrid_signing::{sign_transaction_input_v3_with_session, WalletHybridSigningError};
 pub use keystore::{
     WalletCipherMetadata, WalletKdfMetadata, WalletKeystoreEnvelope, WalletKeystoreFormatError,
