@@ -12,7 +12,8 @@ use crate::{
     },
     pow_v3::v3_pow_preimage_bytes,
     retarget_v3::{
-        expected_difficulty_for_v3_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+        expected_difficulty_for_pulsehash_d8_window_ns, expected_difficulty_for_v3_window_ns,
+        V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
     },
 };
 use sha2::{Digest, Sha256};
@@ -279,15 +280,13 @@ impl Study {
                 }
                 current = trial.blocks[parent].selected_parent.as_ref();
             }
-            let d = expected_difficulty_for_v3_window_ns(&samples).map_err(|_| "window")?;
-            let expected = if divisor == 2 || samples.len() == 1 {
-                d.expected_bits
-            } else {
-                let elapsed = samples[0].timestamp_ns - samples[samples.len() - 1].timestamp_ns;
-                let mean = elapsed / (samples.len() as u64 - 1);
-                study_adjustment(samples[0].bits, mean, divisor)
-            };
-            if expected != headers[id].difficulty {
+            let decision = match divisor {
+                2 => expected_difficulty_for_v3_window_ns(&samples),
+                8 => expected_difficulty_for_pulsehash_d8_window_ns(&samples),
+                _ => return Err("unsupported work divisor"),
+            }
+            .map_err(|_| "window")?;
+            if decision.expected_bits != headers[id].difficulty {
                 return Err("unexpected bits");
             }
         }
@@ -489,6 +488,10 @@ fn arrival_views_match_q64_scoring_and_selected_retarget() {
             let expected = study_adjustment(samples[0].bits, decision.average_interval_ns, divisor);
             if divisor == 2 {
                 assert_eq!(expected, decision.expected_bits);
+            }
+            if divisor == 8 {
+                let d8 = expected_difficulty_for_pulsehash_d8_window_ns(&samples).unwrap();
+                assert_eq!(expected, d8.expected_bits);
             }
             assert_eq!(expected, *bits);
         }
