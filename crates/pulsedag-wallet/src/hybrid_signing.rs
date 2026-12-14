@@ -294,6 +294,67 @@ mod tests {
     }
 
     #[test]
+    fn pulsehash_d8_wallet_signatures_survive_wire_and_reject_d2_identity() {
+        use pulsedag_core::{
+            compute_txid_v3, compute_wtxid_v3,
+            tx_v3_bin::{decode_transaction_v3_bin, encode_transaction_v3_bin},
+        };
+
+        // These are local fixture pins, independent of the transaction wire.
+        let d8: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
+        ))
+        .unwrap();
+        let d2: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_mixed.json"
+        ))
+        .unwrap();
+        let pin = |rows: &serde_json::Value, index: usize| {
+            let row = &rows[index];
+            assert_eq!(row["control"], false);
+            assert_eq!(row["precision"], 64);
+            let chain = row["chain"].as_str().unwrap();
+            let genesis = hex::decode(row["genesis"].as_str().unwrap()).unwrap();
+            ChainBindingV3::new(chain, genesis.try_into().unwrap()).unwrap()
+        };
+        let local = pin(&d8, 0);
+        let old = pin(&d2, 1);
+        assert_ne!(local.chain_id(), old.chain_id());
+        assert_ne!(local.genesis_hash(), old.genesis_hash());
+
+        let (dir, file, session) = seed_session_for("pulsehash-d8", local.chain_id());
+        let mut tx = two_input_tx(&session);
+        let signer = sign_transaction_input_v3_with_session;
+        let branch = WalletDerivationBranch::Receive;
+        for i in 0..2 {
+            let sig = signer(&session, &tx, &local, i, 0, branch, i as u32).unwrap();
+            tx.inputs[i].signature = sig;
+        }
+        let wire = encode_transaction_v3_bin(&tx).unwrap();
+        let decoded = decode_transaction_v3_bin(&wire).unwrap();
+        verify_transaction_authorization_v3(&decoded, &local).unwrap();
+        assert_eq!(
+            compute_txid_v3(&decoded, &local).unwrap(),
+            compute_txid_v3(&tx, &local).unwrap()
+        );
+        assert_eq!(
+            compute_wtxid_v3(&decoded, &local).unwrap(),
+            compute_wtxid_v3(&tx, &local).unwrap()
+        );
+
+        let wrong_chain = ChainBindingV3::new(old.chain_id(), *local.genesis_hash()).unwrap();
+        let wrong_genesis = ChainBindingV3::new(local.chain_id(), *old.genesis_hash()).unwrap();
+        for binding in [&old, &wrong_chain, &wrong_genesis] {
+            assert!(verify_transaction_authorization_v3(&decoded, binding).is_err());
+        }
+        assert!(matches!(
+            signer(&session, &decoded, &old, 0, 0, branch, 0),
+            Err(WalletHybridSigningError::ChainMismatch { .. })
+        ));
+        cleanup(dir, file, session);
+    }
+
+    #[test]
     fn wallet_signed_transaction_passes_consensus_verification() {
         let (dir, file, session) = unlocked_seed_session("sign-ok");
         let mut tx = two_input_tx(&session);
