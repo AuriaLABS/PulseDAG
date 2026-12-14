@@ -71,6 +71,30 @@ terminal tip, order and state pins.
 The offline replay exercises the last row with separate startup and checkpoint
 signers. Node/miner RPC and wallet process wiring remain to be tested.
 
+## Daemon profile preflight
+
+The opt-in `pulsehash-study` build exposes an offline command that checks two
+local documents and exits before normal daemon startup.
+
+```sh
+cargo run --locked -p pulsedagd --features pulsehash-study -- \
+  --check-pulsehash-startup local-pin.json signed-profile.json
+```
+
+- `local-pin.json` supplies the trusted `chain_id`, `genesis`,
+  `algorithm_digest`, `config_digest` and `authority`. The ID and digests are
+  hex. The authority is a canonical hybrid public-key envelope. Source this
+  file from trusted local configuration.
+- `signed-profile.json` supplies a hex `payload` and a canonical hybrid
+  `signature` envelope. The payload is the startup domain followed by the
+  raw algorithm, config, effective ID and genesis digests.
+
+The checker returns the verified chain and genesis on success. A profile
+signed by the pinned key still fails if any bound field differs. Each
+document has a 16 KiB read limit. Normal network startup and deployment of
+the production authority remain separate.
+
+
 ## Evidence needed for selection and integration
 
 - **Difficulty.** At 500 ms nominal delay with independent per-peer delivery, 0/16, 6/16 and 12/16 seeds met the recovery criterion within 30 seconds for D=2, 4 and 8. Median selected-spine gaps were 493, 526 and 550 ms respectively. Repeat with measured multi-hop propagation and agree the recovery and cadence criteria before selecting D. [Experiment and metric](POW_PULSEHASH_PQ13_STUDY.md)
