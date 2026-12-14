@@ -6,6 +6,10 @@ name: "POW-01 PulseHash candidate cross-check (x86-64 / ARM64)"
 on:
   pull_request:
     paths:
+      - "apps/pulsedagd/Cargo.toml"
+      - "apps/pulsedagd/src/main.rs"
+      - "apps/pulsedagd/src/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
@@ -145,6 +149,13 @@ jobs:
           cargo test --locked -p pulsedag-wallet --features pulsehash-study --lib \
             pulsehash_wallet_requires_authenticated_startup_binding \
             2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
+
+      - name: Daemon offline startup profile check
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedagd --features pulsehash-study \
+            --test pulsehash_startup_check \
+            2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
 
       - name: Offline RPC and miner D=8 round trip
         run: |
