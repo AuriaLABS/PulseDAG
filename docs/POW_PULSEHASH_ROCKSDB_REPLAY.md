@@ -16,7 +16,7 @@ SHAKE256-24 study algorithms each use distinct identities for integer and
    closes RocksDB and opens the directory read-only to recover the records.
 3. The test reopens the writer, checks the recovered checkpoint and adds the
    reverse-delivered suffix in a second synchronous batch with generation 32.
-   After another close and read-only open, it reads all 16 committed suffix
+   After writer exit, recovery and read-only open, it reads all 16 committed suffix
    records and compares the checkpoint with the first read.
 4. The core test reconstructs the claim from the persisted signature and
    independently pinned payload. The hybrid checkpoint reader verifies both
@@ -46,8 +46,14 @@ score.
 All changes are exercised in disposable unit-test code. The checked-in payloads
 still require the complete signed prefix and its external opening view. The
 storage test uses its own keys and frame layout in a separate database
-directory. Its evidence is limited to orderly close/reopen and sync batches.
-Crash injection, accepted-disk format migration, pruning, peer recovery and
+directory. For each profile two child writers exit without dropping the DB.
+The first exits with the suffix batch prepared but unsubmitted (86). The
+parent reopens for recovery and requires generation 16, an unchanged signed
+checkpoint and all 16 suffix keys absent. A fresh writer retries and exits
+after synchronous write acknowledgement (87). Recovery must return generation
+32 and every original byte before core replay. Any other exit status fails.
+This covers process exit at fixed boundaries. Mid-write interruption, power
+loss, accepted-disk format migration, pruning, peer recovery and
 authoritative monetary replay are further integration work.
 
 ## Reproduction

@@ -75,11 +75,25 @@ fn create_journal(path: &Path, source: &Path, seal: &[u8]) {
     commit(&db, batch);
 }
 
-fn append_suffix(path: &Path, source: &Path, checkpoint: &Checkpoint) {
+const BEFORE_WRITE: i32 = 86;
+const AFTER_SYNC: i32 = 87;
+
+#[test]
+#[ignore = "child process of pulsehash_rocksdb_restart_exchange"]
+fn pulsehash_interrupted_writer() {
+    let path = std::env::var_os("PULSEHASH_CHILD_DB").unwrap();
+    let source = std::env::var_os("PULSEHASH_CHILD_SOURCE").unwrap();
+    let source = Path::new(&source);
+    let checkpoint = Checkpoint {
+        seal: fs::read(source.join(SEAL)).unwrap(),
+        bytes: fs::read(source.join(CHECKPOINT)).unwrap(),
+        signature: fs::read(source.join(SIGNATURE)).unwrap(),
+    };
+    let cut = std::env::var("PULSEHASH_CHILD_CUT").unwrap();
     let db = DB::open(&Options::default(), path).unwrap();
     assert_eq!(
         read_checkpoint(&db, &checkpoint.seal, PREFIX).unwrap(),
-        *checkpoint
+        checkpoint
     );
     let mut batch = WriteBatch::default();
     for slot in (PREFIX + 1..=COMPLETE).rev() {
@@ -89,7 +103,24 @@ fn append_suffix(path: &Path, source: &Path, checkpoint: &Checkpoint) {
         batch.put(key, bytes);
     }
     batch.put(GENERATION, [COMPLETE]);
+    // Exit with a live DB handle so Rust never runs its Drop implementation.
+    if cut == "before" {
+        std::process::exit(BEFORE_WRITE);
+    }
+    assert_eq!(cut, "after");
     commit(&db, batch);
+    std::process::exit(AFTER_SYNC);
+}
+
+fn interrupt_writer(path: &Path, source: &Path, cut: &str, expected: i32) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["pulsehash_interrupted_writer", "--ignored", "--nocapture"])
+        .env("PULSEHASH_CHILD_DB", path)
+        .env("PULSEHASH_CHILD_SOURCE", source)
+        .env("PULSEHASH_CHILD_CUT", cut)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(expected));
 }
 
 // Each negative control is committed to the disposable database, closed and
@@ -163,7 +194,16 @@ fn pulsehash_rocksdb_restart_exchange() {
             assert!(db.get("block-17").unwrap().is_none());
             read_checkpoint(&db, &seal, PREFIX).unwrap()
         };
-        append_suffix(&path, &source, &persisted);
+        interrupt_writer(&path, &source, "before", BEFORE_WRITE);
+        {
+            let db = DB::open(&Options::default(), &path).unwrap();
+            assert_eq!(read_checkpoint(&db, &seal, PREFIX).unwrap(), persisted);
+            for slot in PREFIX + 1..=COMPLETE {
+                assert!(db.get(format!("block-{slot}")).unwrap().is_none());
+            }
+        }
+        interrupt_writer(&path, &source, "after", AFTER_SYNC);
+        drop(DB::open(&Options::default(), &path).unwrap());
         {
             let db = DB::open_for_read_only(&Options::default(), &path, false).unwrap();
             assert_eq!(read_checkpoint(&db, &seal, COMPLETE).unwrap(), persisted);
@@ -171,9 +211,12 @@ fn pulsehash_rocksdb_restart_exchange() {
             fs::write(restored.join(CHECKPOINT), &persisted.bytes).unwrap();
             fs::write(restored.join(SIGNATURE), &persisted.signature).unwrap();
             for (slot, bytes) in (PREFIX + 1..=COMPLETE).zip(suffix(&db).unwrap()) {
-                fs::write(restored.join(format!("block-{slot}")), bytes).unwrap();
+                let key = format!("block-{slot}");
+                assert_eq!(bytes, fs::read(source.join(&key)).unwrap());
+                fs::write(restored.join(key), bytes).unwrap();
             }
         }
+        println!("PASS interrupted writer {index} before write and after sync");
         read_negative_controls(&path, &restored, &persisted, &foreign);
         println!(
             "PASS RocksDB profile {index}: reopened at 16 and 32 with generation and identity checks"

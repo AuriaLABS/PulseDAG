@@ -34,6 +34,11 @@ def main():
             result.check_returncode()
             if result.stdout.count(marker) != 4:
                 raise RuntimeError(f"{phase} did not verify all four fixture profiles")
+            if phase == "storage":
+                for index in range(4):
+                    proof = f"PASS interrupted writer {index} before write and after sync"
+                    if result.stdout.count(proof) != 1:
+                        raise RuntimeError(f"missing or duplicate interruption proof for {index}")
         print("PASS PulseHash RocksDB exchange")
 
 
