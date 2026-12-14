@@ -34,6 +34,10 @@ def main():
             result.check_returncode()
             if result.stdout.count(marker) != 8:
                 raise RuntimeError(f"{phase} did not verify all eight fixture profiles")
+            if phase == "restored":
+                late = [line for line in result.stdout.splitlines() if line.startswith("PASS late conflict ")]
+                if len(late) != 4 or len(set(late)) != 4:
+                    raise RuntimeError("expected four distinct late conflict profiles")
             if phase == "storage":
                 for index in range(8):
                     proof = f"PASS interrupted writer {index} before write and after sync"

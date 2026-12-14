@@ -82,3 +82,18 @@ python3 scripts/test_pulsehash_rocksdb.py
 The runner invokes the core and storage test binaries in sequence, checks that
 all eight histories ran at each step and removes the temporary databases when
 it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.
+
+## Late competing branch after restart
+
+For each of the four original histories, the restored core test constructs
+two additional signed blocks descending from slot 9. They arrive after
+checkpoint verification. The child alone must fail ancestry checks and
+the pair must validate against the retained slot 9 state. Applying the pair
+directly to the live checkpoint must fail. Altering either ML-DSA witness
+must also fail against the historical state.
+
+A newly mined variant of slot 17 merges the pair. Both side blocks are red
+in this fixed graph. GD-08 replay must spend only at 10 and 17, retaining
+98 units and charging two fees. The state root must match the original
+slot 17. The side blocks are generated in memory after disk recovery.
+This does not exercise peer delivery, pruning or a change of selected tip.

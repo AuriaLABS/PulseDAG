@@ -45,6 +45,105 @@ fn read_signature(bytes: &[u8]) -> HybridAuthSignature {
     }
 }
 
+// Fixed history only. The branch forks before the signed spend at slot 10.
+// Its parent state must be reconstructed independently of the live UTXOs.
+fn late_branch(local: &Local, prefix: &[BlockEnvelopeV3]) -> Vec<BlockEnvelopeV3> {
+    let keys = Keys::new(17, 35);
+    let mut branch = advance(local, local.opening.clone(), &prefix[..9]).unwrap();
+    let mut parent = prefix[8].hash.clone();
+    let mut late = Vec::new();
+    for (index, template) in prefix[9..11].iter().enumerate() {
+        let mut block = template.clone();
+        block.header.parents = vec![parent];
+        let coin = branch.values().next().unwrap();
+        let tx = keys.spend(coin, 101 + index, &local.binding);
+        assert!(apply(&mut branch, &tx, &local.binding, block.header.height));
+        block.transactions.truncate(1);
+        block.transactions.push(tx);
+        block.header.state_root = root(&branch);
+        let witness = witness_root(&block.transactions, &local.binding, BUDGET).unwrap();
+        block.header.merkle_root = witness;
+        block.hash = local.mine(&mut block.header);
+        parent = block.hash.clone();
+        late.push(block);
+    }
+    late
+}
+
+fn check_late_merge(local: &Local, prefix: &[BlockEnvelopeV3], next: &BlockEnvelopeV3) {
+    let late = late_branch(local, prefix);
+    let prior = advance(local, local.opening.clone(), &prefix[..9]).unwrap();
+    let live = advance(local, prior.clone(), &prefix[9..]).unwrap();
+    assert!(matches!(advance(local, live, &late), Err("spend")));
+    let orphan = advance(local, prior.clone(), &late[1..]);
+    assert!(matches!(orphan, Err("spend")));
+    advance(local, prior.clone(), &late).unwrap();
+    for index in 0..2 {
+        let mut bad = late.clone();
+        let input = &mut bad[index].transactions[1].inputs[0];
+        let mut sig = decode_hybrid_signature_v1(&input.signature).unwrap();
+        sig.ml_dsa_65[0] ^= 1;
+        input.signature = encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+        assert!(matches!(advance(local, prior.clone(), &bad), Err("spend")));
+    }
+    let mut merge = next.clone();
+    merge.header.parents.push(late[1].hash.clone());
+    merge.header.parents.sort();
+    merge.hash = local.mine(&mut merge.header);
+    let mut rows = prefix.to_vec();
+    rows.extend(late.iter().cloned());
+    rows.push(merge.clone());
+    let mut headers = BTreeMap::from([(local.study.root.clone(), local.study.initial.clone())]);
+    for block in &rows {
+        check_envelope(block, &local.binding, BUDGET).unwrap();
+        check_reward(&block.transactions, &local.binding).unwrap();
+        headers.insert(block.hash.clone(), block.header.clone());
+    }
+    // Deliver child before parent. The missing parent must prevent scoring.
+    let mut input: Vec<_> = prefix.iter().map(|b| b.header.clone()).collect();
+    input.push(late[1].header.clone());
+    let precision = u32::from(local.precision);
+    let study = &local.study;
+    assert_eq!(study.replay(&input, precision), Err("missing parent"));
+    input.push(late[0].header.clone());
+    input.push(merge.header.clone());
+    let trial = study.replay(&input, precision).unwrap();
+    let meta = &trial.blocks[&merge.hash];
+    assert_eq!(meta.selected_parent.as_ref(), Some(&prefix[15].hash));
+    assert_eq!(meta.blue_score, merge.header.blue_score);
+    assert_eq!(meta.merge_reds.len(), 2);
+    for block in &late {
+        assert!(meta.merge_reds.contains(&block.hash));
+    }
+    let order = order_replayed_study(&study.chain, &study.root, &merge.hash, &headers, &trial);
+    let mut view = local.opening.clone();
+    let mut accepted = Vec::new();
+    let mut excluded = Vec::new();
+    let mut fees = 0;
+    for id in order.unwrap().ordered {
+        if id == study.root {
+            continue;
+        }
+        let block = rows.iter().find(|b| b.hash == id).unwrap();
+        for tx in block.transactions.iter().skip(1) {
+            if !view.contains_key(&tx.inputs[0].previous_output) {
+                excluded.push(tx.nonce);
+                continue;
+            }
+            assert!(apply(&mut view, tx, &local.binding, block.header.height));
+            fees += tx.fee;
+            accepted.push(tx.nonce);
+        }
+    }
+    assert_eq!(accepted, [10, 17]);
+    assert_eq!(excluded, [101, 102]);
+    assert_eq!(fees, 2);
+    assert_eq!(view.len(), 1);
+    assert_eq!(view.values().next().unwrap().amount, 98);
+    assert_eq!(root(&view), next.header.state_root);
+    println!("PASS late conflict {}", local.study.chain);
+}
+
 fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV3]) {
     assert_eq!(fs::read_to_string(path.join("seal")).unwrap(), seal(case));
     let (mut claim, pin) = checkpoint(case, local);
@@ -79,6 +178,9 @@ fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
 
     let mut combined: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
     combined.extend(suffix.into_iter().rev());
+    if local.schedule == SPENDS {
+        check_late_merge(local, &combined[..16], &combined[16]);
+    }
     let foreign = fs::read(path.join("foreign-17")).unwrap();
     combined[16] = serde_json::from_slice(&foreign).unwrap();
     assert_eq!(verify(local, &combined), Err("envelope"));
