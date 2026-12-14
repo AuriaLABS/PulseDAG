@@ -202,12 +202,18 @@ def check_concentration():
         raise ValueError("relative credit mismatch")
 
 
-def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38), jitter=False):
-    """FIFO event simulation with common exponential and producer draws."""
+def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38), jitter=False,
+                per_peer=False, horizon_ns=None):
+    """Simulate discovery and delivery with paired hazard and producer draws."""
+    import heapq
     import random
     rng = random.Random(seed)
     latency = random.Random(10000 + seed)
-    delivery = [0]
+    pending_delivery = []
+    last_delivery = 0
+    ready = [[0] * 10]
+    if horizon_ns is not None and horizon_ns <= 0:
+        raise ValueError("the observation horizon must be positive")
     times, bits, height, work_sum = [0], [BASE], [0], [0]
     parents, paths, past, blue = [set()], [[0]], [{0}], [{0}]
     miners, rows = [-1], []
@@ -261,44 +267,70 @@ def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38
         rows.append((now, miner, sorted(tips), selected, compact, len(accepted), str(work_sum[i])))
 
     views = [{0} for _ in range(10)]
-    cursor = 1
+    known = [{0} for _ in views]
     now = 0
 
-    def receive(view, i):
+    def receive(recipient, i):
+        if not parents[i] <= known[recipient] or i in known[recipient]:
+            raise ValueError("invalid delivery order")
+        known[recipient].add(i)
+        view = views[recipient]
         view.difference_update(parents[i])
         view.add(i)
 
     warmup, pulse, recovery = phases
-    for step in range(warmup + pulse + recovery):
+    step = 0
+    deadline = None
+    while step < warmup + pulse + recovery or horizon_ns is not None:
+        if horizon_ns is not None and step == warmup + pulse:
+            deadline = now + horizon_ns
         capacity = [10] * 10
         if shock and warmup <= step < warmup + pulse:
             capacity = [40] + [10] * 9 if exclusive else [13] * 10
         hazard = -math.log1p(-rng.random())
         draw = rng.random()
         while True:
-            while cursor < len(times) and delivery[cursor] <= now:
-                for m, view in enumerate(views):
-                    if m != miners[cursor]:
-                        receive(view, cursor)
-                cursor += 1
+            while pending_delivery and pending_delivery[0][0] <= now:
+                _, i, recipient = heapq.heappop(pending_delivery)
+                receive(recipient, i)
             rates = [c * (target(job(view)[1]) + 1) for c, view in zip(capacity, views)]
             total = sum(rates)
             rate = total / (100 * TICK_NS * (target(BASE) + 1))
             arrival = now + max(1, math.ceil(hazard / rate))
-            if cursor == len(times) or arrival < delivery[cursor]:
+            if not pending_delivery or arrival < pending_delivery[0][0]:
                 break
-            boundary = delivery[cursor]
+            boundary = pending_delivery[0][0]
             hazard -= rate * (boundary - now)
             now = boundary
+        if deadline is not None and arrival > deadline:
+            break
         now = arrival
         miner = next(m for m in range(10) if draw < sum(rates[:m + 1]) / total)
         append(now, miner, views[miner].copy())
-        receive(views[miner], len(times) - 1)
-        lag = latency.randint(delay // 2, delay * 3 // 2) if jitter else delay
-        delivery.append(max(now + lag, delivery[-1]))
+        i = len(times) - 1
+        receive(miner, i)
+        arrivals = [now] * 10
+        if not per_peer:
+            lag = latency.randint(delay // 2, delay * 3 // 2) if jitter else delay
+            last_delivery = max(now + lag, last_delivery)
+        for recipient in range(10):
+            if per_peer:
+                # Draw for every recipient to preserve pairing across producer changes.
+                lag = latency.randint(delay // 2, delay * 3 // 2)
+            if recipient == miner:
+                continue
+            if per_peer:
+                parent_ready = max(ready[j][recipient] for j in parents[i])
+                arrivals[recipient] = max(now + lag, parent_ready)
+                last_delivery = max(last_delivery, arrivals[recipient])
+            else:
+                arrivals[recipient] = last_delivery
+            heapq.heappush(pending_delivery, (arrivals[recipient], i, recipient))
+        ready.append(arrivals)
+        step += 1
     # Force one observation point after delivery, excluded from arrival statistics.
     tips = set(range(len(times))) - set.union(*parents)
-    append(delivery[-1] + 1, -1, tips)
+    append(max(last_delivery, deadline or 0) + 1, -1, tips)
     return rows, blue[-1] - {0, len(rows)}
 
 
@@ -380,17 +412,17 @@ def stability():
             print(f"PASS stability delay={ms} divisor={divisor} summary={result}", flush=True)
 
 
-def timed_return(rows, steady, cut):
+def timed_return(rows, steady, cut, horizon_ns=None):
     """Compare most recent discovered work on a shared post-pulse time axis."""
     def changes(data):
         start = data[cut - 1][0]
         return {r[0] - start: work(r[4]) for r in data[cut - 1:-1]}
 
     left, right = changes(rows), changes(steady)
-    end = min(max(left), max(right))
+    end = min(max(left), max(right)) if horizon_ns is None else horizon_ns
     since = None
     a, b = left[0], right[0]
-    for t in sorted(left.keys() | right.keys()):
+    for t in sorted(left.keys() | right.keys() | {end}):
         if t > end:
             break
         if since is not None and t - since >= 5 * TICK_NS:
@@ -450,6 +482,69 @@ def jitter_runs():
         raise ValueError("extra jitter traces")
 
 
+def fixed_horizon_runs():
+    from statistics import median
+    pins = json.loads(FIXTURE.with_name("pulsehash_v1_1_peer_views.json").read_text())
+    # Last observed work holds through the common endpoint, including quiet gaps.
+    quiet = [(0, None, None, None, BASE), (4_000_000_000,)]
+    for endpoint, expected in ((2_499_999_999, None), (2_500_000_000, 2_500_000_000)):
+        if timed_return(quiet, quiet, 1, endpoint) != expected:
+            raise ValueError("fixed endpoint dwell mismatch")
+    expected_counts = {
+        (100, False, 2): (0, 4, 565.73, 16, 76.5),
+        (100, False, 4): (2, 3, 554.47, 16, 65.5),
+        (100, False, 8): (9, 13, 543.16, 16, 64.5),
+        (100, True, 2): (1, 3, 536.83, 16, 84.0),
+        (100, True, 4): (2, 5, 557.29, 16, 66.5),
+        (100, True, 8): (9, 13, 541.23, 16, 64.0),
+        (500, False, 2): (1, 1, 518.23, 16, 230.0),
+        (500, False, 4): (1, 2, 537.04, 16, 178.0),
+        (500, False, 8): (0, 10, 569.47, 16, 152.5),
+        (500, True, 2): (0, 0, 493.18, 16, 223.5),
+        (500, True, 4): (4, 6, 526.46, 16, 169.5),
+        (500, True, 8): (0, 12, 549.93, 16, 139.0),
+    }
+    h = 30_000_000_000
+    for ms in (100, 500):
+        for peer in (False, True):
+            for divisor in (2, 4, 8):
+                count10 = count30 = 0
+                gaps, samples = [], []
+                for seed in range(64, 80):
+                    args = dict(seed=seed, delay=ms * 1_000_000, exclusive=True, divisor=divisor,
+                                phases=(76, 76, 0), jitter=True, per_peer=peer, horizon_ns=h)
+                    rows, _ = propagation(**args)
+                    steady, _ = propagation(**args, shock=False)
+                    if seed == 64 and peer:
+                        short, _ = propagation(**dict(args, phases=(20, 20, 0), horizon_ns=3_000_000_000))
+                        if [divisor, list(map(list, short))] != pins.pop(0):
+                            raise ValueError("peer trace mismatch")
+                    if rows[:76] != steady[:76]:
+                        raise ValueError("fixed-horizon warmup differs")
+                    for trace in (rows, steady):
+                        end = trace[151][0] + h
+                        if not trace[-2][0] <= end < trace[-1][0]:
+                            raise ValueError("incorrect time cutoff")
+                    finish = timed_return(rows, steady, 152, h)
+                    if finish is not None:
+                        count10 += int(finish <= h // 3)
+                        count30 += 1
+                    index = rows[-1][3]
+                    spine = []
+                    while index > 152:
+                        spine.append(rows[index - 1][0])
+                        index = rows[index - 1][3]
+                    if len(spine) >= 2:
+                        gaps.append((spine[0] - spine[-1]) / (len(spine) - 1) / 1e6)
+                    samples.append(len(rows) - 153)
+                result = count10, count30, round(median(gaps), 2), len(gaps), median(samples)
+                if result != expected_counts[ms, peer, divisor]:
+                    raise ValueError(f"fixed horizon mismatch: {result}")
+                print(f"PASS horizon ms={ms} peer={peer} divisor={divisor} summary={result}", flush=True)
+    if pins:
+        raise ValueError("unused peer traces")
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -474,6 +569,7 @@ def check():
     check_propagation()
     stability()
     jitter_runs()
+    fixed_horizon_runs()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,

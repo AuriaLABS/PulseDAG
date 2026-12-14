@@ -421,7 +421,12 @@ fn arrival_views_match_q64_scoring_and_selected_retarget() {
     assert!(jitter.iter().all(|(_, rows)| rows.len() == 115));
     assert!(traces.iter().all(|rows| rows.len() == 77));
     let fixed = traces.into_iter().map(|rows| (2, rows));
-    for (divisor, trace) in fixed.chain(jitter) {
+    let peers: Vec<(i64, Vec<Row>)> = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_peer_views.json"
+    ))
+    .unwrap();
+    assert_eq!(peers.len(), 6);
+    for (divisor, trace) in fixed.chain(jitter).chain(peers) {
         let mut initial = genesis("study-testnet", START).unwrap().header;
         initial.difficulty = 0x1d00ffff;
         let mut headers = BTreeMap::from([(id(0), initial.clone())]);

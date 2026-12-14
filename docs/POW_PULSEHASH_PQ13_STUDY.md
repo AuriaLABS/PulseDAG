@@ -452,3 +452,36 @@ observation merge each) using the existing Q64 scorer and a test-only
 adjustment function. D=2 must also match the dormant rule. The 690 rows
 check selected parents, scores, work and target calculations. Timing,
 delivery and the longer holdout statistics remain Python simulations.
+
+## Thirty seconds after capacity removal · 14 December 2026
+
+Seeds 64–79 compare the shared FIFO delivery model with a direct broadcast
+to each of ten miners. Each recipient draws its own transit time per block
+within ±50% of nominal delay. A block enters its local DAG when it and all
+parents are available. The producer sees its block immediately. Independent
+blocks can arrive in either order. The shared FIFO control uses one arrival
+time per block for all remote miners.
+
+Warmup and pulse each last 76 discoveries. Every pulse run and matched
+steady run then continues for exactly 30 simulated seconds after discovery
+152. Recovery uses the previous 10% work band and 2.5-second dwell, including
+quiet intervals through the endpoint. The observation merge uses the blocks
+discovered by that deadline. Six short peer traces contribute 286 rows to
+the Rust scoring and retarget replay. Python checks the delivery schedule
+and full-horizon statistics. Run the existing PQ-13 study command.
+
+| Delay ms | Divisor | Shared returns by 10 / 30 s | Per-peer returns by 10 / 30 s | Per-peer spine gap ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 2 | 0 / 4 | 1 / 3 | 536.83 |
+| 100 | 4 | 2 / 3 | 2 / 5 | 557.29 |
+| 100 | 8 | 9 / 13 | 9 / 13 | 541.23 |
+| 500 | 2 | 1 / 1 | 0 / 0 | 493.18 |
+| 500 | 4 | 1 / 2 | 4 / 6 | 526.46 |
+| 500 | 8 | 0 / 10 | 0 / 12 | 549.93 |
+
+Each count is out of 16 seeds. Spine gap is the median of the run means
+on selected post-pulse ancestry. At 500 ms with per-peer delivery D=4
+returned earlier in four trials. D=8 had more returns by 30 seconds and a
+longer median spine gap. The comparison covers synthetic direct broadcasts
+and a work-based recovery criterion. Multi-hop gossip, measured network
+latencies and independent hardware tests remain open for selection.
