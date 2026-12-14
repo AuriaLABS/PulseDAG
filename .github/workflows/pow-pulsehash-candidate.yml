@@ -127,6 +127,12 @@ jobs:
       - name: Release benchmark (informational)
         run: |
           set -euo pipefail
+          lscpu | tee ci-evidence/pulsehash/cpu.txt
+          zone=/sys/class/powercap/intel-rapl:0
+          if [[ -r "$zone/energy_uj" && -r "$zone/name" ]]; then
+            cat "$zone/name" | tee ci-evidence/pulsehash/zone.txt
+            export PULSEHASH_POWERCAP_ZONE="$zone"
+          fi
           # One benchmark at a time: concurrent CPU-heavy tests distort each other.
           cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- \
             --ignored --skip pulsehash_rocksdb_fixture_exchange --nocapture --test-threads=1 2>&1 \

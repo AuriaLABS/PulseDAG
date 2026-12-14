@@ -263,3 +263,33 @@ operations and unrestricted connectivity. They do not predict elapsed
 time, physical qubits or energy. A common cap does not imply either
 schedule optimally uses its spare wires. Further work includes alternative
 constant multipliers and compiled circuits with routing and error correction.
+
+## Paired CPU and optional zone energy study · 14 December 2026
+
+Run on a quiet machine with a release build. Set PULSEHASH_POWERCAP_ZONE
+only to a readable Linux powercap zone directory covering the measured CPU.
+
+```sh
+cargo test --locked --release -p pulsedag-core --lib bench_paired_header_and_graph -- --ignored --nocapture --test-threads=1
+```
+
+The two Q64 mixed fixtures share a topology and spend schedule but carry
+distinct chain IDs, proofs and targets derived by their own histories.
+The benchmark constructs contexts before timing. Each round alternates
+which design runs first. Two warmups precede 40 samples per profile.
+
+- Header measures 128 passes over 32 headers including canonical preimage
+  serialization and all nonce digest stages. It excludes target checking.
+- Graph32 measures eight calls to the 32-block fixture verifier per batch.
+  It includes envelope and reward checks, ancestry, PoW, retarget and scoring.
+  Separate spend authorization, UTXO replay, disk and networking are excluded.
+
+The reported median and nearest-rank p95 apply to batch averages in ns per
+header or per graph. They are descriptive and carry no pass threshold.
+CI archives lscpu and checks for a readable intel-rapl:0 zone. When available,
+the median microjoules per unit cover the whole zone during the timed batch,
+including background activity and timing overhead. All 40 counter deltas
+must be positive. Missing reads, stalls or observed decreases suppress the
+estimate. No rollover correction or idle subtraction is attempted. Confirm
+CPU affinity, domain coverage and background load before comparing energy.
+Absent telemetry gives no basis to infer joules from elapsed time.

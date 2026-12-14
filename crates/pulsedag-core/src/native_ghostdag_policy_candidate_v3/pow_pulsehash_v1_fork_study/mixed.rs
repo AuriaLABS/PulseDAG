@@ -793,3 +793,77 @@ fn bench_mixed_fork_scoring() {
         );
     }
 }
+
+#[test]
+#[ignore = "informational paired release measurements only"]
+fn bench_paired_header_and_graph() {
+    use std::{hint::black_box, time::Instant};
+
+    let profiles = cases();
+    let pair = [build(&profiles[1]), build(&profiles[3])];
+    let expected = pair.each_ref().map(|(local, blocks)| {
+        assert_eq!(local.precision, 64);
+        assert_eq!(blocks.len(), 32);
+        verify(local, blocks).unwrap()
+    });
+    let zone = std::env::var_os("PULSEHASH_POWERCAP_ZONE").map(std::path::PathBuf::from);
+    let read = || -> Option<u64> {
+        let path = zone.as_ref()?.join("energy_uj");
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    let arch = std::env::consts::ARCH;
+    println!("BENCH paired arch={arch} zone={zone:?} batches=40 precision=64");
+    for graph in [false, true] {
+        let (label, repeats, units) = if graph {
+            ("graph32", 8, 8)
+        } else {
+            ("header", 128, 128 * 32)
+        };
+        let mut times = [Vec::new(), Vec::new()];
+        let mut energy = [Vec::new(), Vec::new()];
+        for round in 0..42 {
+            for index in [round % 2, 1 - round % 2] {
+                let (local, blocks) = &pair[index];
+                let before = read();
+                let start = Instant::now();
+                for _ in 0..repeats {
+                    if graph {
+                        black_box(verify(local, black_box(blocks)).unwrap());
+                    } else {
+                        for block in blocks {
+                            black_box(local.study.digest(black_box(&block.header)).unwrap());
+                        }
+                    }
+                }
+                let elapsed = start.elapsed().as_secs_f64();
+                let after = read();
+                if round < 2 {
+                    continue;
+                }
+                times[index].push(elapsed * 1e9 / f64::from(units));
+                if let Some((a, b)) = before.zip(after).filter(|(a, b)| b > a) {
+                    energy[index].push((b - a) as f64 / f64::from(units));
+                }
+            }
+        }
+        for (index, name) in ["matrix", "shake24"].into_iter().enumerate() {
+            let (local, blocks) = &pair[index];
+            assert_eq!(verify(local, blocks).unwrap(), expected[index]);
+            let t = &mut times[index];
+            t.sort_by(f64::total_cmp);
+            assert_eq!(t.len(), 40);
+            let e = &mut energy[index];
+            let uj = if e.len() == 40 {
+                e.sort_by(f64::total_cmp);
+                format!("{:.4}", (e[19] + e[20]) / 2.0)
+            } else {
+                "unavailable".to_owned()
+            };
+            let median = (t[19] + t[20]) / 2.0;
+            println!(
+                "BENCH paired {name} {label} ns median={median:.2} p95={:.2} zone_uj={uj}",
+                t[37]
+            );
+        }
+    }
+}
