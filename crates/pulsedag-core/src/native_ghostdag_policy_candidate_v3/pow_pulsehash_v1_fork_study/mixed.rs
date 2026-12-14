@@ -50,6 +50,8 @@ const BUDGET: DormantNativeHybridBodyBudgetV3 = DormantNativeHybridBodyBudgetV3 
 const LIMIT: u64 = 64 * 1024;
 const SPENDS: [usize; 3] = [10, 17, 32];
 
+const CONFLICTS: [usize; 5] = [5, 6, 7, 17, 32];
+
 type View = BTreeMap<OutPoint, Utxo>;
 
 #[derive(serde::Deserialize)]
@@ -61,7 +63,7 @@ struct Case {
     config: String,
     chain: String,
     genesis: String,
-    spends: [[String; 2]; 3],
+    spends: Vec<[String; 2]>,
     bits: [u32; 32],
     checkpoint: String,
     checkpoint_state: String,
@@ -78,6 +80,13 @@ struct Case {
 fn cases() -> [Case; 4] {
     serde_json::from_str(include_str!(
         "../../../../../docs/fixtures/pulsehash_v1_1_mixed.json"
+    ))
+    .unwrap()
+}
+
+fn conflicts() -> [Case; 4] {
+    serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_conflicts.json"
     ))
     .unwrap()
 }
@@ -183,6 +192,7 @@ struct Local {
     precision: u8,
     config_hash: [u8; 32],
     opening: View,
+    schedule: &'static [usize],
 }
 
 impl Local {
@@ -197,6 +207,7 @@ impl Local {
             precision,
             config_hash: Sha256::digest(bytes).into(),
             opening,
+            schedule: &SPENDS,
         }
     }
 
@@ -237,7 +248,12 @@ fn build(case: &Case) -> (Local, Vec<BlockEnvelopeV3>) {
     let keys = Keys::new(17, 35);
     let account = address_from_hybrid_public_key_v1(&keys.key()).unwrap();
     assert_eq!(account, case.address);
-    let local = Local::new(case.control, case.precision, &account);
+    let mut local = Local::new(case.control, case.precision, &account);
+    if case.spends.len() == CONFLICTS.len() {
+        local.schedule = &CONFLICTS;
+    }
+    assert_eq!(case.spends.len(), local.schedule.len());
+    let mut winner = None;
     assert_eq!(local.config_hash, raw(&case.config));
     assert_eq!(local.study.chain, case.chain);
     assert_eq!(local.study.root, case.genesis);
@@ -271,7 +287,15 @@ fn build(case: &Case) -> (Local, Vec<BlockEnvelopeV3>) {
         }
         h.difficulty = case.bits[n - 1];
         let mut txs = vec![reward(&beneficiary, n as u64, &local.binding).unwrap()];
-        if let Some(i) = SPENDS.iter().position(|&slot| slot == n) {
+        if local.schedule == CONFLICTS {
+            match n {
+                6 => winner = Some(std::mem::replace(&mut view, local.opening.clone())),
+                8 => view = local.opening.clone(),
+                9 => view = winner.take().unwrap(),
+                _ => {}
+            }
+        }
+        if let Some(i) = local.schedule.iter().position(|&slot| slot == n) {
             let tx = keys.spend(view.values().next().unwrap(), n, &local.binding);
             assert_eq!(tx.txid, case.spends[i][0]);
             let witness = compute_wtxid_v3(&tx, &local.binding).unwrap();
@@ -314,7 +338,8 @@ fn verify(
         check_envelope(block, &local.binding, BUDGET).map_err(|_| "envelope")?;
         let txs = &block.transactions;
         let claim = check_reward(txs, &local.binding).map_err(|_| "reward")?;
-        if claim.nonce != n as u64 || txs.len() != 1 + usize::from(SPENDS.contains(&n)) {
+        let count = 1 + usize::from(local.schedule.contains(&n));
+        if claim.nonce != n as u64 || txs.len() != count {
             return Err("schedule");
         }
         let mut expected = parents(n).iter().map(|&j| &ids[j]).collect::<Vec<_>>();
@@ -326,6 +351,70 @@ fn verify(
         ids.push(block.hash.clone());
     }
     local.study.replay(&headers, u32::from(local.precision))
+}
+
+// Validate each branch against its own parent before resolving conflicts.
+// For this fixed topology, both parents of slot 5 still have the opening view.
+fn branch_views(local: &Local, blocks: &[BlockEnvelopeV3]) -> Result<(), &'static str> {
+    let mut views = vec![local.opening.clone()];
+    for (index, block) in blocks.iter().enumerate() {
+        let mut view = views[parents(index + 1)[0]].clone();
+        for tx in block.transactions.iter().skip(1) {
+            if !apply(&mut view, tx, &local.binding, block.header.height) {
+                return Err("branch spend");
+            }
+        }
+        if root(&view) != block.header.state_root {
+            return Err("branch state");
+        }
+        views.push(view);
+    }
+    Ok(())
+}
+
+fn resolve(local: &Local, blocks: &[BlockEnvelopeV3]) -> Result<View, &'static str> {
+    let trial = verify(local, blocks)?;
+    branch_views(local, blocks)?;
+    let study = &local.study;
+    let tip = &blocks.last().unwrap().hash;
+    let mut headers = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+    for block in blocks {
+        headers.insert(block.hash.clone(), block.header.clone());
+    }
+    let order = order_replayed_study(&study.chain, &study.root, tip, &headers, &trial).unwrap();
+    let mut view = local.opening.clone();
+    let mut skipped = Vec::new();
+    let mut fees = 0;
+    for id in order.ordered {
+        if id == study.root {
+            continue;
+        }
+        let block = blocks.iter().find(|b| b.hash == id).unwrap();
+        for tx in block.transactions.iter().skip(1) {
+            if !view.contains_key(&tx.inputs[0].previous_output) {
+                skipped.push(tx.nonce);
+                continue;
+            }
+            if !apply(&mut view, tx, &local.binding, block.header.height) {
+                return Err("ordered spend");
+            }
+            fees += tx.fee;
+        }
+    }
+    assert_eq!(skipped, [6, 7]);
+    assert_eq!(fees, if blocks.len() == 16 { 1 } else { 3 });
+    assert_eq!(view.len(), 1);
+    assert_eq!(view.values().next().unwrap().amount + fees, 100);
+    assert_eq!(root(&view), blocks.last().unwrap().header.state_root);
+    Ok(view)
+}
+
+fn replay_view(local: &Local, blocks: &[BlockEnvelopeV3]) -> Result<View, &'static str> {
+    if local.schedule == CONFLICTS {
+        resolve(local, blocks)
+    } else {
+        advance(local, local.opening.clone(), blocks)
+    }
 }
 
 fn advance(
@@ -384,7 +473,7 @@ fn check_prefix(
     if order_digest(local, blocks, &trial) != payload.consensus_digest {
         return Err("order");
     }
-    let view = advance(local, local.opening.clone(), blocks)?;
+    let view = replay_view(local, blocks)?;
     if raw(&root(&view)) != payload.monetary_digest {
         return Err("view");
     }
@@ -486,7 +575,7 @@ fn assert_resumed_matches(
     suffix: impl IntoIterator<Item = BlockEnvelopeV3>,
 ) {
     let expected = verify(local, blocks).unwrap();
-    let final_view = advance(local, local.opening.clone(), blocks).unwrap();
+    let final_view = replay_view(local, blocks).unwrap();
     // Discard all derived scores and state. Recompute the verified prefix.
     let mut recovered: Vec<BlockEnvelopeV3> = serde_json::from_slice(prefix_bytes).unwrap();
     let (prefix, mid) = check_prefix(local, payload, &recovered).unwrap();
@@ -510,6 +599,29 @@ fn assert_resumed_matches(
         assert_eq!(coin.height, other.height);
     }
     assert_eq!(root(&resumed), case.state);
+}
+
+#[test]
+fn competing_hybrid_spends_require_valid_losing_witnesses() {
+    for case in conflicts() {
+        let (local, blocks) = build(&case);
+        assert_eq!(root(&resolve(&local, &blocks).unwrap()), case.state);
+        for slot in [6, 7] {
+            for classical in [true, false] {
+                let mut bad = blocks.clone();
+                let input = &mut bad[slot - 1].transactions[1].inputs[0];
+                let mut sig = decode_hybrid_signature_v1(&input.signature).unwrap();
+                if classical {
+                    sig.ed25519[0] ^= 1;
+                } else {
+                    sig.ml_dsa_65[0] ^= 1;
+                }
+                let encoded = encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65);
+                input.signature = encoded.unwrap();
+                assert_eq!(branch_views(&local, &bad), Err("branch spend"));
+            }
+        }
+    }
 }
 
 #[test]

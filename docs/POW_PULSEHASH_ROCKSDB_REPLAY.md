@@ -4,7 +4,21 @@ This study takes the four [mixed DAG fixtures](POW_PULSEHASH_MIXED_REPLAY.md) fr
 [#1711](https://github.com/AuriaLABS/PulseDAG/pull/1711) through a temporary
 RocksDB database. Each profile has 32 post-genesis blocks. The matrix and
 SHAKE256-24 study algorithms each use distinct identities for integer and
-64-bit fractional work.
+64-bit fractional work. Each profile also runs a competing-spend history.
+
+## Competing spends
+
+Slots 5 and 6 independently spend the same synthetic opening output. Slot 7
+spends the output of 6. Each branch must verify against its own prestate,
+including both signature components and its own state root. At merge 9 the
+fixture follows parent 5. The independently pinned GD-08 order must produce
+the same view, skipping 6 and 7 with zero fee credit. The signed prefix of
+16 retains 99 units. Slots 17 and 32 spend only the winning lineage, leaving
+97 units. All conflicts occur before the checkpoint. This fixed topology
+does not define a general merge policy or settle rewards.
+
+Regenerate the additional pins with OpenSSL 3.5 using
+`python3 scripts/pulsehash_mixed_study.py --emit-conflicts`.
 
 ## Restart and replay
 
@@ -66,5 +80,5 @@ python3 scripts/test_pulsehash_rocksdb.py
 ```
 
 The runner invokes the core and storage test binaries in sequence, checks that
-all four profiles ran at each step and removes the temporary databases when
+all eight histories ran at each step and removes the temporary databases when
 it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.

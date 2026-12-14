@@ -169,7 +169,7 @@ fn pulsehash_rocksdb_restart_exchange() {
     let output = directory.join("restored");
     let journals = directory.join("journals");
     fs::create_dir(&journals).unwrap();
-    for index in 0..4 {
+    for index in 0..8 {
         let name = index.to_string();
         let source = input.join(&name);
         let restored = output.join(&name);

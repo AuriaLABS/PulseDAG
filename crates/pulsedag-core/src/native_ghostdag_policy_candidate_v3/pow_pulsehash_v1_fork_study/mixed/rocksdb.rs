@@ -95,7 +95,7 @@ fn pulsehash_rocksdb_fixture_exchange() {
     let path = Path::new(&path);
     let phase = std::env::var("PULSEHASH_ROCKSDB_PHASE").unwrap();
     let stage = path.join(&phase);
-    for (index, case) in cases().iter().enumerate() {
+    for (index, case) in cases().iter().chain(conflicts().iter()).enumerate() {
         let (local, blocks) = build(case);
         let fixture = stage.join(index.to_string());
         match phase.as_str() {

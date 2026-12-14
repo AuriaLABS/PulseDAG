@@ -161,7 +161,7 @@ def layout(i):
     return front[i-1] if i <= len(front) else ([i-1], 2*(i-4))
 
 
-def run(control, p, keys=None, pins=None):
+def run(control, p, keys=None, pins=None, conflict=False):
     if keys:
         public, _ = keys[0]
         owner = hashlib.sha3_256(b"PulseDAG:pq-address:v1" + lp(public[0]) + lp(public[1])).digest()
@@ -219,7 +219,15 @@ def run(control, p, keys=None, pins=None):
         height = max(headers[j]["height"] for j in parents) + 1
         txs = [claim(binding, i)]
         witnesses = [txs[0]["txid"]]
-        if i in SPENDS:
+        if conflict:
+            # Branch-local state before merging. Slot 5 wins in GD-08 order.
+            if i == 6:
+                winner = (value, prev, balance)
+            if i in (6, 8):
+                value, prev, balance = 100, FUNDING, state(account, FUNDING, 100, 0)
+            if i == 9:
+                value, prev, balance = winner
+        if i in ((5, 6, 7, 17, 32) if conflict else SPENDS):
             value -= 1
             if keys:
                 pair, tx = signed_spend(keys[0], binding, prev, i, value, owner)
@@ -272,26 +280,31 @@ def run(control, p, keys=None, pins=None):
                 work=str(work[32]), transcript=transcript.hexdigest())
 
 
-def main():
+def check(conflict):
+    fixture = FIXTURES / "pulsehash_v1_1_conflicts.json" if conflict else FIXTURE
     variants = [(a, p) for a in (False, True) for p in (0, 64)]
-    if sys.argv[1:] == ["--emit"]:
+    if sys.argv[1:] in (["--emit"], ["--emit-conflicts"]):
         with tempfile.TemporaryDirectory() as folder:
             keys = (keypair(Path(folder), 17, 35), keypair(Path(folder), 49, 69))
-            rows = [run(a, p, keys=keys) for a, p in variants]
+            rows = [run(a, p, keys=keys, conflict=conflict) for a, p in variants]
             print(json.dumps(rows, indent=2))
         return
     if sys.argv[1:]:
-        raise ValueError("only --emit is supported")
-    pins = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    rows = [run(a, p, pins=r) for (a, p), r in zip(variants, pins)]
+        raise ValueError("use --emit or --emit-conflicts")
+    pins = json.loads(fixture.read_text(encoding="utf-8"))
+    rows = [run(a, p, pins=r, conflict=conflict) for (a, p), r in zip(variants, pins)]
     if len(rows) != 4 or rows != pins:
         raise ValueError("mixed study mismatch")
     for field in ("chain", "genesis", "checkpoint", "snapshot", "state", "tip", "transcript"):
         if len({r[field] for r in rows}) != 4:
             raise ValueError("identity not separated: " + field)
     for r in rows:
-        print(f"PASS mixed control={r['control']} p={r['precision']} blue=30 red=2 tip={r['tip']}")
+        print(f"PASS mixed conflict={conflict} control={r['control']} p={r['precision']} blue=30 red=2 tip={r['tip']}")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:]:
+        check(sys.argv[1:] == ["--emit-conflicts"])
+    else:
+        check(False)
+        check(True)

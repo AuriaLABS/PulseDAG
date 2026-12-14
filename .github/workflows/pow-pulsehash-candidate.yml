@@ -149,7 +149,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pulsehash-rocksdb
-      - name: Replay four signed PulseHash fixtures after RocksDB restart
+      - name: Replay eight signed PulseHash fixtures after RocksDB restart
         run: |
           set -euo pipefail
           mkdir -p ci-evidence/pulsehash
