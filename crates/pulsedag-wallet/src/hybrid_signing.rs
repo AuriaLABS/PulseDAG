@@ -112,6 +112,28 @@ pub fn sign_transaction_input_v3_with_session(
     })?
 }
 
+/// Sign with the authenticated local PulseHash binding from the startup study.
+#[cfg(feature = "pulsehash-study")]
+pub fn sign_transaction_input_v3_with_pulsehash_startup(
+    session: &WalletSession,
+    tx: &Transaction,
+    startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedStartup<'_>,
+    input_index: usize,
+    account: u32,
+    branch: WalletDerivationBranch,
+    key_index: u32,
+) -> Result<String, WalletHybridSigningError> {
+    sign_transaction_input_v3_with_session(
+        session,
+        tx,
+        startup.binding(),
+        input_index,
+        account,
+        branch,
+        key_index,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::PathBuf, time::Duration};
@@ -351,6 +373,69 @@ mod tests {
             signer(&session, &decoded, &old, 0, 0, branch, 0),
             Err(WalletHybridSigningError::ChainMismatch { .. })
         ));
+        cleanup(dir, file, session);
+    }
+
+    #[cfg(feature = "pulsehash-study")]
+    #[test]
+    fn pulsehash_wallet_requires_authenticated_startup_binding() {
+        use pulsedag_core::{
+            hybrid_authorization::sign_hybrid, ml_dsa_65, pulsehash_startup_study::StartupPin,
+        };
+        use sha2::{Digest, Sha256};
+        use zeroize::Zeroizing;
+
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
+        ))
+        .unwrap();
+        let row = &doc[0];
+        let digest = |field: &str| -> [u8; 32] {
+            hex::decode(row[field].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        let chain = row["chain"].as_str().unwrap();
+        let local = ChainBindingV3::new(chain, digest("genesis")).unwrap();
+        let spec = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+        let algorithm = Sha256::digest(spec.replace("\r\n", "\n").as_bytes()).into();
+        let config = digest("config");
+        let expected = StartupPin::new(local.clone(), algorithm, config).unwrap();
+        let ed_seed = [73; 32];
+        let ed = ed25519_dalek::SigningKey::from_bytes(&ed_seed)
+            .verifying_key()
+            .to_bytes();
+        let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+        let secret = Zeroizing::new(secret);
+
+        let other_genesis = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
+        let changed = StartupPin::new(other_genesis, algorithm, config).unwrap();
+        let other_signature = sign_hybrid(&ed_seed, &secret[..], changed.payload()).unwrap();
+        assert!(expected
+            .authenticate(changed.payload(), &ed, &pq, &other_signature)
+            .is_none());
+
+        let signature = sign_hybrid(&ed_seed, &secret[..], expected.payload()).unwrap();
+        let startup = expected
+            .authenticate(expected.payload(), &ed, &pq, &signature)
+            .unwrap();
+        let (dir, file, session) = seed_session_for("pulsehash-startup", chain);
+        let mut tx = two_input_tx(&session);
+        for i in 0..2 {
+            let signature = sign_transaction_input_v3_with_pulsehash_startup(
+                &session,
+                &tx,
+                &startup,
+                i,
+                0,
+                WalletDerivationBranch::Receive,
+                i as u32,
+            )
+            .unwrap();
+            tx.inputs[i].signature = signature;
+        }
+        verify_transaction_authorization_v3(&tx, &local).unwrap();
         cleanup(dir, file, session);
     }
 
