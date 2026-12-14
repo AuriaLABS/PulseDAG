@@ -51,7 +51,88 @@ def resources(rounds, matrix_cost):
             64 + 1600 * (2 * rounds + 2) + (64 * WIDTH if matrix_cost else 0))
 
 
+def compare_digest(value, target, width, tree):
+    """Return <= and logical CCX costs including reversal of the predicate."""
+    if width < 1 or width & (width - 1) or not 0 <= min(value, target) <= max(value, target) < 1 << width:
+        raise ValueError("invalid comparison")
+    pairs = []
+    for i in reversed(range(width)):
+        x, t = (value >> i) & 1, (target >> i) & 1
+        pairs.append((x & (1 - t), 1 ^ x ^ t))
+    if not tree:
+        greater = pairs[-1][0]
+        for high, equal in reversed(pairs[:-1]):
+            greater = high ^ (equal & greater)
+        return not greater, 2 * (width - 1), 2 * (width - 1)
+    levels = 0
+    while len(pairs) > 1:
+        pairs = [(h ^ (e & low), e & same)
+                 for (h, e), (low, same) in zip(pairs[::2], pairs[1::2])]
+        levels += 1
+    return not pairs[0][0], 4 * (width - 1), 4 * levels
+
+
+def zero_phase(nonce):
+    levels = [[1 ^ ((nonce >> i) & 1) for i in range(64)]]
+    while len(levels[-1]) > 1:
+        layer = levels[-1]
+        levels.append([a & b for a, b in zip(layer[::2], layer[1::2])])
+    phase = levels[-1][0]
+    gates = 0
+    for i in reversed(range(1, len(levels))):
+        for j in range(len(levels[i])):
+            levels[i][j] ^= levels[i - 1][2 * j] & levels[i - 1][2 * j + 1]
+            gates += 2
+        if any(levels[i]):
+            raise ValueError("dirty reflection workspace")
+    return phase, gates, 2 * (len(levels) - 1)
+
+
+def check_predicates():
+    for nonce in [0, (1 << 64) - 1] + [1 << i for i in range(64)]:
+        if zero_phase(nonce) != (int(nonce == 0), 126, 12):
+            raise ValueError("zero reflection mismatch")
+    for value in range(256):
+        for target in range(256):
+            for tree in (False, True):
+                if compare_digest(value, target, 8, tree)[0] != (value <= target):
+                    raise ValueError("inclusive predicate mismatch")
+    for bit in range(256):
+        target = 1 << bit
+        for tree in (False, True):
+            for value in (target - 1, target, target + 1):
+                if compare_digest(value, target, 256, tree)[0] != (value <= target):
+                    raise ValueError("digest boundary mismatch")
+    # Three disjoint-control layers per chi row, each output written once.
+    layers = ((0, 2), (1, 3), (4,))
+    if sorted(x for layer in layers for x in layer) != list(range(5)):
+        raise ValueError("missing chi output")
+    for layer in layers:
+        controls = {(x + offset) % 5 for x in layer for offset in (1, 2)}
+        if len(controls) != 2 * len(layer):
+            raise ValueError("shared chi control")
+
+
+def iteration(rows, tree):
+    rounds = 12 if rows else 24
+    gates, _, width = resources(rounds, sum(rows))
+    # Reuse idle second-stage wires for the fanout and carry registers.
+    if rows:
+        temporary = 64 + 1600 * (rounds + 1) + 64 * WIDTH + 63 * 256 + 64 * 13
+        width = max(width, temporary)
+    # Leaf pairs and internal comparator outputs fit in the linear scratch.
+    if width > 80064 or 2 * (256 + 255) > 1600:
+        raise ValueError("wire cap exceeded")
+    _, predicate, depth = compare_digest(0, 0, 256, tree)
+    # Balanced 64-leaf zero reflection, including uncomputation.
+    _, reflection, layers = zero_phase(0)
+    gates += predicate + reflection
+    depth += 4 * rounds * 3 + 2 * max(rows, default=0) + layers
+    return gates, depth, width
+
+
 def main():
+    check_predicates()
     if len(LABEL) + 1 + 40 >= 136 or 64 * 15 * 15 > MASK:
         raise ValueError("framing or accumulator bound changed")
     for shift in range(7):
@@ -68,6 +149,7 @@ def main():
     for case in cases:
         key = case["control"], case["precision"]
         cost = 0
+        rows = []
         if not case["control"]:
             matrix = chain_matrix(case["chain"])
             if len(matrix) != 64:
@@ -77,6 +159,15 @@ def main():
                 if row_cost(row, [15] * 64) != trial:
                     raise ValueError("input-dependent schedule")
                 cost += trial
+                rows.append(trial)
+        serial, balanced = iteration(rows, False), iteration(rows, True)
+        expected = {(False, 0): (1389106, 23804, 42560),
+                    (False, 64): (1394930, 24500, 42560),
+                    (True, 0): (154746, 332, 80064),
+                    (True, 64): (154746, 332, 80064)}
+        if balanced != expected[key] or serial != (balanced[0] - 510, balanced[1] + 478, balanced[2]):
+            raise ValueError("iteration schedule mismatch")
+        print(f"PASS iteration {key} serial={serial} tree={balanced}")
         counts = resources(24 if case["control"] else 12, cost)
         if pins.pop(key) != counts:
             raise ValueError("resource pin mismatch")

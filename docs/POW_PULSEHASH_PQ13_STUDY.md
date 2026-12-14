@@ -225,3 +225,41 @@ error correction, physical time and energy. It cannot establish a minimum
 attack cost or justify a claim of quantum resistance. Before selection,
 compare optimized circuits under equal wire budgets and include the full
 search predicate and measured classical verification costs.
+
+## One logical search iteration under a shared wire cap · 14 December 2026
+
+The same script also models a phase oracle, hash reversal and
+[diffusion](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.grover_operator)
+over the 64 nonce bits. Both designs have a budget of 80,064 logical wires.
+The table reports actual allocation and Toffoli counts. The two depth
+columns include the entire iteration with different comparison schedules.
+
+| Profile | Wires | Serial comparator depth total | Tree comparator depth total | Tree total gates |
+| --- | ---: | ---: | ---: | ---: |
+| Matrix integer | 42,560 | 24,282 | 23,804 | 1,389,106 |
+| Matrix Q64 | 42,560 | 24,978 | 24,500 | 1,394,930 |
+| SHAKE256-24 either | 80,064 | 810 | 332 | 154,746 |
+
+For both designs schedule chi output positions in three layers (0,2),
+(1,3), (4). The matrix schedule runs 64 independent rows concurrently
+and retains serial increments within each row. CNOT fanout into 63 clean
+256-bit registers supplies separate controls. Reverse fanout after use.
+Together with 64 carry banks of 13 bits, the first stage, sums and nonce,
+this needs 38,720 wires while the second hash stage is idle. The second
+stage can reuse those clean registers. Twice the slowest row depth replaces
+twice the sum. The linear map scratch is also free during comparison.
+
+For a fixed target, each bit produces a greater flag and an equality flag.
+A high and low pair combine to (highGreater XOR (highEqual AND lowGreater),
+highEqual AND lowEqual). Negating the final greater flag includes equality.
+Apply Z and reverse the computation. A chain needs 510 Toffolis including
+cleanup. The balanced tree uses 1,020 in 32 layers and 1,022 scratch wires.
+Between Hadamard layers, a zero reflection uses 63 ANDs and their inverses
+in 12 layers, up to global phase. The script checks all 65,536 eight-bit
+pairs, 256 single-bit target boundaries and reflection cleanup.
+
+These are feasible schedules in the logical model with free Clifford
+operations and unrestricted connectivity. They do not predict elapsed
+time, physical qubits or energy. A common cap does not imply either
+schedule optimally uses its spare wires. Further work includes alternative
+constant multipliers and compiled circuits with routing and error correction.
