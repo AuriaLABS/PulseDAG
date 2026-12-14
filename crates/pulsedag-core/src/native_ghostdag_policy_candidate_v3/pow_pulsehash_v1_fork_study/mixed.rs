@@ -674,14 +674,14 @@ fn d8_profile_rebinds_signed_restart_and_conflicting_spends() {
 
 #[test]
 fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
-    use crate::pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuJob};
+    use crate::pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuProfile};
 
     let [case, _] = d8_cases();
     let (local, blocks) = build_with_divisor(&case, 8);
     verify(&local, &blocks).unwrap();
 
     let chain = &local.study.chain;
-    let matrix = local.study.matrix.as_ref().unwrap();
+    let cpu = CpuProfile::new(chain).unwrap();
     let parent = &blocks[0].header;
     let interval = parent.timestamp_ns - local.study.initial.timestamp_ns;
     let expected_bits = study_adjustment(parent.difficulty, interval, 8);
@@ -691,7 +691,7 @@ fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
     let block = &blocks[1];
     let mut candidate = block.header.clone();
     candidate.nonce = 0;
-    let job = CpuJob::prepare(matrix, chain, &candidate, expected_bits).unwrap();
+    let job = cpu.prepare(&candidate, expected_bits).unwrap();
     let first = (0..1024).find(|&nonce| job.meets_target(nonce)).unwrap();
     candidate.nonce = first;
     assert!(job.accepts_submission(chain, &candidate));
@@ -709,7 +709,7 @@ fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
     // Hold the rest of the header fixed while substituting the old target.
     let mut wrong_bits = candidate.clone();
     wrong_bits.difficulty = old_bits;
-    assert!(CpuJob::prepare(matrix, chain, &wrong_bits, expected_bits).is_err());
+    assert!(cpu.prepare(&wrong_bits, expected_bits).is_err());
     assert!(!job.matches_candidate(chain, &wrong_bits));
 
     // The independent Python oracles identify nonce 3 as KHeavyHash-only
