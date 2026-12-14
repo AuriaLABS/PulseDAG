@@ -200,6 +200,112 @@ def check_concentration():
         raise ValueError("relative credit mismatch")
 
 
+def propagation(seed, delay, exclusive, shock=True):
+    """Fixed-delay event simulation with common exponential and producer draws."""
+    import random
+    rng = random.Random(seed)
+    times, bits, height, work_sum = [0], [BASE], [0], [0]
+    parents, paths, past, blue = [set()], [[0]], [{0}], [{0}]
+    miners, rows = [-1], []
+
+    def priority(j):
+        return -work_sum[j], -len(blue[j]), -height[j], j
+
+    def job(tips):
+        selected = min(tips, key=priority)
+        window = paths[selected][-20:]
+        # Preload equilibrium samples before genesis for the rolling model.
+        elapsed = times[selected] - times[window[0]] + (20 - len(window)) * TICK_NS
+        return selected, retarget(bits[selected], elapsed // 19)["next_bits"]
+
+    def append(now, miner, tips):
+        selected, compact = job(tips)
+        i = len(times)
+        ancestors = set.union(*(past[j] for j in tips))
+        pending = ancestors - past[selected]
+        accepted = blue[selected].copy()
+        while pending:
+            j = min((k for k in pending if not parents[k] & pending), key=priority)
+            trial = accepted | {j}
+            if all(sum(a not in past[b] and b not in past[a] for b in trial) <= 3 for a in trial):
+                accepted = trial
+            pending.remove(j)
+        times.append(now)
+        miners.append(miner)
+        parents.append(tips)
+        paths.append(paths[selected] + [i])
+        bits.append(compact)
+        height.append(1 + max(height[j] for j in tips))
+        past.append(ancestors | {i})
+        blue.append(accepted | {i})
+        work_sum.append(sum((SPACE << 64) // (target(bits[j]) + 1) for j in blue[i] - {0}))
+        rows.append((now, miner, sorted(tips), selected, compact, len(accepted), str(work_sum[i])))
+
+    views = [{0} for _ in range(10)]
+    cursor = 1
+    now = 0
+
+    def receive(view, i):
+        view.difference_update(parents[i])
+        view.add(i)
+
+    for step in range(76):
+        capacity = ([40] + [10] * 9 if exclusive else [13] * 10) if shock and step < 38 else [10] * 10
+        hazard = -math.log1p(-rng.random())
+        draw = rng.random()
+        while True:
+            while cursor < len(times) and times[cursor] + delay <= now:
+                for m, view in enumerate(views):
+                    if m != miners[cursor]:
+                        receive(view, cursor)
+                cursor += 1
+            rates = [c * (target(job(view)[1]) + 1) for c, view in zip(capacity, views)]
+            total = sum(rates)
+            rate = total / (100 * TICK_NS * (target(BASE) + 1))
+            arrival = now + max(1, math.ceil(hazard / rate))
+            if cursor == len(times) or arrival < times[cursor] + delay:
+                break
+            boundary = times[cursor] + delay
+            hazard -= rate * (boundary - now)
+            now = boundary
+        now = arrival
+        miner = next(m for m in range(10) if draw < sum(rates[:m + 1]) / total)
+        append(now, miner, views[miner].copy())
+        receive(views[miner], len(times) - 1)
+    # Force one observation point after delivery, excluded from arrival statistics.
+    tips = set(range(len(times))) - set.union(*parents)
+    append(now + delay + 1, -1, tips)
+    return rows, blue[-1] - {0, 77}
+
+
+def check_propagation():
+    pins = json.loads(FIXTURE.with_name("pulsehash_v1_1_arrivals.json").read_text())
+    for ms in (0, 100, 500):
+        for exclusive in (False, True):
+            merged = reds = owned = total = 0
+            elapsed, spans, controls = [], [], []
+            for seed in range(4):
+                rows, accepted = propagation(seed, ms * 1_000_000, exclusive)
+                if seed == 0 and [list(row) for row in rows] != pins.pop(0):
+                    raise ValueError("arrival vector mismatch")
+                steady, _ = propagation(seed, ms * 1_000_000, False, shock=False)
+                for sample, output in ((rows, spans), (steady, controls)):
+                    weights = [work(r[4]) for r in sample[:-1]]
+                    output.append(round(max(weights) / min(weights), 2))
+                merged += sum(len(r[2]) > 1 for r in rows[:-1])
+                reds += 76 - len(accepted)
+                owned += sum(rows[j-1][1] == 0 for j in accepted if j <= 38)
+                total += sum(j <= 38 for j in accepted)
+                elapsed.extend(rows[j][0] - rows[j-1][0] for j in range(1, 76))
+            if ms == 0 and (merged or reds):
+                raise ValueError("instant delivery diverged")
+            print(f"work spans={spans} steady={controls}")
+            print(f"PASS delay={ms} exclusive={exclusive} merges={merged} reds={reds} "
+                  f"early_blue_0={owned}/{total} gaps_ns={min(elapsed)}..{max(elapsed)}")
+    if pins:
+        raise ValueError("extra arrival vectors")
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -221,6 +327,7 @@ def check():
     check_matrix_pair()
     check_restarts()
     check_concentration()
+    check_propagation()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,

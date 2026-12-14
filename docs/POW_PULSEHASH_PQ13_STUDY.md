@@ -336,3 +336,41 @@ remain unmeasured. To distinguish designs, benchmark sustained nonce rates
 with prehash reuse, energy and availability on comparable CPU, GPU and
 specialized hardware. The paired header measurements alone cannot rank
 concentration risk.
+
+## Random arrivals and delayed parent views · 14 December 2026
+
+Run the PQ-13 Python script and the Rust test
+`arrival_views_match_q64_scoring_and_selected_retarget`. Ten simulated
+miners immediately see their own blocks and receive others after a fixed
+delay. Each builds on all locally visible tips. One exponential hazard
+draw per discovery is integrated across intervening deliveries. The
+producer draw is weighted by capacity times the local target probability.
+A Q64, K=3 trial picks parents and colors. Ties use event IDs. Each local
+target uses the selected spine padded with 500 ms intervals at startup.
+
+Four paired seeds (0 through 3) give 304 arrivals per row. For 38 arrivals
+the capacity of one miner rises fourfold or all ten receive the equivalent
+aggregate increase. Capacity then returns to baseline for 38 arrivals.
+An extra merge after delivery fixes a common observation point for colors.
+It is excluded from counts. Blue counts include the selected spine.
+
+| Delay | Access | Multiparent blocks | Final red blocks | Miner 0 share of early blue blocks |
+| --- | --- | ---: | ---: | ---: |
+| 0 ms | Shared | 0 | 0 | 16/152 |
+| 0 ms | Exclusive | 0 | 0 | 42/152 |
+| 100 ms | Shared | 66 | 3 | 16/152 |
+| 100 ms | Exclusive | 57 | 3 | 42/152 |
+| 500 ms | Shared | 245 | 112 | 13/125 |
+| 500 ms | Exclusive | 240 | 101 | 41/129 |
+
+Without delay, the largest within-run ratio of maximum to minimum per-block
+integer work was 52.10. A constant-capacity control reached 47.53 with
+the same set of seeds. These ranges alone cannot identify sustained
+oscillations or attribute the variation to hardware. Test longer runs,
+more seeds and alternative controller settings before proposing changes.
+
+Rust checks all six seed-zero traces (462 rows including observation merges)
+against dormant scoring and retarget code. The other seeds and steady
+controls are Python sensitivity runs. These are abstract events with
+synthetic IDs and no mined proofs, network traffic, payouts or admission.
+A fixed delay and four seeds cannot estimate live red rates or pool shares.

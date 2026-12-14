@@ -402,3 +402,63 @@ fn capacity_changes_match_rolling_retarget_vectors() {
         }
     }
 }
+
+// Abstract event IDs preserve the Python tie order. No PoW admission here.
+#[test]
+fn arrival_views_match_q64_scoring_and_selected_retarget() {
+    type Row = (u64, i32, Vec<usize>, usize, u32, u64, String);
+    let traces: Vec<Vec<Row>> = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_arrivals.json"
+    ))
+    .unwrap();
+    assert_eq!(traces.len(), 6);
+    let id = |i: usize| format!("{i:064x}");
+    for trace in traces {
+        assert_eq!(trace.len(), 77);
+        let mut initial = genesis("study-testnet", START).unwrap().header;
+        initial.difficulty = 0x1d00ffff;
+        let mut headers = BTreeMap::from([(id(0), initial.clone())]);
+        let mut order = vec![id(0)];
+        for (time, _, tips, _, bits, score, _) in &trace {
+            let mut h = initial.clone();
+            h.parents = tips.iter().copied().map(id).collect();
+            let tallest = h.parents.iter().map(|p| headers[p].height).max().unwrap();
+            h.height = tallest + 1;
+            h.timestamp_ns = START + *time;
+            h.blue_score = *score;
+            h.difficulty = *bits;
+            let name = id(order.len());
+            headers.insert(name.clone(), h);
+            order.push(name);
+        }
+        let trial = score_ordered(&id(0), &headers, order, K, scaled_work).unwrap();
+        for (index, (_, _, _, selected, bits, _, work)) in trace.iter().enumerate() {
+            let meta = &trial.blocks[&id(index + 1)];
+            assert_eq!(meta.selected_parent.as_ref(), Some(&id(*selected)));
+            assert_eq!(meta.blue_work.decimal(), *work);
+            let mut samples = Vec::new();
+            let mut current = meta.selected_parent.as_ref();
+            while let Some(parent) = current {
+                let h = &headers[parent];
+                samples.push(V3RetargetSample {
+                    timestamp_ns: h.timestamp_ns,
+                    bits: h.difficulty,
+                });
+                if samples.len() == 20 {
+                    break;
+                }
+                current = trial.blocks[parent].selected_parent.as_ref();
+            }
+            let mut time = START;
+            while samples.len() < 20 {
+                time -= TICK;
+                samples.push(V3RetargetSample {
+                    timestamp_ns: time,
+                    bits: initial.difficulty,
+                });
+            }
+            let decision = expected_difficulty_for_v3_window_ns(&samples).unwrap();
+            assert_eq!(decision.expected_bits, *bits);
+        }
+    }
+}
