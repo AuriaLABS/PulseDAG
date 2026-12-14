@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [features]
+pulsehash-study = []
 default = []
 # Opt-in only. Task31 / v2.4.0 node builds must leave this off.
 executable-contracts = []
