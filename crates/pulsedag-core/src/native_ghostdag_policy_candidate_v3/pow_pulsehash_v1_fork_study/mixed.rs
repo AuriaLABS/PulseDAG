@@ -797,7 +797,12 @@ fn verify_startup_pin(
     signature: &HybridAuthSignature,
 ) -> bool {
     expected
-        .authenticate(supplied, &authority.ed25519, &authority.ml_dsa_65, signature)
+        .authenticate(
+            supplied,
+            &authority.ed25519,
+            &authority.ml_dsa_65,
+            signature,
+        )
         .is_some()
 }
 
