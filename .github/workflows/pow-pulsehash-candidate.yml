@@ -13,7 +13,7 @@ on:
       - "crates/pulsedag-core/src/retarget.rs"
       - "docs/fixtures/pulsehash_v1_1_*.json"
       - "docs/fixtures/pulsehash_v1_1_study_spec.txt"
-      - "docs/fixtures/pulsehash_v1_1_work_profile.txt"
+      - "docs/fixtures/pulsehash_v1_1_work_profile*.txt"
       - "crates/pulsedag-core/src/genesis_v3.rs"
       - "crates/pulsedag-core/src/retarget_v3.rs"
       - "crates/pulsedag-core/src/tx_v3.rs"
