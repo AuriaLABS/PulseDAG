@@ -3,6 +3,9 @@ name = "pulsedag-rpc"
 version.workspace = true
 edition = "2021"
 
+[features]
+pulsehash-study = ["pulsedag-core/pulsehash-study", "pulsedag-miner/pulsehash-study"]
+
 [dependencies]
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
