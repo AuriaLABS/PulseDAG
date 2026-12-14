@@ -210,6 +210,15 @@ impl Study {
         input: &[BlockHeaderV3],
         precision: u32,
     ) -> Result<CandidateGhostdagEvaluation, &'static str> {
+        self.replay_with_divisor(input, precision, 2)
+    }
+
+    fn replay_with_divisor(
+        &self,
+        input: &[BlockHeaderV3],
+        precision: u32,
+        divisor: i64,
+    ) -> Result<CandidateGhostdagEvaluation, &'static str> {
         if input.is_empty() || input.len() > 32 {
             return Err("budget");
         }
@@ -271,7 +280,14 @@ impl Study {
                 current = trial.blocks[parent].selected_parent.as_ref();
             }
             let d = expected_difficulty_for_v3_window_ns(&samples).map_err(|_| "window")?;
-            if d.expected_bits != headers[id].difficulty {
+            let expected = if divisor == 2 || samples.len() == 1 {
+                d.expected_bits
+            } else {
+                let elapsed = samples[0].timestamp_ns - samples[samples.len() - 1].timestamp_ns;
+                let mean = elapsed / (samples.len() as u64 - 1);
+                study_adjustment(samples[0].bits, mean, divisor)
+            };
+            if expected != headers[id].difficulty {
                 return Err("unexpected bits");
             }
         }
