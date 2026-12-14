@@ -6,6 +6,11 @@ name: "POW-01 PulseHash candidate cross-check (x86-64 / ARM64)"
 on:
   pull_request:
     paths:
+      - "apps/pulsedag-miner/Cargo.toml"
+      - "apps/pulsedag-miner/src/protocol_backend.rs"
+      - "crates/pulsedag-rpc/Cargo.toml"
+      - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
+      - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
       - "crates/pulsedag-core/src/pow.rs"
@@ -123,6 +128,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+
+      - name: Offline RPC and miner D=8 round trip
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study \
+            2>&1 | tee ci-evidence/pulsehash/rpc-study.txt
 
       - name: Release benchmark (informational)
         run: |
