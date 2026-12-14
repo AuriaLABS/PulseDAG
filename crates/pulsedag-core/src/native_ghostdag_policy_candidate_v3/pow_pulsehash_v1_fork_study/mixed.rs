@@ -8,7 +8,7 @@ use crate::{
         validate_dormant_native_hybrid_witness_envelope_v3 as check_envelope, BlockEnvelopeV3,
         DormantNativeHybridBodyBudgetV3,
     },
-    hybrid_authorization::{sign_hybrid, HybridAuthSignature},
+    hybrid_authorization::{sign_hybrid, verify_hybrid, HybridAuthSignature},
     ml_dsa_65,
     native_gd08_order_kernel_v3::order_replayed_study,
     native_v3_checkpoint_external_signature::{
@@ -23,6 +23,7 @@ use crate::{
         address_from_hybrid_public_key_v1, decode_hybrid_signature_v1, encode_hybrid_public_key_v1,
         encode_hybrid_signature_v1, pq_address_from_commitment_v1,
     },
+    pow_pulsehash_v1::tests::fork_study_spec_digest,
     reward_settlement_v3::{
         build_dormant_hybrid_reward_claim_v3 as reward,
         validate_dormant_hybrid_non_genesis_reward_v3 as check_reward,
@@ -659,6 +660,69 @@ fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
         let mut bad = claim.clone();
         bad.signature.ml_dsa_65[0] ^= 1;
         assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
+    }
+}
+
+// Four fixed-width digests after a dedicated ASCII domain. The local study
+// derives this payload before looking at any supplied bytes or signature.
+fn startup_payload(local: &Local) -> Vec<u8> {
+    let mut payload = b"PulseDAG/PulseHash/startup-pin-study/v1".to_vec();
+    payload.extend(fork_study_spec_digest(local.study.matrix.is_none()));
+    payload.extend(local.config_hash);
+    payload.extend(raw(&local.study.chain));
+    payload.extend(raw(&local.study.root));
+    payload
+}
+
+fn verify_startup_pin(
+    expected: &[u8],
+    supplied: &[u8],
+    authority: &Signer,
+    signature: &HybridAuthSignature,
+) -> bool {
+    supplied == expected
+        && verify_hybrid(
+            &authority.ed25519,
+            &authority.ml_dsa_65,
+            supplied,
+            signature,
+        )
+}
+
+#[test]
+fn signed_startup_pin_authenticates_all_four_identity_fields() {
+    let authority = Keys::new(73, 89);
+    let unrelated = Keys::new(97, 113);
+    for case in cases() {
+        let local = Local::new(case.control, case.precision, &case.address);
+        let expected = startup_payload(&local);
+        let signature = authority.sign(&expected);
+        let check = |payload: &[u8], signature: &HybridAuthSignature| {
+            verify_startup_pin(&expected, payload, &authority.public, signature)
+        };
+        assert!(check(&expected, &signature));
+
+        let foreign = Local::new(!case.control, case.precision, &case.address);
+        assert_eq!(local.config_hash, foreign.config_hash);
+        let other_profile = startup_payload(&foreign);
+        assert!(!check(&other_profile, &authority.sign(&other_profile)));
+
+        let fields = expected.len() - 4 * 32;
+        for offset in (fields..expected.len()).step_by(32) {
+            let mut mutated = expected.clone();
+            mutated[offset] ^= 1;
+            assert!(!check(&mutated, &authority.sign(&mutated)));
+        }
+        let truncated = &expected[..expected.len() - 1];
+        assert!(!check(truncated, &authority.sign(truncated)));
+        assert!(!check(&expected, &unrelated.sign(&expected)));
+
+        let mut bad = authority.sign(&expected);
+        bad.ed25519[0] ^= 1;
+        assert!(!check(&expected, &bad));
+        let mut bad = authority.sign(&expected);
+        bad.ml_dsa_65[0] ^= 1;
+        assert!(!check(&expected, &bad));
     }
 }
 

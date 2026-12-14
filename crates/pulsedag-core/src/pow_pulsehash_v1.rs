@@ -1110,17 +1110,23 @@ pub(crate) mod tests {
         Some(out)
     }
 
+    pub(crate) fn fork_study_spec_digest(control: bool) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+
+        if control {
+            Sha256::digest(b"PulseDAG/PulseHash/round-study/v1/SHAKE256-24").into()
+        } else {
+            let profile = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+            Sha256::digest(profile.replace("\r\n", "\n").as_bytes()).into()
+        }
+    }
+
     pub(crate) fn fork_study_chain(control: bool, recipe: &[u8], config: &[u8]) -> String {
         use sha2::{Digest, Sha256};
 
-        let spec = if control {
-            Sha256::digest(b"PulseDAG/PulseHash/round-study/v1/SHAKE256-24")
-        } else {
-            let profile = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
-            Sha256::digest(profile.replace("\r\n", "\n").as_bytes())
-        };
+        let spec = fork_study_spec_digest(control);
         let config = Sha256::digest(config);
-        study_network_commitment("study-testnet", spec.into(), config.into(), recipe).unwrap()
+        study_network_commitment("study-testnet", spec, config.into(), recipe).unwrap()
     }
 
     fn identity_vectors() -> serde_json::Value {
