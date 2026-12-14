@@ -87,6 +87,13 @@ fn cases() -> [Case; 4] {
     .unwrap()
 }
 
+fn d8_cases() -> [Case; 2] {
+    serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
+    ))
+    .unwrap()
+}
+
 fn conflicts() -> [Case; 4] {
     serde_json::from_str(include_str!(
         "../../../../../docs/fixtures/pulsehash_v1_1_conflicts.json"
@@ -653,10 +660,7 @@ fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
 
 #[test]
 fn d8_profile_rebinds_signed_restart_and_conflicting_spends() {
-    let [mixed, conflict]: [Case; 2] = serde_json::from_str(include_str!(
-        "../../../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
-    ))
-    .unwrap();
+    let [mixed, conflict] = d8_cases();
     assert_signed_restart(&mixed, 8);
 
     let (d8, blocks) = build_with_divisor(&conflict, 8);
@@ -666,6 +670,50 @@ fn d8_profile_rebinds_signed_restart_and_conflicting_spends() {
     assert_ne!(d8.study.chain, d2.study.chain);
     assert_ne!(d8.study.root, d2.study.root);
     assert_eq!(verify(&d2, &blocks), Err("envelope"));
+}
+
+#[test]
+fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
+    use crate::pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuJob};
+
+    let [case, _] = d8_cases();
+    let (local, blocks) = build_with_divisor(&case, 8);
+    verify(&local, &blocks).unwrap();
+
+    let chain = &local.study.chain;
+    let matrix = local.study.matrix.as_ref().unwrap();
+    let parent = &blocks[0].header;
+    let interval = parent.timestamp_ns - local.study.initial.timestamp_ns;
+    let expected_bits = study_adjustment(parent.difficulty, interval, 8);
+    let old_bits = study_adjustment(parent.difficulty, interval, 2);
+    assert_ne!(expected_bits, old_bits);
+
+    let block = &blocks[1];
+    let mut candidate = block.header.clone();
+    candidate.nonce = 0;
+    let job = CpuJob::prepare(matrix, chain, &candidate, expected_bits).unwrap();
+    let first = (0..1024).find(|&nonce| job.meets_target(nonce)).unwrap();
+    candidate.nonce = first;
+    assert!(job.accepts_submission(chain, &candidate));
+    assert_eq!(first, block.header.nonce);
+    assert_eq!(compute_block_hash_v3(&candidate, chain).unwrap(), block.hash);
+
+    // Advance to a fresh template and try the same job against its new header.
+    assert!(!job.matches_candidate(chain, &blocks[2].header));
+    let other = Local::new(case.control, case.precision, &case.address);
+    assert!(!job.matches_candidate(&other.study.chain, &candidate));
+
+    // Hold the rest of the header fixed while substituting the old target.
+    let mut wrong_bits = candidate.clone();
+    wrong_bits.difficulty = old_bits;
+    assert!(CpuJob::prepare(matrix, chain, &wrong_bits, expected_bits).is_err());
+    assert!(!job.matches_candidate(chain, &wrong_bits));
+
+    // The independent Python oracles identify nonce 3 as KHeavyHash-only
+    // on this exact v3 header and target.
+    candidate.nonce = 3;
+    assert!(evaluate_v3_header_pow(&candidate, chain).unwrap().pow.accepted);
+    assert!(!job.accepts_submission(chain, &candidate));
 }
 
 fn assert_signed_restart(case: &Case, divisor: i64) {
