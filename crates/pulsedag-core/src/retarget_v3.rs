@@ -57,7 +57,7 @@ pub enum V3SubsecondConsensusError {
     FutureTimestamp,
 }
 
-fn retarget_work_multiplier_bps(average_interval_ns: u64) -> u64 {
+fn retarget_work_multiplier_bps(average_interval_ns: u64, divisor: i128) -> u64 {
     // The nonzero average is checked in the caller. u128 intermediate keeps
     // every u64 nanosecond input deterministic without saturating products.
     let raw = u128::from(PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3) * u128::from(BASIS_POINTS)
@@ -68,7 +68,7 @@ fn retarget_work_multiplier_bps(average_interval_ns: u64) -> u64 {
         return BASIS_POINTS;
     }
     let damped =
-        i128::from(BASIS_POINTS) + ((raw as i128 - i128::from(BASIS_POINTS)) / DAMPING_DIVISOR);
+        i128::from(BASIS_POINTS) + ((raw as i128 - i128::from(BASIS_POINTS)) / divisor);
     (damped as u64).clamp(MIN_WORK_MULTIPLIER_BPS, MAX_WORK_MULTIPLIER_BPS)
 }
 
@@ -111,6 +111,22 @@ fn scale_target_ratio_ceil_v3(
 pub fn expected_difficulty_for_v3_window_ns(
     newest_first: &[V3RetargetSample],
 ) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
+    expected_difficulty_with_divisor(newest_first, DAMPING_DIVISOR)
+}
+
+/// Derive the PulseHash study target from an independently verified v3
+/// selected-parent window using the fixed D=8 rule.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub fn expected_difficulty_for_pulsehash_d8_window_ns(
+    newest_first: &[V3RetargetSample],
+) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
+    expected_difficulty_with_divisor(newest_first, 8)
+}
+
+fn expected_difficulty_with_divisor(
+    newest_first: &[V3RetargetSample],
+    divisor: i128,
+) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
     if newest_first.is_empty() {
         return Err(V3SubsecondConsensusError::EmptyWindow);
     }
@@ -137,7 +153,7 @@ pub fn expected_difficulty_for_v3_window_ns(
         // when summing up to 19 differences in a u128 accumulator.
         (total_interval_ns / intervals as u128) as u64
     };
-    let work_multiplier_bps = retarget_work_multiplier_bps(average_interval_ns);
+    let work_multiplier_bps = retarget_work_multiplier_bps(average_interval_ns, divisor);
     let current_target = target_from_bits(newest_first[0].bits);
     let pow_limit = consensus_pow_limit_target();
     let min_target = consensus_min_target();
