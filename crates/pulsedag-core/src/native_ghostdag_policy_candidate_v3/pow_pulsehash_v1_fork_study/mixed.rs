@@ -8,7 +8,7 @@ use crate::{
         validate_dormant_native_hybrid_witness_envelope_v3 as check_envelope, BlockEnvelopeV3,
         DormantNativeHybridBodyBudgetV3,
     },
-    hybrid_authorization::{sign_hybrid, verify_hybrid, HybridAuthSignature},
+    hybrid_authorization::{sign_hybrid, HybridAuthSignature},
     ml_dsa_65,
     native_gd08_order_kernel_v3::order_replayed_study,
     native_v3_checkpoint_external_signature::{
@@ -24,6 +24,7 @@ use crate::{
         address_from_hybrid_public_key_v1, decode_hybrid_signature_v1, encode_hybrid_public_key_v1,
         encode_hybrid_signature_v1, pq_address_from_commitment_v1,
     },
+    pulsehash_startup_study::StartupPin,
     reward_settlement_v3::{
         build_dormant_hybrid_reward_claim_v3 as reward,
         validate_dormant_hybrid_non_genesis_reward_v3 as check_reward,
@@ -729,14 +730,14 @@ fn assert_signed_restart(case: &Case, divisor: i64) {
     let (claim, pin) = checkpoint(case, &producer);
     let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
     let authority = Keys::new(73, 89);
-    let startup_bytes = startup_payload(&producer);
+    let startup_bytes = startup_pin(&producer).payload().to_vec();
     let startup_signature = authority.sign(&startup_bytes);
     drop(producer);
 
     // A fresh verifier derives its own identity and authenticates it before
     // examining the independent checkpoint authority or snapshot bytes.
     let local = Local::with_divisor(case.control, case.precision, &case.address, divisor);
-    let expected = startup_payload(&local);
+    let expected = startup_pin(&local);
     assert!(verify_startup_pin(
         &expected,
         &startup_bytes,
@@ -780,30 +781,24 @@ fn assert_signed_restart(case: &Case, divisor: i64) {
     assert!(read(&bad, &pin, None, &bytes[..], LIMIT).is_err());
 }
 
-// Four fixed-width digests after a dedicated ASCII domain. The local study
-// derives this payload before looking at any supplied bytes or signature.
-fn startup_payload(local: &Local) -> Vec<u8> {
-    let mut payload = b"PulseDAG/PulseHash/startup-pin-study/v1".to_vec();
-    payload.extend(fork_study_spec_digest(local.study.matrix.is_none()));
-    payload.extend(local.config_hash);
-    payload.extend(raw(&local.study.chain));
-    payload.extend(raw(&local.study.root));
-    payload
+fn startup_pin(local: &Local) -> StartupPin {
+    StartupPin::new(
+        local.binding.clone(),
+        fork_study_spec_digest(local.study.matrix.is_none()),
+        local.config_hash,
+    )
+    .unwrap()
 }
 
 fn verify_startup_pin(
-    expected: &[u8],
+    expected: &StartupPin,
     supplied: &[u8],
     authority: &Signer,
     signature: &HybridAuthSignature,
 ) -> bool {
-    supplied == expected
-        && verify_hybrid(
-            &authority.ed25519,
-            &authority.ml_dsa_65,
-            supplied,
-            signature,
-        )
+    expected
+        .authenticate(supplied, &authority.ed25519, &authority.ml_dsa_65, signature)
+        .is_some()
 }
 
 #[test]
@@ -812,34 +807,36 @@ fn signed_startup_pin_authenticates_all_four_identity_fields() {
     let unrelated = Keys::new(97, 113);
     for case in cases() {
         let local = Local::new(case.control, case.precision, &case.address);
-        let expected = startup_payload(&local);
-        let signature = authority.sign(&expected);
+        let expected = startup_pin(&local);
+        let signature = authority.sign(expected.payload());
         let check = |payload: &[u8], signature: &HybridAuthSignature| {
             verify_startup_pin(&expected, payload, &authority.public, signature)
         };
-        assert!(check(&expected, &signature));
+        assert!(check(expected.payload(), &signature));
 
         let foreign = Local::new(!case.control, case.precision, &case.address);
         assert_eq!(local.config_hash, foreign.config_hash);
-        let other_profile = startup_payload(&foreign);
-        assert!(!check(&other_profile, &authority.sign(&other_profile)));
+        let other_profile = startup_pin(&foreign);
+        let other_payload = other_profile.payload();
+        assert!(!check(other_payload, &authority.sign(other_payload)));
 
+        let expected = expected.payload();
         let fields = expected.len() - 4 * 32;
         for offset in (fields..expected.len()).step_by(32) {
-            let mut mutated = expected.clone();
+            let mut mutated = expected.to_vec();
             mutated[offset] ^= 1;
             assert!(!check(&mutated, &authority.sign(&mutated)));
         }
         let truncated = &expected[..expected.len() - 1];
         assert!(!check(truncated, &authority.sign(truncated)));
-        assert!(!check(&expected, &unrelated.sign(&expected)));
+        assert!(!check(expected, &unrelated.sign(expected)));
 
-        let mut bad = authority.sign(&expected);
+        let mut bad = authority.sign(expected);
         bad.ed25519[0] ^= 1;
-        assert!(!check(&expected, &bad));
-        let mut bad = authority.sign(&expected);
+        assert!(!check(expected, &bad));
+        let mut bad = authority.sign(expected);
         bad.ml_dsa_65[0] ^= 1;
-        assert!(!check(&expected, &bad));
+        assert!(!check(expected, &bad));
     }
 }
 
