@@ -1,0 +1,35 @@
+# PulseHash candidate selection review
+
+Status: experimental. The last implementation reviewed here is [#1725](https://github.com/AuriaLABS/PulseDAG/pull/1725) at `0a1c4403b921`. The selection record in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) remains open. The release decision belongs to [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
+
+## Rules reproduced in the offline implementations
+
+Both studies serialize the bounded v3 header under the effective chain ID. Omit the nonce field entirely from the proof preimage. Supply the nonce as eight little-endian bytes at the second hash stage. Compare the unsigned 32-byte big-endian digest to the target, accepting equality. Independently derive the exact canonical expected bits from validated ancestry. The block ID is SHA-256 of the full canonical header, including the nonce.
+
+| Proof under review | Reproducible definition | What the existing algorithm identifier commits to |
+| --- | --- | --- |
+| Matrix v1.1 | Domain-separated TurboSHAKE256, a public 64 × 64 matrix derived from the effective ID, up to 16 draws, exact integer mixing, 32-byte final digest. | SHA-256 of the complete [ASCII study profile](fixtures/pulsehash_v1_1_study_spec.txt), with CRLF normalized to LF and the final LF included. |
+| Matrix-free SHAKE256-24 | Let H(t,m) be 32 bytes of SHAKE256 over ASCII `PulseDAG/PulseHash/round-study/v1`, one tag byte t, then m. Compute P = H(1,preimage), S = H(2,P ∥ nonceLE64), digest = H(3,S). | SHA-256 of the literal ASCII identifier `PulseDAG/PulseHash/round-study/v1/SHAKE256-24`. Selection would require pinning complete specification bytes and regenerating the dependent fixtures. |
+
+The two [matrix](fixtures/pulsehash_v1_1_vectors.json) and [SHAKE](fixtures/pulsehash_round_study_vectors.json) vector files share diagnostic input `pinned-0`. Use the matrix row's chain label and the SHAKE row's `shake24.two_stage` output when checking that pair. For admission tests use full headers under the derived chain ID.
+
+## Decisions that change network identity
+
+Select one proof, a work precision p (0 or 64 fractional bits) and a retarget damping divisor D. The [work profile](fixtures/pulsehash_v1_1_work_profile.txt) credits a non-genesis blue block with floor(2^(256+p)/(T+1)), uses checked 512-bit addition, and requires exact target, ancestry and proof on red blocks. Its retarget expression divides the adjustment by **2**. All four [mixed fixtures](fixtures/pulsehash_v1_1_mixed.json) commit to these profile bytes. D has no separate configuration field.
+
+| Proof | p | Configuration prefix | Effective ID prefix | Genesis prefix |
+| --- | ---: | --- | --- | --- |
+| Matrix | 0 | 0378d9fc13ec3c05 | 3a4d820886a1ce62 | 2192f21bdb9fe98c |
+| SHAKE | 0 | 0378d9fc13ec3c05 | e99561f367dbf07a | 444c30839da2118f |
+| Matrix | 64 | d2bd543c118f0be0 | ef7687862533eacf | 2ea61b5948ed14e5 |
+| SHAKE | 64 | d2bd543c118f0be0 | 700d73918acc836b | 9f443dff5c6670e5 |
+
+Prefixes identify fixture rows for review. At startup authenticate the whole local profile, including the algorithm digest, config digest, derived effective ID and final genesis hash. The two constructions have identical configuration digests at equal precision. Peer and RPC inputs must never select the verifier. Changing D to 4 or 8 requires committing revised work-rule bytes, deriving fresh identities and regenerating genesis, first-child, fork, transaction and checkpoint vectors. The [pre-genesis recipe](POW_PULSEHASH_IDENTITY_STUDY.md) gives the exact acyclic encoding.
+
+## Evidence needed for selection and integration
+
+- **Difficulty.** At 500 ms nominal delay with independent per-peer delivery, 0/16, 6/16 and 12/16 seeds met the recovery criterion within 30 seconds for D=2, 4 and 8. Median selected-spine gaps were 493, 526 and 550 ms respectively. Repeat with measured multi-hop propagation and agree the recovery and cadence criteria before selecting D. [Experiment and metric](POW_PULSEHASH_PQ13_STUDY.md)
+- **PoW and PQ-13.** Matrix verification was faster in the paired CPU runs. At a shared logical-wire cap, the modeled search iteration with tree comparison took 23,804–24,500 Toffoli layers for the matrix and 332 for SHAKE. The result depends on the circuit schedule. Physical energy, accelerator economics and an independent cryptographic assessment remain open. [PQ-13 evidence](POW_PULSEHASH_PQ13_STUDY.md)
+- **Consumer acceptance.** Start node, miner and wallet with one authenticated profile. Mine from a native RPC template and submit through the node. Check stale jobs, wrong bits, foreign genesis and old-work rejection. Replay a mixed-parent DAG through GHOSTDAG, retarget, signed spends, P2P recovery, checkpoint restore and disk reopen. Compare selected tip, blue work, order and state root with independent vectors. [Consumer inventory](POW_PULSEHASH_IDENTITY_STUDY.md) · [Offline signed replay](POW_PULSEHASH_MIXED_REPLAY.md) · [Disk study](POW_PULSEHASH_ROCKSDB_REPLAY.md)
+
+Record the joint recommendation and owner's chosen profile before freezing network parameters. Retire KHeavyHash, including legacy miner paths, after replacement validation under the [migration plan](NATIVE_POW_REPLACEMENT_PLAN.md).
