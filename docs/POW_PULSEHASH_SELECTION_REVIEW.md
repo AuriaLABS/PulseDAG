@@ -26,15 +26,34 @@ Select one proof, a work precision p (0 or 64 fractional bits) and a retarget da
 
 Prefixes identify fixture rows for review. At startup authenticate the whole local profile, including the algorithm digest, config digest, derived effective ID and final genesis hash. The two constructions have identical configuration digests at equal precision. Peer and RPC inputs must never select the verifier. Changing D to 4 or 8 requires committing revised work-rule bytes, deriving fresh identities and regenerating genesis, first-child, fork, transaction and checkpoint vectors. The [pre-genesis recipe](POW_PULSEHASH_IDENTITY_STUDY.md) gives the exact acyclic encoding.
 
-## Profile for the first offline integration run
+## Difficulty decision for integration
 
-Use **matrix v1.1 with Q64 work and D=2** as the first integration baseline.
+Use **D=8** with matrix v1.1 and Q64 work. The divisor dampens the correction
+outside the existing 9,200–10,800 band. The 500 ms cadence target, 20-sample
+window, bounds and rounding remain specified by the [D=8 work profile](fixtures/pulsehash_v1_1_work_profile_d8.txt).
+
+In the per-peer simulation at nominal 500 ms delay, D=8 met the recovery
+criterion in 12 of 16 trials within 30 seconds. D=4 met it in 6 and D=2 in
+0. All four recoveries within 10 seconds used D=4. The median selected-spine
+gap was 549.93 ms for D=8 and 526.46 ms for D=4. Prefer the larger 30-second
+recovery count in this stress case. These synthetic direct broadcasts leave
+multi-hop propagation and real-network cadence to validate before launch.
+[PQ-13 data and metric](POW_PULSEHASH_PQ13_STUDY.md)
+
+The [new signed vectors](fixtures/pulsehash_v1_1_mixed_d8.json) use effective ID
+`980c653a043b4f8e…` and genesis `50b854e057fdbc06…`. Their mixed and conflicting
+histories share this identity. The offline restart verifies both the new
+expected target and the independently signed checkpoint. The original D=2
+fixtures retain their earlier identity for regression checks.
+
+## Original D=2 offline integration baseline
+
+The first offline wiring baseline used **matrix v1.1 with Q64 work and D=2**.
 Q64 preserves distinctions demonstrated by the mixed-target tests. D=2
 keeps the existing signed fixtures and identity reproducible during wiring.
 The matrix path had the lower CPU verification time in the paired runs.
 The baseline is for the offline harness. SHAKE remains a comparison profile.
-The production difficulty choice still needs measured propagation and a recovery
-criterion. The D=2 baseline recovered in **0 of 16** of the 500 ms per-peer
+Measured propagation is required to validate the difficulty on a real network. The D=2 baseline recovered in **0 of 16** of the 500 ms per-peer
 trials within 30 seconds.
 
 Use the `control=false`, `precision=64` row of the [mixed fixture](fixtures/pulsehash_v1_1_mixed.json).
