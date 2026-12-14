@@ -374,3 +374,44 @@ against dormant scoring and retarget code. The other seeds and steady
 controls are Python sensitivity runs. These are abstract events with
 synthetic IDs and no mined proofs, network traffic, payouts or admission.
 A fixed delay and four seeds cannot estimate live red rates or pool shares.
+
+## Paired damping study · 14 December 2026
+
+Run `python3 scripts/pulsehash_pq13_study.py`. The extended Python model
+uses seeds 0–31, ten miners and 228 discoveries per run. At discovery 77
+one miner's capacity rises from 10 to 40 units (network 100 to 130). At
+153 it returns to 10. The steady run keeps capacity at 100. Each pair uses
+the same random draws and must agree throughout the 76-event warmup.
+There are 576 runs and 131,328 discoveries excluding observation merges.
+
+Divide the raw adjustment outside the existing deadband by D before
+clamping. D=2 is the existing study rule. D=4 and D=8 are offline variants
+with the same window, rounding and bounds. All runs use Q64 and K=3.
+
+| Delay ms | D | Work span | Steady span | Returns /32 | Arrival of return | Red /7296 | Final gap ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 2 | 101.190 | 91.902 | 16 | 24.5 | 0 | 558.80 |
+| 0 | 4 | 14.732 | 11.821 | 32 | 12.5 | 0 | 584.72 |
+| 0 | 8 | 3.310 | 3.113 | 32 | 21 | 0 | 560.27 |
+| 100 | 2 | 74.751 | 58.987 | 8 | 17.5 | 453 | 379.26 |
+| 100 | 4 | 8.520 | 7.171 | 25 | 20 | 26 | 454.30 |
+| 100 | 8 | 2.853 | 2.664 | 32 | 25 | 8 | 451.78 |
+| 500 | 2 | 37.036 | 20.296 | 3 | 40 | 3487 | 115.85 |
+| 500 | 4 | 6.274 | 2.678 | 21 | 33 | 2399 | 200.83 |
+| 500 | 8 | 1.753 | 1.509 | 12 | 59.5 | 1918 | 234.76 |
+
+Span is the median within-run maximum/minimum integer work ratio after
+warmup. A return ends the first five consecutive discoveries after removal
+within 10% of the paired steady run's work at matching event indices.
+The arrival column is the median completion index among successes only.
+Failures remain censored at 76 arrivals. This measures proximity to a noisy
+control, not settling at equilibrium. Red counts cover all pulse-run
+discoveries including warmup. Final gap is the median run-average network
+interarrival time over the last 76 discoveries, distinct from selected
+spine cadence. The controller samples the latter.
+
+Keep both alternatives for further testing. D=8 reduces work spread and
+red counts here, while D=4 returns more often at 500 ms. Check selected
+spine cadence, elapsed-time recovery, variable propagation and independent
+seeds before proposing any policy. The Rust regression still covers only
+the original six D=2 traces. No new rule is active.

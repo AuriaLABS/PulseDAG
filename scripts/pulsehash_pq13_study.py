@@ -26,14 +26,16 @@ def work(bits):
     return SPACE // (target(bits) + 1)
 
 
-def retarget(bits, interval_ns):
+def retarget(bits, interval_ns, divisor=2):
     """Fixed-spacing, 20-sample study window. Rust signed division truncates toward zero."""
     old = target(bits)
     if type(interval_ns) is not int or not 0 < interval_ns <= ((1 << 64) - 2) // 19:
         raise ValueError("invalid study interval")
     raw = TICK_NS * 10_000 // interval_ns
     delta = raw - 10_000
-    damped = (1 if delta >= 0 else -1) * (abs(delta) // 2)
+    if type(divisor) is not int or divisor not in (2, 4, 8):
+        raise ValueError("unknown study divisor")
+    damped = (1 if delta >= 0 else -1) * (abs(delta) // divisor)
     multiplier = 10_000 if abs(delta) <= 800 else max(8000, min(12500, 10_000 + damped))
     reciprocal = (100_000_000 + multiplier // 2) // multiplier
     scaled, remainder = divmod(old * reciprocal, 10_000)
@@ -200,7 +202,7 @@ def check_concentration():
         raise ValueError("relative credit mismatch")
 
 
-def propagation(seed, delay, exclusive, shock=True):
+def propagation(seed, delay, exclusive, shock=True, divisor=2, phases=(0, 38, 38)):
     """Fixed-delay event simulation with common exponential and producer draws."""
     import random
     rng = random.Random(seed)
@@ -211,12 +213,20 @@ def propagation(seed, delay, exclusive, shock=True):
     def priority(j):
         return -work_sum[j], -len(blue[j]), -height[j], j
 
-    def job(tips):
-        selected = min(tips, key=priority)
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def next_bits(selected):
         window = paths[selected][-20:]
         # Preload equilibrium samples before genesis for the rolling model.
         elapsed = times[selected] - times[window[0]] + (20 - len(window)) * TICK_NS
-        return selected, retarget(bits[selected], elapsed // 19)["next_bits"]
+        return retarget(bits[selected], elapsed // 19, divisor)["next_bits"]
+
+    def job(tips):
+        selected = min(tips, key=priority)
+        return selected, next_bits(selected)
+
+    counts = [{0: 0}]
 
     def append(now, miner, tips):
         selected, compact = job(tips)
@@ -224,12 +234,18 @@ def propagation(seed, delay, exclusive, shock=True):
         ancestors = set.union(*(past[j] for j in tips))
         pending = ancestors - past[selected]
         accepted = blue[selected].copy()
+        sizes = counts[selected].copy()
         while pending:
             j = min((k for k in pending if not parents[k] & pending), key=priority)
-            trial = accepted | {j}
-            if all(sum(a not in past[b] and b not in past[a] for b in trial) <= 3 for a in trial):
-                accepted = trial
+            peers = [a for a in accepted - past[j] if j not in past[a]]
+            if len(peers) <= 3 and all(sizes[a] < 3 for a in peers):
+                for a in peers:
+                    sizes[a] += 1
+                sizes[j] = len(peers)
+                accepted.add(j)
             pending.remove(j)
+        sizes[i] = 0
+        counts.append(sizes)
         times.append(now)
         miners.append(miner)
         parents.append(tips)
@@ -238,7 +254,8 @@ def propagation(seed, delay, exclusive, shock=True):
         height.append(1 + max(height[j] for j in tips))
         past.append(ancestors | {i})
         blue.append(accepted | {i})
-        work_sum.append(sum((SPACE << 64) // (target(bits[j]) + 1) for j in blue[i] - {0}))
+        added = blue[i] - blue[selected]
+        work_sum.append(work_sum[selected] + sum((SPACE << 64) // (target(bits[j]) + 1) for j in added))
         rows.append((now, miner, sorted(tips), selected, compact, len(accepted), str(work_sum[i])))
 
     views = [{0} for _ in range(10)]
@@ -249,8 +266,11 @@ def propagation(seed, delay, exclusive, shock=True):
         view.difference_update(parents[i])
         view.add(i)
 
-    for step in range(76):
-        capacity = ([40] + [10] * 9 if exclusive else [13] * 10) if shock and step < 38 else [10] * 10
+    warmup, pulse, recovery = phases
+    for step in range(warmup + pulse + recovery):
+        capacity = [10] * 10
+        if shock and warmup <= step < warmup + pulse:
+            capacity = [40] + [10] * 9 if exclusive else [13] * 10
         hazard = -math.log1p(-rng.random())
         draw = rng.random()
         while True:
@@ -275,7 +295,7 @@ def propagation(seed, delay, exclusive, shock=True):
     # Force one observation point after delivery, excluded from arrival statistics.
     tips = set(range(len(times))) - set.union(*parents)
     append(now + delay + 1, -1, tips)
-    return rows, blue[-1] - {0, 77}
+    return rows, blue[-1] - {0, len(rows)}
 
 
 def check_propagation():
@@ -306,6 +326,56 @@ def check_propagation():
         raise ValueError("extra arrival vectors")
 
 
+def stability():
+    """Paired capacity pulse and steady control. All counts exclude the drain merge."""
+    from statistics import median
+    expected = {
+        (0, 2): (101.19, 91.902, 16, 24.5, 0, 558.8),
+        (0, 4): (14.732, 11.821, 32, 12.5, 0, 584.72),
+        (0, 8): (3.31, 3.113, 32, 21.0, 0, 560.27),
+        (100, 2): (74.751, 58.987, 8, 17.5, 453, 379.26),
+        (100, 4): (8.52, 7.171, 25, 20, 26, 454.3),
+        (100, 8): (2.853, 2.664, 32, 25.0, 8, 451.78),
+        (500, 2): (37.036, 20.296, 3, 40, 3487, 115.85),
+        (500, 4): (6.274, 2.678, 21, 33, 2399, 200.83),
+        (500, 8): (1.753, 1.509, 12, 59.5, 1918, 234.76),
+    }
+    phase = 76
+    for ms in (0, 100, 500):
+        for divisor in (2, 4, 8):
+            spans, steady_spans, recoveries, red, cadence = [], [], [], 0, []
+            for seed in range(32):
+                args = dict(delay=ms * 1_000_000, exclusive=True, divisor=divisor,
+                            phases=(phase, phase, phase))
+                rows, accepted = propagation(seed, **args)
+                steady, _ = propagation(seed, shock=False, **args)
+                if rows[:phase] != steady[:phase] or len(rows) != 3 * phase + 1:
+                    raise ValueError("unpaired warmup")
+                red += 3 * phase - len(accepted)
+                for data, spans_out in ((rows, spans), (steady, steady_spans)):
+                    weights = [work(r[4]) for r in data[phase:-1]]
+                    spans_out.append(max(weights) / min(weights))
+                # First five consecutive arrivals within 10% of matched steady work.
+                consecutive = 0
+                for offset in range(phase):
+                    i = 2 * phase + offset
+                    ref = work(steady[i][4])
+                    close = abs(work(rows[i][4]) - ref) * 10 <= ref
+                    consecutive = consecutive + 1 if close else 0
+                    if consecutive == 5:
+                        recoveries.append(offset + 1)
+                        break
+                cadence.append((rows[-2][0] - rows[2 * phase - 1][0]) / (phase * 1e6))
+            if ms == 0 and red:
+                raise ValueError("unexpected zero-delay red")
+            result = (round(median(spans), 3), round(median(steady_spans), 3),
+                      len(recoveries), median(recoveries) if recoveries else None,
+                      red, round(median(cadence), 2))
+            if result != expected[ms, divisor]:
+                raise ValueError(f"stability mismatch at {ms} ms, divisor {divisor}: {result}")
+            print(f"PASS stability delay={ms} divisor={divisor} summary={result}", flush=True)
+
+
 def check_matrix_pair():
     # Fixed intermediate S inputs from #1631. No header or nonce preimages are known.
     matrix = chain_matrix("pulsedag-v3-pulsehash-test")
@@ -328,6 +398,7 @@ def check():
     check_restarts()
     check_concentration()
     check_propagation()
+    stability()
     if windows() != json.loads(FIXTURE.read_text(encoding="utf-8")):
         raise ValueError("retarget vector mismatch")
     pins = {POW_LIMIT_BITS: 2, 0x1F7FFFFF: 512, 0x1E7FFFFF: 131072,
