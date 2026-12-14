@@ -88,6 +88,52 @@ pub fn verify_v3_header_pow(
 }
 
 #[cfg(test)]
+pub(crate) mod pulsehash_cpu_study {
+    use super::*;
+    use crate::pow_pulsehash_v1::{PulseHashV1Chain, PulseHashV1Template};
+
+    pub(crate) struct CpuJob<'a> {
+        preimage: Vec<u8>,
+        target: [u8; 32],
+        template: PulseHashV1Template<'a>,
+    }
+
+    impl<'a> CpuJob<'a> {
+        pub(crate) fn prepare(
+            matrix: &'a PulseHashV1Chain,
+            chain_id: &str,
+            header: &BlockHeaderV3,
+            expected_bits: u32,
+        ) -> Result<Self, PulseError> {
+            if header.difficulty != expected_bits {
+                return Err(PulseError::InvalidBlock(
+                    "PulseHash study job target differs from selected-parent target".into(),
+                ));
+            }
+            let preimage = v3_pow_preimage_bytes(header, chain_id)?;
+            let template = matrix.template(&preimage);
+            Ok(Self {
+                preimage,
+                target: target_from_bits(expected_bits),
+                template,
+            })
+        }
+
+        pub(crate) fn meets_target(&self, nonce: u64) -> bool {
+            compare_pow_hash_to_target(&self.template.hash_nonce(nonce), &self.target)
+        }
+
+        pub(crate) fn matches_candidate(&self, chain_id: &str, header: &BlockHeaderV3) -> bool {
+            v3_pow_preimage_bytes(header, chain_id).is_ok_and(|bytes| bytes == self.preimage)
+        }
+
+        pub(crate) fn accepts_submission(&self, chain_id: &str, header: &BlockHeaderV3) -> bool {
+            self.matches_candidate(chain_id, header) && self.meets_target(header.nonce)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
