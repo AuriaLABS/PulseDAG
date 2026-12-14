@@ -71,6 +71,16 @@ terminal tip, order and state pins.
 The offline replay exercises the last row with separate startup and checkpoint
 signers. Node/miner RPC and wallet process wiring remain to be tested.
 
+## Deriving D=8 target bits for a mining job
+
+The opt-in v3 D=8 retarget function consumes a verified newest-first
+selected-parent window. The signed DAG replay and the offline RPC router use
+the same Rust arithmetic. The router derives the target from its local window
+before checking a submitted solution. At a 250 ms observed interval from
+`0x207fffff`, the pinned next target is `0x2071c778` for D=8 and
+`0x20666665` for D=2. The independent Python retarget and header oracles pin
+the D=8 result. Live GHOSTDAG history wiring remains open.
+
 ## Daemon profile preflight
 
 The opt-in `pulsehash-study` build exposes an offline command that checks two
