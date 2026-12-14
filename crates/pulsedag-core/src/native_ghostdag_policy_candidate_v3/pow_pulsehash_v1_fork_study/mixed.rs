@@ -628,9 +628,30 @@ fn competing_hybrid_spends_require_valid_losing_witnesses() {
 #[test]
 fn signed_prefix_then_reversed_suffix_matches_uninterrupted_replay() {
     for case in cases() {
-        let (local, blocks) = build(&case);
-        let (claim, pin) = checkpoint(&case, &local);
+        let (producer, blocks) = build(&case);
+        let (claim, pin) = checkpoint(&case, &producer);
         let bytes = serde_json::to_vec(&blocks[..16]).unwrap();
+        let authority = Keys::new(73, 89);
+        let startup_bytes = startup_payload(&producer);
+        let startup_signature = authority.sign(&startup_bytes);
+        drop(producer);
+
+        // A fresh verifier derives its own identity and authenticates it before
+        // examining the independent checkpoint authority or snapshot bytes.
+        let local = Local::new(case.control, case.precision, &case.address);
+        let expected = startup_payload(&local);
+        assert!(verify_startup_pin(
+            &expected,
+            &startup_bytes,
+            &authority.public,
+            &startup_signature,
+        ));
+        assert!(!verify_startup_pin(
+            &expected,
+            &startup_bytes,
+            &pin.signer,
+            &startup_signature,
+        ));
         let token = read(&claim, &pin, None, &bytes[..], LIMIT).unwrap();
         let v = token.verdict();
         assert!(v.signature_matches_pinned_key && v.snapshot_bytes_verified);
