@@ -87,6 +87,8 @@ pub mod pre_nonce_template_v3;
 pub mod protocol;
 pub mod protocol_persistence;
 pub mod pulseclock_v1;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod pulsehash_startup_study;
 pub mod pulsescript_vm_v1;
 pub mod replay;
 pub mod retarget;
