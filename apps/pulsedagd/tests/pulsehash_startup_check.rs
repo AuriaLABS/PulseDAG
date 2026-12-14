@@ -73,7 +73,11 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         now.as_nanos()
     ));
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("pin.json"), serde_json::to_vec(&local_json).unwrap()).unwrap();
+    fs::write(
+        dir.join("pin.json"),
+        serde_json::to_vec(&local_json).unwrap(),
+    )
+    .unwrap();
     write_signed(&dir, &trusted, &pq_secret);
     let accepted = check(&dir);
 
