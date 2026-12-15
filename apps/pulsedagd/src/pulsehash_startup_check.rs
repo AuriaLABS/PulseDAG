@@ -13,12 +13,15 @@ use pulsedag_core::{
     retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
     ChainBindingV3,
 };
+use pulsedag_storage::read_pulsehash_study_history;
 use serde::Deserialize;
 
 pub const FLAG: &str = "--check-pulsehash-startup";
+pub const ROCKSDB_FLAG: &str = "--check-pulsehash-rocksdb";
 const USAGE: &str = concat!(
     "usage: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
-    "[HISTORY_JSON EXPECTED_TIP]"
+    "[HISTORY_JSON EXPECTED_TIP] or ",
+    "pulsedagd --check-pulsehash-rocksdb LOCAL_PIN_JSON SIGNED_PROFILE_JSON DB EXPECTED_TIP GENERATION"
 );
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
@@ -74,7 +77,13 @@ pub fn run(args: &[String]) -> Result<()> {
     let (local_path, signed_path, history) = match args {
         [flag, local, signed] if flag == FLAG => (local, signed, None),
         [flag, local, signed, history, tip] if flag == FLAG => {
-            (local, signed, Some((history, tip)))
+            (local, signed, Some((history, tip, None)))
+        }
+        [flag, local, signed, db, tip, generation] if flag == ROCKSDB_FLAG => {
+            let generation = generation
+                .parse::<u64>()
+                .context("invalid expected generation")?;
+            (local, signed, Some((db, tip, Some(generation))))
         }
         _ => bail!("{USAGE}"),
     };
@@ -105,7 +114,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .authenticate(&payload, &ed25519, &authority.ml_dsa_65, &signature)
         .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))?;
     let binding = authenticated.binding();
-    if let Some((path, tip)) = history {
+    if let Some((path, tip, generation)) = history {
         if binding.chain_id() != D8_CHAIN
             || hex::encode(binding.genesis_hash()) != D8_GENESIS
             || local.algorithm_digest != D8_ALGORITHM
@@ -113,17 +122,30 @@ pub fn run(args: &[String]) -> Result<()> {
         {
             bail!("history check requires the pinned matrix Q64 D=8 study profile");
         }
-        let bits = check_history(Path::new(path), tip)?;
-        println!(
-            "{}",
-            serde_json::json!({
-                "profile_authenticated": true,
-                "chain_id": D8_CHAIN,
-                "genesis": D8_GENESIS,
-                "expected_tip": tip,
-                "next_difficulty_bits": bits,
-            })
-        );
+        let path = Path::new(path);
+        let history: HeaderHistory = match generation {
+            Some(expected_generation) => {
+                let snapshot = read_pulsehash_study_history(path, expected_generation, tip)
+                    .map_err(|error| anyhow!("{error}"))?;
+                HeaderHistory {
+                    genesis: snapshot.genesis,
+                    headers: snapshot.headers,
+                }
+            }
+            None => read_document(path, MAX_HISTORY_BYTES)?,
+        };
+        let bits = check_history(history, tip)?;
+        let mut result = serde_json::json!({
+            "profile_authenticated": true,
+            "chain_id": D8_CHAIN,
+            "genesis": D8_GENESIS,
+            "expected_tip": tip,
+            "next_difficulty_bits": bits,
+        });
+        if let Some(generation) = generation {
+            result["generation"] = serde_json::json!(generation);
+        }
+        println!("{result}");
         return Ok(());
     }
 
@@ -138,8 +160,7 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn check_history(path: &Path, tip: &String) -> Result<u32> {
-    let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
+fn check_history(history: HeaderHistory, tip: &String) -> Result<u32> {
     let profile = CpuProfile::new(D8_CHAIN)?;
     let evaluation = derive_pulsehash_d8_ghostdag_study(
         &profile,

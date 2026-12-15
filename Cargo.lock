@@ -3220,6 +3220,7 @@ dependencies = [
  "pulsedag-p2p",
  "pulsedag-rpc",
  "pulsedag-storage",
+ "rocksdb",
  "serde",
  "serde_json",
  "tokio",

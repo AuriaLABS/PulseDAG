@@ -14,6 +14,7 @@ use pulsedag_core::{
     pulsehash_startup_study::StartupPin,
     ChainBindingV3,
 };
+use rocksdb::{Options, WriteOptions, DB};
 use serde_json::{json, Value};
 
 const ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
@@ -24,13 +25,17 @@ const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000
 const PARENT_HEADER: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"c51b8e1d7ed9a8a073185a3c83eff96f2cb09ff889701a3755bb37f7601008d5","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
 
 fn check(path: &Path, history_args: &[&str]) -> Output {
+    check_command(path, "--check-pulsehash-startup", history_args)
+}
+
+fn check_command(path: &Path, flag: &str, history_args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pulsedagd"))
         .current_dir(path)
         .env(
             "PULSEDAG_PROTOCOL_CONSENSUS_MODE",
             "invalid-mode-for-offline-test",
         )
-        .args(["--check-pulsehash-startup", "pin.json", "signed.json"])
+        .args([flag, "pin.json", "signed.json"])
         .args(history_args)
         .output()
         .unwrap()
@@ -104,6 +109,39 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     write_history(1);
     let invalid_proof = check(&dir, &history_args);
 
+    let mut options = Options::default();
+    options.create_if_missing(true);
+    let mut sync = WriteOptions::default();
+    sync.set_sync(true);
+    let commit_history = |generation, nonce| {
+        let db = DB::open(&options, dir.join("history-db")).unwrap();
+        let genesis: Value = serde_json::from_str(GENESIS_HEADER).unwrap();
+        let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
+        parent["nonce"] = json!(nonce);
+        let record = json!({
+            "generation": generation, "tip": PARENT, "genesis": genesis, "headers": [parent]
+        });
+        db.put_opt(
+            "pulsehash-study-history-v1",
+            serde_json::to_vec(&record).unwrap(),
+            &sync,
+        )
+        .unwrap();
+    };
+    let check_db = |tip: &str, generation: &str| {
+        check_command(
+            &dir,
+            "--check-pulsehash-rocksdb",
+            &["history-db", tip, generation],
+        )
+    };
+    commit_history(1, 0);
+    let from_disk = check_db(PARENT, "1");
+    let wrong_tip = check_db(&"11".repeat(32), "1");
+    commit_history(2, 1);
+    let stale_generation = check_db(PARENT, "1");
+    let corrupt_disk = check_db(PARENT, "2");
+
     let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
     let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
     write_signed(&dir, &foreign_genesis, &pq_secret);
@@ -124,7 +162,7 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("failed local pin authentication"));
     assert!(!oversized.status.success());
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceeds 16384 bytes"));
-    assert_eq!(files_written, 3);
+    assert_eq!(files_written, 4);
 
     assert!(restored.status.success(), "{:?}", restored);
     let result: Value = serde_json::from_slice(&restored.stdout).unwrap();
@@ -135,4 +173,18 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert!(!invalid_proof.status.success());
     let error = String::from_utf8_lossy(&invalid_proof.stderr);
     assert!(error.contains("validate PulseHash D=8 history"));
+
+    assert!(from_disk.status.success(), "{:?}", from_disk);
+    let disk: Value = serde_json::from_slice(&from_disk.stdout).unwrap();
+    assert_eq!(disk["generation"], json!(1));
+    assert_eq!(disk["expected_tip"], result["expected_tip"]);
+    assert_eq!(disk["next_difficulty_bits"], result["next_difficulty_bits"]);
+    for (output, error) in [
+        (wrong_tip, "unexpected PulseHash study tip"),
+        (stale_generation, "unexpected PulseHash study generation"),
+        (corrupt_disk, "validate PulseHash D=8 history"),
+    ] {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+    }
 }

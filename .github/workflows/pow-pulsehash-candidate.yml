@@ -56,6 +56,7 @@ on:
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
       - "crates/pulsedag-storage/src/root.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
       - "scripts/test_pulsehash_rocksdb.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"

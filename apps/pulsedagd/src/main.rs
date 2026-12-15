@@ -2421,7 +2421,9 @@ async fn main() -> Result<()> {
     #[cfg(feature = "pulsehash-study")]
     if cli_args
         .iter()
-        .any(|arg| arg == pulsehash_startup_check::FLAG)
+        .any(|arg| {
+            arg == pulsehash_startup_check::FLAG || arg == pulsehash_startup_check::ROCKSDB_FLAG
+        })
     {
         return pulsehash_startup_check::run(&cli_args);
     }

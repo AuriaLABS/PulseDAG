@@ -15,6 +15,8 @@ mod protocol_identity;
 mod protocol_restore;
 mod protocol_runtime_v2;
 mod protocol_startup_v2;
+#[cfg(feature = "pulsehash-study")]
+mod pulsehash_history_disk;
 #[cfg(test)]
 mod pulsehash_rocksdb_study;
 
@@ -51,6 +53,8 @@ pub use native_linear_restore_v3::{
     verify_dormant_v3_genesis_anchored_linear_segment, DormantV3LinearRestoreCheck,
     MAX_DORMANT_V3_LINEAR_RESTORE_RECORDS,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};
 pub use protocol_bundle::{
     ProtocolMonetarySnapshotExportBundleV3, ProtocolSnapshotExportBundleV2,
     MONETARY_PROTOCOL_SNAPSHOT_BUNDLE_FORMAT_VERSION, PROTOCOL_SNAPSHOT_BUNDLE_FORMAT_VERSION,
