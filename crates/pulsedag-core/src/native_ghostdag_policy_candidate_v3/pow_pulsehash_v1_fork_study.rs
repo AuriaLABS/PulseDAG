@@ -1,7 +1,7 @@
 //! Test-only comparison using the dormant GHOSTDAG scoring code. Header replay
 //! here grants no admission, storage, checkpoint or monetary authority.
 
-use super::*;
+use super::{pulsehash_replay::scaled_work, *};
 use crate::{
     genesis_v3::dormant_native_genesis_envelope_v3_ns as genesis,
     header_v3::{canonical_block_header_bytes_v3, compute_block_hash_v3},
@@ -22,7 +22,7 @@ mod mixed;
 
 const START: u64 = 1_800_000_000_000_000_001;
 const TICK: u64 = 500_000_000;
-const K: usize = 3;
+const K: usize = pulsehash_replay::PULSEHASH_STUDY_K;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,29 +58,6 @@ fn probes() -> [Probe; 8] {
         "../../../../docs/fixtures/pulsehash_v1_1_forks.json"
     ))
     .unwrap()
-}
-
-// floor(2^320 / (T+1)). Starting at remainder 1, each step emits one
-// quotient bit. T >= 1, so at most 320 bits are needed before accumulation.
-fn scaled_work(bits: u32) -> Result<CandidateWork512, PulseError> {
-    validate_v3_pow_target(bits)?;
-    let mut divisor = CandidateWork512::default();
-    for (i, chunk) in target_from_bits(bits).rchunks_exact(8).enumerate() {
-        divisor.0[i] = u64::from_be_bytes(chunk.try_into().unwrap());
-    }
-    let one = CandidateWork512([1, 0, 0, 0, 0, 0, 0, 0]);
-    divisor = divisor.checked_add(one)?;
-    let mut remainder = one;
-    let mut quotient = CandidateWork512::default();
-    for _ in 0..320 {
-        remainder.shift_left_one();
-        quotient.shift_left_one();
-        if remainder.compare(&divisor) != Ordering::Less {
-            remainder = remainder.subtract(divisor);
-            quotient.0[0] |= 1;
-        }
-    }
-    Ok(quotient)
 }
 
 #[test]
@@ -220,77 +197,21 @@ impl Study {
         precision: u32,
         divisor: i64,
     ) -> Result<CandidateGhostdagEvaluation, &'static str> {
-        if input.is_empty() || input.len() > 32 {
-            return Err("budget");
-        }
-        let mut headers = BTreeMap::from([(self.root.clone(), self.initial.clone())]);
-        let mut keys = vec![(0, self.root.clone())];
-        for h in input {
-            let digest = self.digest(h)?;
-            if !compare_pow_hash_to_target(&digest, &target_from_bits(h.difficulty)) {
-                return Err("proof");
-            }
-            let id = compute_block_hash_v3(h, &self.chain).map_err(|_| "hash")?;
-            if headers.insert(id.clone(), h.clone()).is_some() {
-                return Err("duplicate");
-            }
-            keys.push((h.height, id));
-        }
-        for h in input {
-            let mut height = 0;
-            if h.parents.is_empty() {
-                return Err("untrusted root");
-            }
-            for hash in &h.parents {
-                let parent = headers.get(hash).ok_or("missing parent")?;
-                if parent.timestamp_ns >= h.timestamp_ns {
-                    return Err("time");
-                }
-                height = height.max(parent.height);
-            }
-            if height.checked_add(1) != Some(h.height) {
-                return Err("height");
-            }
-        }
-        keys.sort_unstable();
-        let ordered = keys.into_iter().map(|(_, id)| id).collect();
-        let credit = match precision {
-            0 => candidate_work,
-            64 => scaled_work,
-            _ => return Err("precision"),
-        };
-        // Provisional metadata only. Check every selected history, including
-        // both sides of the fork, before returning any result to the test.
-        let scores = score_ordered(&self.root, &headers, ordered, K, credit);
-        let trial = scores.map_err(|_| "score")?;
-        for (id, meta) in &trial.blocks {
-            if id == &self.root {
-                continue;
-            }
-            let mut samples = Vec::new();
-            let mut current = meta.selected_parent.as_ref();
-            while let Some(parent) = current {
-                let h = &headers[parent];
-                samples.push(V3RetargetSample {
-                    timestamp_ns: h.timestamp_ns,
-                    bits: h.difficulty,
-                });
-                if samples.len() == PRODUCTION_V3_RETARGET_WINDOW {
-                    break;
-                }
-                current = trial.blocks[parent].selected_parent.as_ref();
-            }
-            let decision = match divisor {
-                2 => expected_difficulty_for_v3_window_ns(&samples),
-                8 => expected_difficulty_for_pulsehash_d8_window_ns(&samples),
-                _ => return Err("unsupported work divisor"),
-            }
-            .map_err(|_| "window")?;
-            if decision.expected_bits != headers[id].difficulty {
-                return Err("unexpected bits");
-            }
-        }
-        Ok(trial)
+        pulsehash_replay::replay(
+            &self.chain,
+            &self.root,
+            &self.initial,
+            input,
+            precision,
+            divisor,
+            |header| {
+                let digest = self.digest(header)?;
+                Ok(compare_pow_hash_to_target(
+                    &digest,
+                    &target_from_bits(header.difficulty),
+                ))
+            },
+        )
     }
 }
 
