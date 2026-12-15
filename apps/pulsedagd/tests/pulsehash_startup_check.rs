@@ -194,7 +194,8 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert_eq!(result["generation"], json!(4));
     assert_eq!(result["template"], merge_fixture["merge"]);
 
-    let recovered = PulseHashD8RpcHistory::from_rocksdb(&db_path, 4, chain, genesis, PARENT).unwrap();
+    let recovered =
+        PulseHashD8RpcHistory::from_rocksdb(&db_path, 4, chain, genesis, PARENT).unwrap();
     let template: BlockHeaderV3 = serde_json::from_value(result["template"].clone()).unwrap();
     let job = recovered.prepare_job(&template).unwrap();
     let mut solved_merge = template;

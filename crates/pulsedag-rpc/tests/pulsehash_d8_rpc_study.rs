@@ -298,7 +298,10 @@ async fn pulsehash_d8_multiparent_rpc_study() {
     let partition = ProtocolNoncePartition::new(0, 1, 16).unwrap();
     work.header.nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
     assert_eq!(work.header.nonce, fixture["merge_nonce"].as_u64().unwrap());
-    assert_eq!(compute_block_hash_v3(&work.header, CHAIN).unwrap(), merge_id);
+    assert_eq!(
+        compute_block_hash_v3(&work.header, CHAIN).unwrap(),
+        merge_id
+    );
     assert_eq!(submit_status(&router, &work).await, StatusCode::NO_CONTENT);
 
     let replay = derive_pulsehash_d8_ghostdag_study(

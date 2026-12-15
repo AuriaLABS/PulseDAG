@@ -83,7 +83,11 @@ pub fn run(args: &[String]) -> Result<()> {
             let generation = generation
                 .parse::<u64>()
                 .context("invalid expected generation")?;
-            (local, signed, Some((db, tip, Some(generation), template.first())))
+            (
+                local,
+                signed,
+                Some((db, tip, Some(generation), template.first())),
+            )
         }
         _ => bail!("{USAGE}"),
     };
