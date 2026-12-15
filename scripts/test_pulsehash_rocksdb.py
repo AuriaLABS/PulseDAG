@@ -32,18 +32,21 @@ def main():
             )
             print(result.stdout, end="", flush=True)
             result.check_returncode()
-            if result.stdout.count(marker) != 8:
-                raise RuntimeError(f"{phase} did not verify all eight fixture profiles")
+            if result.stdout.count(marker) != 10:
+                raise RuntimeError(f"{phase} did not verify all ten histories")
+            if phase != "storage":
+                if result.stdout.count(f"{marker} divisor=8 control=false precision=64") != 2:
+                    raise RuntimeError(f"{phase} missing D=8 matrix Q64 histories")
             if phase == "restored":
                 late = [line for line in result.stdout.splitlines() if line.startswith("PASS late conflict ")]
-                if len(late) != 4 or len(set(late)) != 4:
-                    raise RuntimeError("expected four distinct late conflict profiles")
+                if len(late) != 5 or len(set(late)) != 5:
+                    raise RuntimeError("expected five distinct late conflict profiles")
                 switched = [line.removeprefix("PASS selected switch ") for line in result.stdout.splitlines()
                             if line.startswith("PASS selected switch ")]
-                if len(switched) != 4 or set(switched) != {line.removeprefix("PASS late conflict ") for line in late}:
+                if len(switched) != 5 or set(switched) != {line.removeprefix("PASS late conflict ") for line in late}:
                     raise RuntimeError("selected branch switch profiles disagree with late conflicts")
             if phase == "storage":
-                for index in range(8):
+                for index in range(10):
                     proof = f"PASS interrupted writer {index} before write and after sync"
                     if result.stdout.count(proof) != 1:
                         raise RuntimeError(f"missing or duplicate interruption proof for {index}")
