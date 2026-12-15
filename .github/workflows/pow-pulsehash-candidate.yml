@@ -52,6 +52,7 @@ on:
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
       - "crates/pulsedag-storage/src/root.rs"
