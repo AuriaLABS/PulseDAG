@@ -223,15 +223,17 @@ async fn pulsehash_d8_rpc_study() {
 async fn pulsehash_d8_multiparent_rpc_study() {
     // Independent Python pins. Equal parent work selects the smaller hash.
     // The older sibling gives a different D=8 target if wrongly selected.
-    const SIBLING: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000125000001,"difficulty":545259519,"nonce":1,"merkle_root":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
-    const MERGE: &str = r#"{"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec","b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":3,"height":2}"#;
-    const SIBLING_ID: &str = "b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308";
-    const MERGE_ID: &str = "d5811a27d7c64dc63f87f9686da7d847125dec82a9544a4db4b6cbe2c752b9ae";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_mining_merge_d8.json"
+    ))
+    .unwrap();
+    let sibling_id = fixture["sibling_id"].as_str().unwrap();
+    let merge_id = fixture["merge_id"].as_str().unwrap();
 
     let genesis: BlockHeaderV3 = serde_json::from_str(GENESIS_HEADER).unwrap();
     let parent: BlockHeaderV3 = serde_json::from_str(PARENT_HEADER).unwrap();
-    let sibling: BlockHeaderV3 = serde_json::from_str(SIBLING).unwrap();
-    let header: BlockHeaderV3 = serde_json::from_str(MERGE).unwrap();
+    let sibling: BlockHeaderV3 = serde_json::from_value(fixture["sibling"].clone()).unwrap();
+    let header: BlockHeaderV3 = serde_json::from_value(fixture["merge"].clone()).unwrap();
     let history = PulseHashD8RpcHistory::from_headers(
         CHAIN,
         GENESIS,
@@ -243,7 +245,7 @@ async fn pulsehash_d8_multiparent_rpc_study() {
     let wrong_tip = PulseHashD8RpcHistory::from_headers(
         CHAIN,
         GENESIS,
-        SIBLING_ID,
+        sibling_id,
         genesis.clone(),
         vec![parent.clone(), sibling.clone()],
     )
@@ -266,11 +268,17 @@ async fn pulsehash_d8_multiparent_rpc_study() {
     assert!(history.prepare_job(&redundant_parent).is_err());
     assert!(history.prepare_job(&header).is_ok());
 
+    let mut proposed = wrong_bits;
+    proposed.blue_score = 0;
+    proposed.nonce = u64::MAX;
+    let derived = history.build_template(proposed).unwrap();
+    assert_eq!(serde_json::to_value(&derived).unwrap(), fixture["merge"]);
+
     let study = Arc::new(Study {
         history,
         current: Work {
             chain_id: CHAIN.to_owned(),
-            header,
+            header: derived,
         },
     });
     let router = Router::new()
@@ -289,11 +297,8 @@ async fn pulsehash_d8_multiparent_rpc_study() {
     let job = profile.prepare(&work.header, 0x2071c778).unwrap();
     let partition = ProtocolNoncePartition::new(0, 1, 16).unwrap();
     work.header.nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
-    assert_eq!(work.header.nonce, 2);
-    assert_eq!(
-        compute_block_hash_v3(&work.header, CHAIN).unwrap(),
-        MERGE_ID
-    );
+    assert_eq!(work.header.nonce, fixture["merge_nonce"].as_u64().unwrap());
+    assert_eq!(compute_block_hash_v3(&work.header, CHAIN).unwrap(), merge_id);
     assert_eq!(submit_status(&router, &work).await, StatusCode::NO_CONTENT);
 
     let replay = derive_pulsehash_d8_ghostdag_study(
@@ -303,8 +308,8 @@ async fn pulsehash_d8_multiparent_rpc_study() {
         &[work.header, parent, sibling],
     )
     .unwrap();
-    let metadata = &replay.blocks[MERGE_ID];
+    let metadata = &replay.blocks[merge_id];
     assert_eq!(metadata.selected_parent.as_deref(), Some(PARENT));
     assert_eq!(metadata.blue_score, 3);
-    assert_eq!(metadata.merge_blues, [SIBLING_ID.to_owned()]);
+    assert_eq!(metadata.merge_blues, [sibling_id.to_owned()]);
 }

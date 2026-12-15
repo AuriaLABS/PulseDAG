@@ -1,0 +1,7 @@
+{
+    "sibling_id": "b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308",
+    "merge_id": "d5811a27d7c64dc63f87f9686da7d847125dec82a9544a4db4b6cbe2c752b9ae",
+    "merge_nonce": 2,
+    "sibling": {"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000125000001,"difficulty":545259519,"nonce":1,"merkle_root":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1},
+    "merge": {"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec","b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":3,"height":2}
+}

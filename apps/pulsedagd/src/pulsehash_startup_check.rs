@@ -18,7 +18,8 @@ pub const ROCKSDB_FLAG: &str = "--check-pulsehash-rocksdb";
 const USAGE: &str = concat!(
     "usage: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
     "[HISTORY_JSON EXPECTED_TIP] or ",
-    "pulsedagd --check-pulsehash-rocksdb LOCAL_PIN_JSON SIGNED_PROFILE_JSON DB EXPECTED_TIP GENERATION"
+    "pulsedagd --check-pulsehash-rocksdb LOCAL_PIN_JSON SIGNED_PROFILE_JSON DB EXPECTED_TIP ",
+    "GENERATION [TEMPLATE_JSON]"
 );
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
@@ -74,13 +75,15 @@ pub fn run(args: &[String]) -> Result<()> {
     let (local_path, signed_path, history) = match args {
         [flag, local, signed] if flag == FLAG => (local, signed, None),
         [flag, local, signed, history, tip] if flag == FLAG => {
-            (local, signed, Some((history, tip, None)))
+            (local, signed, Some((history, tip, None, None)))
         }
-        [flag, local, signed, db, tip, generation] if flag == ROCKSDB_FLAG => {
+        [flag, local, signed, db, tip, generation, template @ ..]
+            if flag == ROCKSDB_FLAG && template.len() <= 1 =>
+        {
             let generation = generation
                 .parse::<u64>()
                 .context("invalid expected generation")?;
-            (local, signed, Some((db, tip, Some(generation))))
+            (local, signed, Some((db, tip, Some(generation), template.first())))
         }
         _ => bail!("{USAGE}"),
     };
@@ -111,7 +114,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .authenticate(&payload, &ed25519, &authority.ml_dsa_65, &signature)
         .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))?;
     let binding = authenticated.binding();
-    if let Some((path, tip, generation)) = history {
+    if let Some((path, tip, generation, template)) = history {
         if binding.chain_id() != D8_CHAIN
             || hex::encode(binding.genesis_hash()) != D8_GENESIS
             || local.algorithm_digest != D8_ALGORITHM
@@ -149,6 +152,13 @@ pub fn run(args: &[String]) -> Result<()> {
         });
         if let Some(generation) = generation {
             result["generation"] = serde_json::json!(generation);
+        }
+        if let Some(template_path) = template {
+            let proposed = read_document(Path::new(template_path), MAX_DOCUMENT_BYTES)?;
+            let header = history
+                .build_template(proposed)
+                .map_err(|error| anyhow!("{error}"))?;
+            result["template"] = serde_json::to_value(header)?;
         }
         println!("{result}");
         return Ok(());

@@ -8,7 +8,7 @@ use std::{
 };
 
 use pulsedag_core::{
-    header_v3::BlockHeaderV3,
+    header_v3::{compute_block_hash_v3, BlockHeaderV3},
     hybrid_authorization::sign_hybrid,
     ml_dsa_65,
     pqc::{encode_hybrid_public_key_v1, encode_hybrid_signature_v1},
@@ -139,7 +139,7 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
             &["history-db", tip, generation],
         )
     };
-    let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
+    let parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
     commit_history(1, PARENT, vec![parent.clone()]);
     let from_disk = check_db(PARENT, "1");
     let wrong_tip = check_db(&"11".repeat(32), "1");
@@ -160,9 +160,60 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     let next = PulseHashD8RpcHistory::from_rocksdb(&db_path, 2, chain, genesis, BLOCK).unwrap();
     assert!(next.prepare_job(&solved).is_err());
 
-    parent["nonce"] = json!(1);
-    commit_history(3, PARENT, vec![parent]);
+    let mut corrupt_parent = parent.clone();
+    corrupt_parent["nonce"] = json!(1);
+    commit_history(3, PARENT, vec![corrupt_parent]);
     let corrupt_disk = check_db(PARENT, "3");
+
+    let merge_fixture: Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_mining_merge_d8.json"
+    ))
+    .unwrap();
+    let merge_id = merge_fixture["merge_id"].as_str().unwrap();
+    let sibling = merge_fixture["sibling"].clone();
+    commit_history(4, PARENT, vec![sibling.clone(), parent.clone()]);
+    let mut proposed = merge_fixture["merge"].clone();
+    proposed["blue_score"] = json!(0);
+    proposed["difficulty"] = json!(0x20666665_u32);
+    proposed["nonce"] = json!(u64::MAX);
+    fs::write(
+        dir.join("template.json"),
+        serde_json::to_vec(&proposed).unwrap(),
+    )
+    .unwrap();
+    let check_template = |tip: &str, generation: &str| {
+        check_command(
+            &dir,
+            "--check-pulsehash-rocksdb",
+            &["history-db", tip, generation, "template.json"],
+        )
+    };
+    let template = check_template(PARENT, "4");
+    assert!(template.status.success(), "{template:?}");
+    let result: Value = serde_json::from_slice(&template.stdout).unwrap();
+    assert_eq!(result["generation"], json!(4));
+    assert_eq!(result["template"], merge_fixture["merge"]);
+
+    let recovered = PulseHashD8RpcHistory::from_rocksdb(&db_path, 4, chain, genesis, PARENT).unwrap();
+    let template: BlockHeaderV3 = serde_json::from_value(result["template"].clone()).unwrap();
+    let job = recovered.prepare_job(&template).unwrap();
+    let mut solved_merge = template;
+    solved_merge.nonce = merge_fixture["merge_nonce"].as_u64().unwrap();
+    assert!(job.accepts_submission(chain, &solved_merge));
+    assert_eq!(
+        compute_block_hash_v3(&solved_merge, chain).unwrap(),
+        merge_id
+    );
+
+    commit_history(
+        5,
+        merge_id,
+        vec![serde_json::to_value(solved_merge).unwrap(), sibling, parent],
+    );
+    let reopened_merge = check_db(merge_id, "5");
+    assert!(reopened_merge.status.success(), "{reopened_merge:?}");
+    let old_merge_generation = check_template(PARENT, "4");
+    let stale_merge_template = check_template(merge_id, "5");
 
     let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
     let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
@@ -184,7 +235,7 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("failed local pin authentication"));
     assert!(!oversized.status.success());
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceeds 16384 bytes"));
-    assert_eq!(files_written, 4);
+    assert_eq!(files_written, 5);
 
     assert!(restored.status.success(), "{:?}", restored);
     let result: Value = serde_json::from_slice(&restored.stdout).unwrap();
@@ -205,6 +256,14 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         (wrong_tip, "unexpected PulseHash study tip"),
         (stale_generation, "unexpected PulseHash study generation"),
         (corrupt_disk, "validate PulseHash D=8 history"),
+        (
+            old_merge_generation,
+            "unexpected PulseHash study generation",
+        ),
+        (
+            stale_merge_template,
+            "PulseHash merge job differs from the verified tip",
+        ),
     ] {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(error));
