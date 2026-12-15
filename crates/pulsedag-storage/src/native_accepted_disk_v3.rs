@@ -230,7 +230,8 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         if !canonical_hash(hash) {
             return Err("invalid requested native-v3 hash".into());
         }
-        let Some(raw) = self.checked_get(CF_BODIES, hash.as_bytes(), MAX_ROW_BYTES, options)? else {
+        let Some(raw) = self.checked_get(CF_BODIES, hash.as_bytes(), MAX_ROW_BYTES, options)?
+        else {
             return Ok(None);
         };
         let row: PersistedNativeRowV1 = native_row_codec()
@@ -307,7 +308,8 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         if !canonical_hash(hash) || snapshot_generation == 0 {
             return Err("invalid independent consensus-journal lookup".into());
         }
-        let Some(raw) = self.checked_get(CF_JOURNAL, hash.as_bytes(), MAX_JOURNAL_BYTES, options)?
+        let Some(raw) =
+            self.checked_get(CF_JOURNAL, hash.as_bytes(), MAX_JOURNAL_BYTES, options)?
         else {
             return Ok(None);
         };
