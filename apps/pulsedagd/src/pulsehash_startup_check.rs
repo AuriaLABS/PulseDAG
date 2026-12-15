@@ -1,18 +1,34 @@
 //! Offline command for checking PulseHash startup identity before daemon startup.
 
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use anyhow::{anyhow, bail, Context, Result};
 use pulsedag_core::{
+    header_v3::{compute_block_hash_v3, BlockHeaderV3},
     hybrid_authorization::HybridAuthSignature,
+    native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
+    pow_v3::pulsehash_cpu_study::CpuProfile,
     pqc::{decode_hybrid_public_key_v1, decode_hybrid_signature_v1},
     pulsehash_startup_study::StartupPin,
+    retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
     ChainBindingV3,
 };
 use serde::Deserialize;
 
 pub const FLAG: &str = "--check-pulsehash-startup";
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
+const MAX_HISTORY_BYTES: usize = 128 * 1024;
+const D8_CHAIN: &str = "980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e";
+const D8_GENESIS: &str = "50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1";
+const D8_ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
+const D8_CONFIG: &str = "2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderHistory {
+    genesis: BlockHeaderV3,
+    headers: Vec<BlockHeaderV3>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,14 +47,14 @@ struct SignedProfile {
     signature: String,
 }
 
-fn read_document<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read_document<T: serde::de::DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
     let mut bytes = Vec::new();
     File::open(path)
         .with_context(|| format!("open {}", path.display()))?
-        .take(MAX_DOCUMENT_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        bail!("startup document exceeds {MAX_DOCUMENT_BYTES} bytes");
+    if bytes.len() > limit {
+        bail!("document exceeds {limit} bytes");
     }
     serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))
 }
@@ -51,15 +67,14 @@ fn digest(field: &str, value: &str) -> Result<[u8; 32]> {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    let [flag, local_path, signed_path] = args else {
-        bail!("usage: pulsedagd {FLAG} LOCAL_PIN_JSON SIGNED_PROFILE_JSON");
+    let (local_path, signed_path, history) = match args {
+        [flag, local, signed] if flag == FLAG => (local, signed, None),
+        [flag, local, signed, history, tip] if flag == FLAG => (local, signed, Some((history, tip))),
+        _ => bail!("usage: pulsedagd {FLAG} LOCAL_PIN_JSON SIGNED_PROFILE_JSON [HISTORY_JSON EXPECTED_TIP]"),
     };
-    if flag != FLAG {
-        bail!("usage: pulsedagd {FLAG} LOCAL_PIN_JSON SIGNED_PROFILE_JSON");
-    }
-    let local: LocalPin = read_document(Path::new(local_path))?;
-    let signed: SignedProfile = read_document(Path::new(signed_path))?;
-    let binding = ChainBindingV3::new(local.chain_id, digest("genesis", &local.genesis)?)?;
+    let local: LocalPin = read_document(Path::new(local_path), MAX_DOCUMENT_BYTES)?;
+    let signed: SignedProfile = read_document(Path::new(signed_path), MAX_DOCUMENT_BYTES)?;
+    let binding = ChainBindingV3::new(&local.chain_id, digest("genesis", &local.genesis)?)?;
     let expected = StartupPin::new(
         binding,
         digest("algorithm digest", &local.algorithm_digest)?,
@@ -84,6 +99,28 @@ pub fn run(args: &[String]) -> Result<()> {
         .authenticate(&payload, &ed25519, &authority.ml_dsa_65, &signature)
         .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))?;
     let binding = authenticated.binding();
+    if let Some((path, tip)) = history {
+        if binding.chain_id() != D8_CHAIN
+            || hex::encode(binding.genesis_hash()) != D8_GENESIS
+            || local.algorithm_digest != D8_ALGORITHM
+            || local.config_digest != D8_CONFIG
+        {
+            bail!("history check requires the pinned matrix Q64 D=8 study profile");
+        }
+        let bits = check_history(Path::new(path), tip)?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "profile_authenticated": true,
+                "chain_id": D8_CHAIN,
+                "genesis": D8_GENESIS,
+                "expected_tip": tip,
+                "next_difficulty_bits": bits,
+            })
+        );
+        return Ok(());
+    }
+
     println!(
         "{}",
         serde_json::json!({
@@ -93,4 +130,30 @@ pub fn run(args: &[String]) -> Result<()> {
         })
     );
     Ok(())
+}
+
+fn check_history(path: &Path, tip: &String) -> Result<u32> {
+    let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
+    let profile = CpuProfile::new(D8_CHAIN)?;
+    let evaluation =
+        derive_pulsehash_d8_ghostdag_study(&profile, D8_GENESIS, &history.genesis, &history.headers)
+            .context("validate PulseHash D=8 history")?;
+    let genesis = D8_GENESIS.to_owned();
+    let mut headers = BTreeMap::from([(genesis.clone(), history.genesis)]);
+    for header in history.headers {
+        headers.insert(compute_block_hash_v3(&header, D8_CHAIN)?, header);
+    }
+    if tip == &genesis || !headers.contains_key(tip) {
+        bail!("expected non-genesis tip is absent from the validated history");
+    }
+    let selected = evaluation
+        .blocks
+        .into_iter()
+        .map(|(id, meta)| (id, meta.selected_parent))
+        .collect();
+    let decision = expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
+        &profile, &genesis, tip, &headers, &selected,
+    )
+    .map_err(|error| anyhow!("derive D=8 difficulty: {error:?}"))?;
+    Ok(decision.expected_bits)
 }

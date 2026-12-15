@@ -19,7 +19,11 @@ use serde_json::{json, Value};
 const ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
 const ED_PUBLIC: &str = "772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc519502237d6ef";
 
-fn check(path: &Path) -> Output {
+const PARENT: &str = "3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec";
+const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"2334833c4ac69875a0f39c72c58669152a8244a22a5af3714a23090050cddb4c","blue_score":0,"height":0}"#;
+const PARENT_HEADER: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"c51b8e1d7ed9a8a073185a3c83eff96f2cb09ff889701a3755bb37f7601008d5","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
+
+fn check(path: &Path, history_args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pulsedagd"))
         .current_dir(path)
         .env(
@@ -27,6 +31,7 @@ fn check(path: &Path) -> Output {
             "invalid-mode-for-offline-test",
         )
         .args(["--check-pulsehash-startup", "pin.json", "signed.json"])
+        .args(history_args)
         .output()
         .unwrap()
 }
@@ -79,15 +84,29 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     )
     .unwrap();
     write_signed(&dir, &trusted, &pq_secret);
-    let accepted = check(&dir);
+    let accepted = check(&dir, &[]);
+
+    let history_args = ["history.json", PARENT];
+    let write_history = |nonce| {
+        let genesis: Value = serde_json::from_str(GENESIS_HEADER).unwrap();
+        let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
+        parent["nonce"] = json!(nonce);
+        let history = json!({"genesis": genesis, "headers": [parent]});
+        fs::write(dir.join("history.json"), serde_json::to_vec(&history).unwrap()).unwrap();
+    };
+    write_history(0);
+    let restored = check(&dir, &history_args);
+    let missing = check(&dir, &["history.json", &"11".repeat(32)]);
+    write_history(1);
+    let invalid_proof = check(&dir, &history_args);
 
     let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
     let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
     write_signed(&dir, &foreign_genesis, &pq_secret);
-    let rejected = check(&dir);
+    let rejected = check(&dir, &[]);
 
     fs::write(dir.join("signed.json"), vec![b' '; 16 * 1024 + 1]).unwrap();
-    let oversized = check(&dir);
+    let oversized = check(&dir, &[]);
     let files_written = fs::read_dir(&dir).unwrap().count();
     fs::remove_dir_all(&dir).unwrap();
 
@@ -101,5 +120,14 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("failed local pin authentication"));
     assert!(!oversized.status.success());
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceeds 16384 bytes"));
-    assert_eq!(files_written, 2);
+    assert_eq!(files_written, 3);
+
+    assert!(restored.status.success(), "{:?}", restored);
+    let result: Value = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(result["expected_tip"], json!(PARENT));
+    assert_eq!(result["next_difficulty_bits"], json!(0x2071c778_u32));
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("tip is absent"));
+    assert!(!invalid_proof.status.success());
+    assert!(String::from_utf8_lossy(&invalid_proof.stderr).contains("validate PulseHash D=8 history"));
 }
