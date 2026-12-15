@@ -466,7 +466,8 @@ mod pow_pulsehash_v1_fork_study;
 mod pulsehash_replay;
 #[cfg(feature = "pulsehash-study")]
 pub use pulsehash_replay::{
-    derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study, PulseHashD8TemplateStudy,
+    derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,
+    PulseHashD8TemplateStudy,
 };
 
 #[cfg(test)]
