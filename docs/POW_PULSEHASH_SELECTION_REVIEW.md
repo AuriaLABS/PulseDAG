@@ -1,6 +1,12 @@
 # PulseHash candidate selection review
 
-Status: experimental. The last implementation reviewed here is [#1725](https://github.com/AuriaLABS/PulseDAG/pull/1725) at `0a1c4403b921`. The selection record in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) remains open. The release decision belongs to [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
+**Offline review candidate.** Matrix v1.1 with Q64 work and D=8 is the
+integration profile under review. The evidence below covers the code from
+[#1744](https://github.com/AuriaLABS/PulseDAG/pull/1744) at
+`7f5f1fabf796933b7cda8d9b9be109a97507953a`. The joint recommendation and
+owner's algorithm selection belong in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
+Public testnet and mainnet remain **NO-GO** under
+[#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
 
 ## Rules reproduced in the offline implementations
 
@@ -15,7 +21,7 @@ The two [matrix](fixtures/pulsehash_v1_1_vectors.json) and [SHAKE](fixtures/puls
 
 ## Decisions that change network identity
 
-Select one proof, a work precision p (0 or 64 fractional bits) and a retarget damping divisor D. The [work profile](fixtures/pulsehash_v1_1_work_profile.txt) credits a non-genesis blue block with floor(2^(256+p)/(T+1)), uses checked 512-bit addition, and requires exact target, ancestry and proof on red blocks. Its retarget expression divides the adjustment by **2**. All four [mixed fixtures](fixtures/pulsehash_v1_1_mixed.json) commit to these profile bytes. D has no separate configuration field.
+Select one proof, a work precision p (0 or 64 fractional bits) and a retarget damping divisor D. The [work profile](fixtures/pulsehash_v1_1_work_profile.txt) credits a non-genesis blue block with floor(2^(256+p)/(T+1)), uses checked 512-bit addition, and requires exact target, ancestry and proof on red blocks. Its retarget expression divides the adjustment by **2**. All four historical [D=2 mixed fixtures](fixtures/pulsehash_v1_1_mixed.json) commit to those bytes. The D=8 profile below has revised work-rule bytes. D has no separate configuration field.
 
 | Proof | p | Configuration prefix | Effective ID prefix | Genesis prefix |
 | --- | ---: | --- | --- | --- |
@@ -24,7 +30,7 @@ Select one proof, a work precision p (0 or 64 fractional bits) and a retarget da
 | Matrix | 64 | d2bd543c118f0be0 | ef7687862533eacf | 2ea61b5948ed14e5 |
 | SHAKE | 64 | d2bd543c118f0be0 | 700d73918acc836b | 9f443dff5c6670e5 |
 
-Prefixes identify fixture rows for review. At startup authenticate the whole local profile, including the algorithm digest, config digest, derived effective ID and final genesis hash. The two constructions have identical configuration digests at equal precision. Peer and RPC inputs must never select the verifier. Changing D to 4 or 8 requires committing revised work-rule bytes, deriving fresh identities and regenerating genesis, first-child, fork, transaction and checkpoint vectors. The [pre-genesis recipe](POW_PULSEHASH_IDENTITY_STUDY.md) gives the exact acyclic encoding.
+Prefixes identify fixture rows for review. At startup authenticate the whole local profile, including the algorithm digest, config digest, derived effective ID and final genesis hash. The two constructions have identical configuration digests at equal precision. Peer and RPC inputs must never select the verifier. A divisor change commits revised work-rule bytes and requires regenerated identity, genesis, first-child, fork, transaction and checkpoint vectors. The [pre-genesis recipe](POW_PULSEHASH_IDENTITY_STUDY.md) gives the exact acyclic encoding.
 
 ## Difficulty decision for integration
 
@@ -40,11 +46,23 @@ recovery count in this stress case. These synthetic direct broadcasts leave
 multi-hop propagation and real-network cadence to validate before launch.
 [PQ-13 data and metric](POW_PULSEHASH_PQ13_STUDY.md)
 
-The [new signed vectors](fixtures/pulsehash_v1_1_mixed_d8.json) use effective ID
-`980c653a043b4f8e…` and genesis `50b854e057fdbc06…`. Their mixed and conflicting
-histories share this identity. The offline restart verifies both the new
-expected target and the independently signed checkpoint. The original D=2
-fixtures retain their earlier identity for regression checks.
+Both [D=8 signed histories](fixtures/pulsehash_v1_1_mixed_d8.json) use these
+study identity values. The binary configuration and header framing can be
+reproduced with the [independent replay oracle](../scripts/pulsehash_mixed_study.py).
+
+| Field | Study value |
+| --- | --- |
+| Proof specification SHA-256 | `70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783` |
+| D=8 work rules SHA-256 | `aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6` |
+| Configuration digest | `2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90` |
+| Effective chain ID | `980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e` |
+| Genesis hash | `50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1` |
+| Trial GHOSTDAG K | 3 |
+| Target cadence and retarget window | 500 ms and up to 20 selected ancestors |
+| Initial target and next target at a 250 ms observed interval | `0x207fffff` and `0x2071c778` |
+
+The offline restart verifies the D=8 target and independently signed
+checkpoint. The fixture identity is for the offline study.
 
 ## Original D=2 offline integration baseline
 
@@ -68,8 +86,7 @@ terminal tip, order and state pins.
 | Wallet | Authorize and validate the same spend under the pinned chain ID and genesis. Reject a spend from the comparator profile. |
 | Recovery | Authenticate startup with the local profile authority before accepting a separately signed checkpoint. Restart from its prefix, replay the suffix and match the pinned tip, order and state. |
 
-The offline replay exercises the last row with separate startup and checkpoint
-signers. Node/miner RPC and wallet process wiring remain to be tested.
+The offline replay uses separate startup and checkpoint signers. The D=8 tests also exercise the wallet wire format, startup binding and RPC-to-CPU-miner round trip.
 
 ## Deriving D=8 target bits for a mining job
 
@@ -80,7 +97,7 @@ and selection metadata, checks each ancestor proof and checks the genesis if
 reached. Only then does it derive the target and check a submitted solution. At a 250 ms observed interval from
 `0x207fffff`, the pinned next target is `0x2071c778` for D=8 and
 `0x20666665` for D=2. The independent Python retarget and header oracles pin
-the D=8 result. Live GHOSTDAG history wiring remains open.
+the D=8 result. The offline router derives the multiparent selection with the GHOSTDAG study scorer. Live history must come from the accepted consensus journal.
 
 ## Daemon profile preflight
 
@@ -106,10 +123,34 @@ document has a 16 KiB read limit. Normal network startup and deployment of
 the production authority remain separate.
 
 
-## Evidence needed for selection and integration
+## Reproducing the multiparent restart
 
-- **Difficulty.** At 500 ms nominal delay with independent per-peer delivery, 0/16, 6/16 and 12/16 seeds met the recovery criterion within 30 seconds for D=2, 4 and 8. Median selected-spine gaps were 493, 526 and 550 ms respectively. Repeat with measured multi-hop propagation and agree the recovery and cadence criteria before selecting D. [Experiment and metric](POW_PULSEHASH_PQ13_STUDY.md)
-- **PoW and PQ-13.** Matrix verification was faster in the paired CPU runs. At a shared logical-wire cap, the modeled search iteration with tree comparison took 23,804–24,500 Toffoli layers for the matrix and 332 for SHAKE. The result depends on the circuit schedule. Physical energy, accelerator economics and an independent cryptographic assessment remain open. [PQ-13 evidence](POW_PULSEHASH_PQ13_STUDY.md)
-- **Consumer acceptance.** Start node, miner and wallet with one authenticated profile. Mine from a native RPC template and submit through the node. Check stale jobs, wrong bits, foreign genesis and old-work rejection. Replay a mixed-parent DAG through GHOSTDAG, retarget, signed spends, P2P recovery, checkpoint restore and disk reopen. Compare selected tip, blue work, order and state root with independent vectors. [Consumer inventory](POW_PULSEHASH_IDENTITY_STUDY.md) · [Offline signed replay](POW_PULSEHASH_MIXED_REPLAY.md) · [Disk study](POW_PULSEHASH_ROCKSDB_REPLAY.md)
+```sh
+python3 scripts/pulsehash_mixed_study.py
+cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study
+cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_startup_check \
+  -- --ignored --skip pulsehash_rocksdb_fixture_exchange --test-threads=1
+```
 
-Record the joint recommendation and owner's chosen profile before freezing network parameters. Retire KHeavyHash, including legacy miner paths, after replacement validation under the [migration plan](NATIVE_POW_REPLACEMENT_PLAN.md).
+The daemon test reopens RocksDB, derives the fixture template, checks the
+pinned solution, and rejects the old generation after the merge is stored.
+The history commitment uses SHA3-256 over the versioned domain, chain ID,
+genesis, generation, tip and sorted header IDs. Reordering the same set
+preserves the commitment. A replacement header at the same tip and
+generation is rejected. The offline template command gets the expected
+commitment from its local caller. The HTTP test mines and replays the
+fixture. [x86-64 and ARM64 evidence](https://github.com/AuriaLABS/PulseDAG/actions/runs/49608099246)
+
+## Decisions and integration handoff
+
+| Open item | Evidence required to close it |
+| --- | --- |
+| Algorithm selection | Record the joint recommendation and the owner's selected proof in #1628. Compare matrix v1.1 against full-round SHAKE using the paired verification, mining and resource evidence. Physical energy and specialized hardware economics remain open. |
+| Difficulty and PQ-13 | Carry forward D=8 for integration. Review measured propagation against the simulated cadence and recovery criteria. Record the assumptions about concentration, quantum search and retarget under the selected proof. |
+| Authenticated startup | Define who provides the trusted local manifest and key material. Bind the approved chain, genesis, algorithm and configuration across daemon, miner and wallet. Test profile replacement and foreign ancestry. |
+| Accepted GD-08 journal | Commit the accepted generation, selected tip, validated header set commitment and monetary state together. Read a coherent snapshot for a mining job and recheck its generation at submission. Test restart, branch switch, stale job and invalid ancestry against the authoritative writer. |
+| Single live PoW | Move validator, miner, RPC, retarget, storage, P2P and checkpoint consumers to the approved proof. Validate signed replay and recovery, then remove the active KHeavyHash paths and fallback under the migration plan. |
+
+See the [PQ-13 study](POW_PULSEHASH_PQ13_STUDY.md), [consumer inventory](POW_PULSEHASH_IDENTITY_STUDY.md),
+[migration plan](NATIVE_POW_REPLACEMENT_PLAN.md) and
+[GD-08 authority](https://github.com/AuriaLABS/PulseDAG/issues/1466).
