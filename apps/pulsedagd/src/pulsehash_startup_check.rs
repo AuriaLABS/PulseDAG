@@ -16,6 +16,10 @@ use pulsedag_core::{
 use serde::Deserialize;
 
 pub const FLAG: &str = "--check-pulsehash-startup";
+const USAGE: &str = concat!(
+    "usage: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
+    "[HISTORY_JSON EXPECTED_TIP]"
+);
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
 const D8_CHAIN: &str = "980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e";
@@ -70,11 +74,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let (local_path, signed_path, history) = match args {
         [flag, local, signed] if flag == FLAG => (local, signed, None),
         [flag, local, signed, history, tip] if flag == FLAG => (local, signed, Some((history, tip))),
-        _ => bail!("usage: pulsedagd {FLAG} LOCAL_PIN_JSON SIGNED_PROFILE_JSON [HISTORY_JSON EXPECTED_TIP]"),
+        _ => bail!("{USAGE}"),
     };
     let local: LocalPin = read_document(Path::new(local_path), MAX_DOCUMENT_BYTES)?;
     let signed: SignedProfile = read_document(Path::new(signed_path), MAX_DOCUMENT_BYTES)?;
-    let binding = ChainBindingV3::new(&local.chain_id, digest("genesis", &local.genesis)?)?;
+    let binding = ChainBindingV3::new(local.chain_id.as_str(), digest("genesis", &local.genesis)?)?;
     let expected = StartupPin::new(
         binding,
         digest("algorithm digest", &local.algorithm_digest)?,

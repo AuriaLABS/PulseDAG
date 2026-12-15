@@ -129,5 +129,6 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("tip is absent"));
     assert!(!invalid_proof.status.success());
-    assert!(String::from_utf8_lossy(&invalid_proof.stderr).contains("validate PulseHash D=8 history"));
+    let error = String::from_utf8_lossy(&invalid_proof.stderr);
+    assert!(error.contains("validate PulseHash D=8 history"));
 }
