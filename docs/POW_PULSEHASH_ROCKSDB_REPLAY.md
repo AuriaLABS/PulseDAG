@@ -6,6 +6,12 @@ RocksDB database. Each profile has 32 post-genesis blocks. The matrix and
 SHAKE256-24 study algorithms each use distinct identities for integer and
 64-bit fractional work. Each profile also runs a competing-spend history.
 
+The first eight histories use D=2. Slots 8 and 9 in the zero-based exchange
+add the [D=8 matrix Q64 pair](fixtures/pulsehash_v1_1_mixed_d8.json).
+These share a chain identity, so the negative controls use the D=2 matrix
+Q64 histories at indices 1 and 5 respectively. The retarget divisor comes
+from the local fixture selection throughout replay and branch changes.
+
 ## Competing spends
 
 Slots 5 and 6 independently spend the same synthetic opening output. Slot 7
@@ -50,12 +56,12 @@ score.
 
 | Control | Expected rejection |
 | --- | --- |
-| Open with another precision profile's seal | Foreign database identity |
+| Open with another work profile's seal | Foreign database identity |
 | Request generation 32 from the generation-16 store | Suffix is uncommitted |
 | Delete one committed block while retaining generation 32 | Incomplete suffix |
 | Modify the persisted snapshot | Signed digest mismatch |
 | Modify the persisted ML-DSA component | Hybrid signature verification |
-| Substitute a block from another precision profile | Envelope identity check |
+| Substitute a block from another work profile | Envelope identity check |
 
 All changes are exercised in disposable unit-test code. The checked-in payloads
 still require the complete signed prefix and its external opening view. The
@@ -80,12 +86,12 @@ python3 scripts/test_pulsehash_rocksdb.py
 ```
 
 The runner invokes the core and storage test binaries in sequence, checks that
-all eight histories ran at each step and removes the temporary databases when
+all ten histories ran at each step and removes the temporary databases when
 it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.
 
 ## Late competing branch after restart
 
-For each of the four original histories, the restored core test constructs
+For each of the five non-conflict histories, the restored core test constructs
 two additional signed blocks descending from slot 9. They arrive after
 checkpoint verification. The child alone must fail ancestry checks and
 the pair must validate against the retained slot 9 state. Applying the pair
