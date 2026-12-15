@@ -159,6 +159,8 @@ jobs:
           cargo test --locked -p pulsedagd --features pulsehash-study \
             --test pulsehash_startup_check \
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
+          grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
+            ci-evidence/pulsehash/daemon-startup.txt
 
       - name: Offline RPC and miner D=8 round trip
         run: |

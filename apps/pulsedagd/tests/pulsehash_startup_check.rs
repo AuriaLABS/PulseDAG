@@ -315,3 +315,104 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         assert!(String::from_utf8_lossy(&output.stderr).contains(error));
     }
 }
+
+#[test]
+fn pulsehash_snapshot_jobs_expire_when_only_generation_changes() {
+    let rows: Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_mixed_d8.json"
+    ))
+    .unwrap();
+    let chain = rows[0]["chain"].as_str().unwrap();
+    let genesis = rows[0]["genesis"].as_str().unwrap();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_mining_merge_d8.json"
+    ))
+    .unwrap();
+    let old_pin: [u8; 32] = hex::decode(fixture["parents_history_commitment"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    // Python hashlib SHA3-256 over the same sorted IDs, with generation 5.
+    let new_pin: [u8; 32] =
+        hex::decode("eb04e7cbf738fe9f0e529e9b16add6ebdf39aae930793617fbc9a4a7a141d895")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "pulsedagd-pulsehash-job-generation-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    let mut options = Options::default();
+    options.create_if_missing(true);
+    let mut sync = WriteOptions::default();
+    sync.set_sync(true);
+    let parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
+    let sibling = fixture["sibling"].clone();
+    let commit = |generation, headers| {
+        let db = DB::open(&options, &dir).unwrap();
+        let genesis: Value = serde_json::from_str(GENESIS_HEADER).unwrap();
+        let record = json!({
+            "generation": generation, "tip": PARENT, "genesis": genesis, "headers": headers
+        });
+        db.put_opt(
+            "pulsehash-study-history-v1",
+            serde_json::to_vec(&record).unwrap(),
+            &sync,
+        )
+        .unwrap();
+    };
+    let read = |generation, pin: &[u8; 32]| {
+        PulseHashD8RpcHistory::from_rocksdb_pinned(
+            &dir,
+            generation,
+            chain,
+            genesis,
+            PARENT,
+            pin,
+        )
+        .unwrap()
+    };
+
+    commit(4, vec![parent.clone(), sibling.clone()]);
+    let unpinned = PulseHashD8RpcHistory::from_rocksdb(&dir, 4, chain, genesis, PARENT).unwrap();
+    let header: BlockHeaderV3 = serde_json::from_value(fixture["merge"].clone()).unwrap();
+    assert!(unpinned.prepare_snapshot_job(&header).is_err());
+    let before = read(4, &old_pin);
+    let job = before.prepare_snapshot_job(&header).unwrap();
+    let mut solved = header.clone();
+    solved.nonce = fixture["merge_nonce"].as_u64().unwrap();
+    assert!(before
+        .accepts_snapshot_submission(&job, chain, &solved)
+        .unwrap());
+    assert!(unpinned
+        .accepts_snapshot_submission(&job, chain, &solved)
+        .is_err());
+    assert!(!before
+        .accepts_snapshot_submission(&job, "foreign", &solved)
+        .unwrap());
+    let mut changed = solved.clone();
+    changed.timestamp_ns += 1;
+    assert!(!before
+        .accepts_snapshot_submission(&job, chain, &changed)
+        .unwrap());
+
+    commit(4, vec![sibling.clone(), parent.clone()]);
+    let reordered = read(4, &old_pin);
+    assert!(reordered
+        .accepts_snapshot_submission(&job, chain, &solved)
+        .unwrap());
+
+    // Identical tip, headers, target and solution. Only the generation advances.
+    commit(5, vec![parent, sibling]);
+    let current = read(5, &new_pin);
+    assert!(!current
+        .accepts_snapshot_submission(&job, chain, &solved)
+        .unwrap());
+    let renewed = current.prepare_snapshot_job(&header).unwrap();
+    assert!(current
+        .accepts_snapshot_submission(&renewed, chain, &solved)
+        .unwrap());
+    fs::remove_dir_all(&dir).unwrap();
+}
