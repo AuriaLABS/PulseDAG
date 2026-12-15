@@ -14,3 +14,7 @@ libp2p = { version = "=0.57.1", default-features = false, features = ["tokio", "
 ed25519-dalek = "=3.0.0"
 hex = "0.4"
 tempfile = "3"
+
+[lints.rust]
+# `fuzzing` is set by cargo-fuzz for the isolated fuzz workspace (fuzz/).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
