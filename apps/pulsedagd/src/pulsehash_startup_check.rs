@@ -73,7 +73,9 @@ fn digest(field: &str, value: &str) -> Result<[u8; 32]> {
 pub fn run(args: &[String]) -> Result<()> {
     let (local_path, signed_path, history) = match args {
         [flag, local, signed] if flag == FLAG => (local, signed, None),
-        [flag, local, signed, history, tip] if flag == FLAG => (local, signed, Some((history, tip))),
+        [flag, local, signed, history, tip] if flag == FLAG => {
+            (local, signed, Some((history, tip)))
+        }
         _ => bail!("{USAGE}"),
     };
     let local: LocalPin = read_document(Path::new(local_path), MAX_DOCUMENT_BYTES)?;
@@ -139,9 +141,13 @@ pub fn run(args: &[String]) -> Result<()> {
 fn check_history(path: &Path, tip: &String) -> Result<u32> {
     let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
     let profile = CpuProfile::new(D8_CHAIN)?;
-    let evaluation =
-        derive_pulsehash_d8_ghostdag_study(&profile, D8_GENESIS, &history.genesis, &history.headers)
-            .context("validate PulseHash D=8 history")?;
+    let evaluation = derive_pulsehash_d8_ghostdag_study(
+        &profile,
+        D8_GENESIS,
+        &history.genesis,
+        &history.headers,
+    )
+    .context("validate PulseHash D=8 history")?;
     let genesis = D8_GENESIS.to_owned();
     let mut headers = BTreeMap::from([(genesis.clone(), history.genesis)]);
     for header in history.headers {

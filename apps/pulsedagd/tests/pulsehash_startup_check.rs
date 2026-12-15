@@ -92,7 +92,11 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
         parent["nonce"] = json!(nonce);
         let history = json!({"genesis": genesis, "headers": [parent]});
-        fs::write(dir.join("history.json"), serde_json::to_vec(&history).unwrap()).unwrap();
+        fs::write(
+            dir.join("history.json"),
+            serde_json::to_vec(&history).unwrap(),
+        )
+        .unwrap();
     };
     write_history(0);
     let restored = check(&dir, &history_args);
