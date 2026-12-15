@@ -11,6 +11,7 @@ use axum::{
 };
 use pulsedag_core::{
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
+    native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
     pow_v3::pulsehash_cpu_study::CpuProfile,
     retarget_context_v3::{
         expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns, V3SelectedParentWindowError,
@@ -99,20 +100,27 @@ async fn pulsehash_d8_rpc_study() {
     let genesis = GENESIS.to_owned();
     let parent = PARENT.to_owned();
     let parent_header: BlockHeaderV3 = serde_json::from_str(PARENT_HEADER).unwrap();
+    let genesis_header = serde_json::from_str(GENESIS_HEADER).unwrap();
     let headers = BTreeMap::from([
-        (
-            genesis.clone(),
-            serde_json::from_str(GENESIS_HEADER).unwrap(),
-        ),
+        (genesis.clone(), genesis_header),
         (parent.clone(), parent_header.clone()),
     ]);
-    let selections = BTreeMap::from([
-        (genesis.clone(), None),
-        (parent.clone(), Some(genesis.clone())),
-    ]);
+    let profile = CpuProfile::new(CHAIN).unwrap();
+    let evaluation = derive_pulsehash_d8_ghostdag_study(
+        &profile,
+        &genesis,
+        &headers[&genesis],
+        std::slice::from_ref(&parent_header),
+    )
+    .unwrap();
+    let selections = evaluation
+        .blocks
+        .into_iter()
+        .map(|(id, metadata)| (id, metadata.selected_parent))
+        .collect();
 
     let mut study = Study {
-        profile: CpuProfile::new(CHAIN).unwrap(),
+        profile,
         current: Work {
             chain_id: CHAIN.to_owned(),
             header,
@@ -140,6 +148,13 @@ async fn pulsehash_d8_rpc_study() {
     // under KHeavyHash. Re-key the changed header to isolate its proof check.
     let mut wrong_pow = parent_header;
     wrong_pow.nonce = 1;
+    assert!(derive_pulsehash_d8_ghostdag_study(
+        &study.profile,
+        &genesis,
+        &study.headers[&genesis],
+        std::slice::from_ref(&wrong_pow),
+    )
+    .is_err());
     let wrong_hash = compute_block_hash_v3(&wrong_pow, CHAIN).unwrap();
     let wrong_headers = BTreeMap::from([
         (genesis.clone(), study.headers[&genesis].clone()),
