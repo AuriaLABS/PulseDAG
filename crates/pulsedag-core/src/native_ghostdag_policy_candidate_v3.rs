@@ -1,6 +1,6 @@
 //! Dormant native-v3 GHOSTDAG policy *candidate*, for reproducible study ONLY.
 //!
-//! Consumes a fully genesis-bound, KHeavyHash-authenticated parent-DAG and
+//! Consumes a fully genesis-bound, proof-authenticated parent DAG and
 //! derives selected-parent, greedy K-cluster blue/red, inclusive blue-work and
 //! score from immutable headers. Rules are PROPOSED (#1309), not frozen.
 //! No mining, P2P, rewards, UTXO, contract execution or activation calls this.
@@ -272,8 +272,7 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
     )
 }
 
-// Private scoring step. The only non-test caller authenticates the complete DAG
-// above and always supplies the original integer rule. No engine selection here.
+// Private scoring step shared by dormant adapters after header authentication.
 fn score_ordered(
     frozen_genesis_hash: &str,
     headers: &BTreeMap<BlockId, BlockHeaderV3>,
@@ -447,6 +446,11 @@ fn score_ordered(
 
 #[cfg(test)]
 mod pow_pulsehash_v1_fork_study;
+
+#[cfg(any(test, feature = "pulsehash-study"))]
+mod pulsehash_replay;
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_replay::derive_pulsehash_d8_ghostdag_study;
 
 #[cfg(test)]
 mod tests {
