@@ -19,7 +19,7 @@ const USAGE: &str = concat!(
     "usage: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
     "[HISTORY_JSON EXPECTED_TIP] or ",
     "pulsedagd --check-pulsehash-rocksdb LOCAL_PIN_JSON SIGNED_PROFILE_JSON DB EXPECTED_TIP ",
-    "GENERATION [TEMPLATE_JSON]"
+    "GENERATION [TEMPLATE_JSON HISTORY_COMMITMENT]"
 );
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
@@ -77,17 +77,16 @@ pub fn run(args: &[String]) -> Result<()> {
         [flag, local, signed, history, tip] if flag == FLAG => {
             (local, signed, Some((history, tip, None, None)))
         }
-        [flag, local, signed, db, tip, generation, template @ ..]
-            if flag == ROCKSDB_FLAG && template.len() <= 1 =>
-        {
+        [flag, local, signed, db, tip, generation, template @ ..] if flag == ROCKSDB_FLAG => {
             let generation = generation
                 .parse::<u64>()
                 .context("invalid expected generation")?;
-            (
-                local,
-                signed,
-                Some((db, tip, Some(generation), template.first())),
-            )
+            let template = match template {
+                [] => None,
+                [path, commitment] => Some((path, digest("history commitment", commitment)?)),
+                _ => bail!("{USAGE}"),
+            };
+            (local, signed, Some((db, tip, Some(generation), template)))
         }
         _ => bail!("{USAGE}"),
     };
@@ -127,15 +126,25 @@ pub fn run(args: &[String]) -> Result<()> {
             bail!("history check requires the pinned matrix Q64 D=8 study profile");
         }
         let path = Path::new(path);
-        let history = match generation {
-            Some(expected_generation) => PulseHashD8RpcHistory::from_rocksdb(
+        let history = match (generation, &template) {
+            (Some(expected_generation), Some((_, commitment))) => {
+                PulseHashD8RpcHistory::from_rocksdb_pinned(
+                    path,
+                    expected_generation,
+                    D8_CHAIN,
+                    D8_GENESIS,
+                    tip,
+                    commitment,
+                )
+            }
+            (Some(expected_generation), None) => PulseHashD8RpcHistory::from_rocksdb(
                 path,
                 expected_generation,
                 D8_CHAIN,
                 D8_GENESIS,
                 tip,
             ),
-            None => {
+            (None, _) => {
                 let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
                 PulseHashD8RpcHistory::from_headers(
                     D8_CHAIN,
@@ -157,11 +166,12 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(generation) = generation {
             result["generation"] = serde_json::json!(generation);
         }
-        if let Some(template_path) = template {
+        if let Some((template_path, commitment)) = template {
             let proposed = read_document(Path::new(template_path), MAX_DOCUMENT_BYTES)?;
             let header = history
                 .build_template(proposed)
                 .map_err(|error| anyhow!("{error}"))?;
+            result["history_commitment"] = serde_json::json!(hex::encode(commitment));
             result["template"] = serde_json::to_value(header)?;
         }
         println!("{result}");

@@ -11,6 +11,7 @@ use pulsedag_core::{
     retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
 };
 use pulsedag_storage::read_pulsehash_study_history;
+use sha3::{Digest, Sha3_256};
 
 /// Verified header history for an offline RPC mining job. The caller supplies
 /// the locally trusted study identity and expected tip.
@@ -34,6 +35,49 @@ impl PulseHashD8RpcHistory {
     ) -> Result<Self, String> {
         let snapshot = read_pulsehash_study_history(path, expected_generation, tip)?;
         Self::from_headers(chain_id, genesis, tip, snapshot.genesis, snapshot.headers)
+    }
+
+    /// Verify the complete header set against a locally trusted history commitment.
+    /// The caller must provision the commitment from the same source as generation and tip.
+    pub fn from_rocksdb_pinned(
+        path: &Path,
+        expected_generation: u64,
+        chain_id: &str,
+        genesis: &str,
+        tip: &str,
+        expected_commitment: &[u8; 32],
+    ) -> Result<Self, String> {
+        let history = Self::from_rocksdb(path, expected_generation, chain_id, genesis, tip)?;
+        if history.history_commitment(expected_generation)? != *expected_commitment {
+            return Err("unexpected PulseHash study history commitment".to_owned());
+        }
+        Ok(history)
+    }
+
+    fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
+        let chain = self.profile.chain_id();
+        let mut hashes = self
+            .headers
+            .iter()
+            .map(|header| compute_block_hash_v3(header, chain))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        hashes.sort_unstable();
+
+        // The domain versions the D=8 study and this commitment format. The
+        // genesis, tip and header IDs are fixed-width lowercase ASCII hex.
+        let mut hasher = Sha3_256::new();
+        hasher.update(b"PulseDAG/PulseHash-D8/history-study/v1\0");
+        hasher.update((chain.len() as u32).to_le_bytes());
+        hasher.update(chain.as_bytes());
+        hasher.update(self.genesis.as_bytes());
+        hasher.update(generation.to_le_bytes());
+        hasher.update(self.tip.as_bytes());
+        hasher.update((hashes.len() as u32).to_le_bytes());
+        for hash in hashes {
+            hasher.update(hash.as_bytes());
+        }
+        Ok(hasher.finalize().into())
     }
 
     pub fn from_headers(

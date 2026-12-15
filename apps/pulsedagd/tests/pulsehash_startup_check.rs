@@ -170,6 +170,8 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     ))
     .unwrap();
     let merge_id = merge_fixture["merge_id"].as_str().unwrap();
+    let parents_commitment = merge_fixture["parents_history_commitment"].as_str().unwrap();
+    let merge_commitment = merge_fixture["merge_history_commitment"].as_str().unwrap();
     let sibling = merge_fixture["sibling"].clone();
     commit_history(4, PARENT, vec![sibling.clone(), parent.clone()]);
     let mut proposed = merge_fixture["merge"].clone();
@@ -181,21 +183,57 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         serde_json::to_vec(&proposed).unwrap(),
     )
     .unwrap();
-    let check_template = |tip: &str, generation: &str| {
+    let check_template = |tip: &str, generation: &str, commitment: &str| {
         check_command(
             &dir,
             "--check-pulsehash-rocksdb",
-            &["history-db", tip, generation, "template.json"],
+            &["history-db", tip, generation, "template.json", commitment],
         )
     };
-    let template = check_template(PARENT, "4");
+    let unpinned_template = check_command(
+        &dir,
+        "--check-pulsehash-rocksdb",
+        &["history-db", PARENT, "4", "template.json"],
+    );
+    let template = check_template(PARENT, "4", parents_commitment);
     assert!(template.status.success(), "{template:?}");
     let result: Value = serde_json::from_slice(&template.stdout).unwrap();
     assert_eq!(result["generation"], json!(4));
+    assert_eq!(result["history_commitment"], parents_commitment);
     assert_eq!(result["template"], merge_fixture["merge"]);
 
-    let recovered =
-        PulseHashD8RpcHistory::from_rocksdb(&db_path, 4, chain, genesis, PARENT).unwrap();
+    // Keep generation and tip fixed while replacing the sibling with a
+    // different valid header. The ordinary history check still passes.
+    commit_history(
+        4,
+        PARENT,
+        vec![parent.clone(), serde_json::to_value(&solved).unwrap()],
+    );
+    let valid_other_history = check_db(PARENT, "4");
+    assert!(
+        valid_other_history.status.success(),
+        "{valid_other_history:?}"
+    );
+    let replaced_sibling = check_template(PARENT, "4", parents_commitment);
+
+    commit_history(4, PARENT, vec![parent.clone(), sibling.clone()]);
+    let reordered = check_template(PARENT, "4", parents_commitment);
+    assert!(reordered.status.success(), "{reordered:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reordered.stdout).unwrap(),
+        result
+    );
+
+    let expected_commitment = hex::decode(parents_commitment).unwrap().try_into().unwrap();
+    let recovered = PulseHashD8RpcHistory::from_rocksdb_pinned(
+        &db_path,
+        4,
+        chain,
+        genesis,
+        PARENT,
+        &expected_commitment,
+    )
+    .unwrap();
     let template: BlockHeaderV3 = serde_json::from_value(result["template"].clone()).unwrap();
     let job = recovered.prepare_job(&template).unwrap();
     let mut solved_merge = template;
@@ -213,8 +251,8 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     );
     let reopened_merge = check_db(merge_id, "5");
     assert!(reopened_merge.status.success(), "{reopened_merge:?}");
-    let old_merge_generation = check_template(PARENT, "4");
-    let stale_merge_template = check_template(merge_id, "5");
+    let old_merge_generation = check_template(PARENT, "4", parents_commitment);
+    let stale_merge_template = check_template(merge_id, "5", merge_commitment);
 
     let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
     let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
@@ -254,6 +292,8 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert_eq!(disk["expected_tip"], result["expected_tip"]);
     assert_eq!(disk["next_difficulty_bits"], result["next_difficulty_bits"]);
     for (output, error) in [
+        (unpinned_template, "HISTORY_COMMITMENT"),
+        (replaced_sibling, "unexpected PulseHash study history commitment"),
         (wrong_tip, "unexpected PulseHash study tip"),
         (stale_generation, "unexpected PulseHash study generation"),
         (corrupt_disk, "validate PulseHash D=8 history"),
