@@ -75,8 +75,9 @@ signers. Node/miner RPC and wallet process wiring remain to be tested.
 
 The opt-in v3 D=8 retarget function consumes a verified newest-first
 selected-parent window. The signed DAG replay and the offline RPC router use
-the same Rust arithmetic. The router derives the target from its local window
-before checking a submitted solution. At a 250 ms observed interval from
+the same Rust arithmetic. The router rebuilds the selected-parent window from locally pinned v3 headers
+and selection metadata, checks each ancestor proof and checks the genesis if
+reached. Only then does it derive the target and check a submitted solution. At a 250 ms observed interval from
 `0x207fffff`, the pinned next target is `0x2071c778` for D=8 and
 `0x20666665` for D=2. The independent Python retarget and header oracles pin
 the D=8 result. Live GHOSTDAG history wiring remains open.
