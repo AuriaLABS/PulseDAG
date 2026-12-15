@@ -50,10 +50,7 @@ async fn template(State(study): State<Arc<Study>>) -> Json<Work> {
 
 async fn submit(State(study): State<Arc<Study>>, Json(solved): Json<Work>) -> StatusCode {
     let current = &study.current.header;
-    let job = study
-        .history
-        .prepare_job(current)
-        .expect("trusted fixture");
+    let job = study.history.prepare_job(current).expect("trusted fixture");
     if job.accepts_submission(&solved.chain_id, &solved.header) {
         StatusCode::NO_CONTENT
     } else {

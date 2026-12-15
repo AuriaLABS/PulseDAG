@@ -46,7 +46,8 @@ impl PulseHashD8RpcHistory {
         let tip = tip.to_owned();
         let mut headers = BTreeMap::from([(genesis.clone(), genesis_header)]);
         for header in input {
-            let hash = compute_block_hash_v3(&header, chain_id).map_err(|error| error.to_string())?;
+            let hash =
+                compute_block_hash_v3(&header, chain_id).map_err(|error| error.to_string())?;
             headers.insert(hash, header);
         }
         let tip_header = headers
