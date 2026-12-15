@@ -43,6 +43,8 @@ jobs:
             max_len: 4096
           - target: getblock_candidate
             max_len: 2097152
+          - target: p2p_dispatch
+            max_len: 65536
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-06-15
       MINUTES: ${{ github.event.inputs.minutes || '30' }}
