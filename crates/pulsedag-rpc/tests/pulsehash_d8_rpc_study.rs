@@ -100,7 +100,10 @@ async fn pulsehash_d8_rpc_study() {
     let parent = PARENT.to_owned();
     let parent_header: BlockHeaderV3 = serde_json::from_str(PARENT_HEADER).unwrap();
     let headers = BTreeMap::from([
-        (genesis.clone(), serde_json::from_str(GENESIS_HEADER).unwrap()),
+        (
+            genesis.clone(),
+            serde_json::from_str(GENESIS_HEADER).unwrap(),
+        ),
         (parent.clone(), parent_header.clone()),
     ]);
     let selections = BTreeMap::from([
