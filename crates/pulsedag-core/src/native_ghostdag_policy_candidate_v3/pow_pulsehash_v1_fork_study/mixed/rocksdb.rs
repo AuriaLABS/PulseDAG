@@ -32,8 +32,8 @@ fn export_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
         fs::write(path.join(format!("block-{}", index + 1)), bytes).unwrap();
     }
     println!(
-        "PASS fixture export control={} precision={}",
-        case.control, case.precision
+        "PASS fixture export divisor={} control={} precision={}",
+        local.divisor, case.control, case.precision
     );
 }
 
@@ -102,12 +102,13 @@ fn check_late_merge(local: &Local, prefix: &[BlockEnvelopeV3], next: &BlockEnvel
     // Deliver child before parent. The missing parent must prevent scoring.
     let mut input: Vec<_> = prefix.iter().map(|b| b.header.clone()).collect();
     input.push(late[1].header.clone());
-    let precision = u32::from(local.precision);
     let study = &local.study;
-    assert_eq!(study.replay(&input, precision), Err("missing parent"));
+    let precision = u32::from(local.precision);
+    let replay = |rows: &[_]| study.replay_with_divisor(rows, precision, local.divisor);
+    assert_eq!(replay(&input), Err("missing parent"));
     input.push(late[0].header.clone());
     input.push(merge.header.clone());
-    let trial = study.replay(&input, precision).unwrap();
+    let trial = replay(&input).unwrap();
     let meta = &trial.blocks[&merge.hash];
     assert_eq!(meta.selected_parent.as_ref(), Some(&prefix[15].hash));
     assert_eq!(meta.blue_score, merge.header.blue_score);
@@ -196,9 +197,10 @@ fn check_switch(local: &Local, recovered: &[BlockEnvelopeV3]) {
     }
     let mut input: Vec<_> = rows.iter().map(|b| b.header.clone()).collect();
     let precision = u32::from(local.precision);
-    let trial = study.replay(&input, precision).unwrap();
+    let replay = |rows: &[_]| study.replay_with_divisor(rows, precision, local.divisor);
+    let trial = replay(&input).unwrap();
     input.reverse();
-    assert_eq!(study.replay(&input, precision).unwrap(), trial);
+    assert_eq!(replay(&input).unwrap(), trial);
     let meta = &trial.blocks[&merge.hash];
     assert_eq!(meta.selected_parent.as_ref(), Some(new));
     assert_eq!(meta.blue_score, merge.header.blue_score);
@@ -264,8 +266,8 @@ fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
     combined[16] = serde_json::from_slice(&foreign).unwrap();
     assert_eq!(verify(local, &combined), Err("envelope"));
     println!(
-        "PASS disk replay control={} precision={} tip={} order={} state={}",
-        case.control, case.precision, case.tip, case.final_order, case.state
+        "PASS disk replay divisor={} control={} precision={} tip={} order={} state={}",
+        local.divisor, case.control, case.precision, case.tip, case.final_order, case.state
     );
 }
 
@@ -276,12 +278,14 @@ fn pulsehash_rocksdb_fixture_exchange() {
     let path = Path::new(&path);
     let phase = std::env::var("PULSEHASH_ROCKSDB_PHASE").unwrap();
     let stage = path.join(&phase);
-    for (index, case) in cases().iter().chain(conflicts().iter()).enumerate() {
-        let (local, blocks) = build(case);
+    let baseline = cases().into_iter().chain(conflicts()).map(|case| (case, 2));
+    let candidate = d8_cases().into_iter().map(|case| (case, 8));
+    for (index, (case, divisor)) in baseline.chain(candidate).enumerate() {
+        let (local, blocks) = build_with_divisor(&case, divisor);
         let fixture = stage.join(index.to_string());
         match phase.as_str() {
-            "source" => export_case(&fixture, case, &local, &blocks),
-            "restored" => replay_case(&fixture, case, &local, &blocks),
+            "source" => export_case(&fixture, &case, &local, &blocks),
+            "restored" => replay_case(&fixture, &case, &local, &blocks),
             _ => panic!("unknown RocksDB study phase"),
         }
     }
