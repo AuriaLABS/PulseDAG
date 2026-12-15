@@ -169,12 +169,19 @@ fn pulsehash_rocksdb_restart_exchange() {
     let output = directory.join("restored");
     let journals = directory.join("journals");
     fs::create_dir(&journals).unwrap();
-    for index in 0..8 {
+    for index in 0..10 {
         let name = index.to_string();
         let source = input.join(&name);
         let restored = output.join(&name);
         fs::create_dir(&restored).unwrap();
-        let foreign = input.join((index ^ 1).to_string());
+        // Both D=8 histories share one seal. Substitute the corresponding
+        // matrix Q64 D=2 history to isolate the retarget policy change.
+        let other = match index {
+            8 => 1,
+            9 => 5,
+            _ => index ^ 1,
+        };
+        let foreign = input.join(other.to_string());
         let foreign_seal = fs::read(foreign.join(SEAL)).unwrap();
         let seal = fs::read(source.join(SEAL)).unwrap();
         assert_ne!(seal, foreign_seal);
