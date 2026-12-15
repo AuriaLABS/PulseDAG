@@ -170,7 +170,9 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     ))
     .unwrap();
     let merge_id = merge_fixture["merge_id"].as_str().unwrap();
-    let parents_commitment = merge_fixture["parents_history_commitment"].as_str().unwrap();
+    let parents_commitment = merge_fixture["parents_history_commitment"]
+        .as_str()
+        .unwrap();
     let merge_commitment = merge_fixture["merge_history_commitment"].as_str().unwrap();
     let sibling = merge_fixture["sibling"].clone();
     commit_history(4, PARENT, vec![sibling.clone(), parent.clone()]);
@@ -293,7 +295,10 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     assert_eq!(disk["next_difficulty_bits"], result["next_difficulty_bits"]);
     for (output, error) in [
         (unpinned_template, "HISTORY_COMMITMENT"),
-        (replaced_sibling, "unexpected PulseHash study history commitment"),
+        (
+            replaced_sibling,
+            "unexpected PulseHash study history commitment",
+        ),
         (wrong_tip, "unexpected PulseHash study tip"),
         (stale_generation, "unexpected PulseHash study generation"),
         (corrupt_disk, "validate PulseHash D=8 history"),
