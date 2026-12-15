@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, path::Path};
 
 use pulsedag_core::{
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
-    native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
+    native_ghostdag_policy_candidate_v3::{
+        derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,
+    },
     pow_v3::pulsehash_cpu_study::{CpuJob, CpuProfile},
     retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
 };
@@ -15,6 +17,9 @@ use pulsedag_storage::read_pulsehash_study_history;
 pub struct PulseHashD8RpcHistory {
     profile: CpuProfile,
     tip: String,
+    genesis: String,
+    genesis_header: BlockHeaderV3,
+    headers: Vec<BlockHeaderV3>,
     tip_header: BlockHeaderV3,
     expected_bits: u32,
 }
@@ -44,11 +49,11 @@ impl PulseHashD8RpcHistory {
                 .map_err(|error| format!("validate PulseHash D=8 history: {error}"))?;
         let genesis = genesis.to_owned();
         let tip = tip.to_owned();
-        let mut headers = BTreeMap::from([(genesis.clone(), genesis_header)]);
-        for header in input {
+        let mut headers = BTreeMap::from([(genesis.clone(), genesis_header.clone())]);
+        for header in &input {
             let hash =
-                compute_block_hash_v3(&header, chain_id).map_err(|error| error.to_string())?;
-            headers.insert(hash, header);
+                compute_block_hash_v3(header, chain_id).map_err(|error| error.to_string())?;
+            headers.insert(hash, header.clone());
         }
         let tip_header = headers
             .get(&tip)
@@ -70,6 +75,9 @@ impl PulseHashD8RpcHistory {
         Ok(Self {
             profile,
             tip,
+            genesis,
+            genesis_header,
+            headers: input,
             tip_header,
             expected_bits,
         })
@@ -79,9 +87,25 @@ impl PulseHashD8RpcHistory {
         self.expected_bits
     }
 
-    /// Build a job for a single child of the externally pinned tip. The replay
-    /// above can validate a multiparent history.
+    /// Build a job whose selected parent matches the externally pinned tip.
     pub fn prepare_job(&self, header: &BlockHeaderV3) -> Result<CpuJob<'_>, String> {
+        if header.parents.len() > 1 {
+            let preview = preview_pulsehash_d8_template_study(
+                &self.profile,
+                &self.genesis,
+                &self.genesis_header,
+                &self.headers,
+                header,
+            )
+            .map_err(|error| error.to_string())?;
+            if preview.selected_parent != self.tip || preview.blue_score != header.blue_score {
+                return Err("PulseHash merge job differs from the verified tip or score".to_owned());
+            }
+            return self
+                .profile
+                .prepare(header, preview.expected_bits)
+                .map_err(|error| error.to_string());
+        }
         if header.parents.as_slice() != std::slice::from_ref(&self.tip)
             || Some(header.height) != self.tip_header.height.checked_add(1)
             || Some(header.blue_score) != self.tip_header.blue_score.checked_add(1)

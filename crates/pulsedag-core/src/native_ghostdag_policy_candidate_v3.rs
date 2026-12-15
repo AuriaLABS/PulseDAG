@@ -280,6 +280,17 @@ fn score_ordered(
     trial_k: usize,
     credit: impl Fn(u32) -> Result<CandidateWork512, PulseError>,
 ) -> Result<CandidateGhostdagEvaluation, PulseError> {
+    score_ordered_inner(frozen_genesis_hash, headers, ordered, trial_k, credit, None)
+}
+
+fn score_ordered_inner(
+    frozen_genesis_hash: &str,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    ordered: Vec<BlockId>,
+    trial_k: usize,
+    credit: impl Fn(u32) -> Result<CandidateWork512, PulseError>,
+    unmined_tip: Option<&str>,
+) -> Result<CandidateGhostdagEvaluation, PulseError> {
     let mut past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     let mut blue_past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     // Exact incomparable-blue counts per authenticated blue past. Carry these
@@ -408,12 +419,16 @@ fn score_ordered(
             .checked_add(1)
             .and_then(|v| v.checked_add(blues.len() as u64))
             .ok_or_else(|| invalid("blue score overflow"))?;
-        if h.blue_score != score {
+        let preview = unmined_tip == Some(block.as_str());
+        if !preview && h.blue_score != score {
             return Err(invalid(format!(
                 "committed blue score differs from independently derived candidate at {block}"
             )));
         }
-        let mut work = parent.blue_work.checked_add(credit(h.difficulty)?)?;
+        let mut work = parent.blue_work;
+        if !preview {
+            work = work.checked_add(credit(h.difficulty)?)?;
+        }
         for blue in &blues {
             work = work.checked_add(credit(headers[blue].difficulty)?)?;
         }
@@ -450,7 +465,9 @@ mod pow_pulsehash_v1_fork_study;
 #[cfg(any(test, feature = "pulsehash-study"))]
 mod pulsehash_replay;
 #[cfg(feature = "pulsehash-study")]
-pub use pulsehash_replay::derive_pulsehash_d8_ghostdag_study;
+pub use pulsehash_replay::{
+    derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study, PulseHashD8TemplateStudy,
+};
 
 #[cfg(test)]
 mod tests {

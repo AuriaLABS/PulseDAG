@@ -90,20 +90,7 @@ pub(super) fn replay(
         keys.push((h.height, id));
     }
     for h in input {
-        let mut height = 0;
-        if h.parents.is_empty() {
-            return Err("untrusted root");
-        }
-        for hash in &h.parents {
-            let parent = headers.get(hash).ok_or("missing parent")?;
-            if parent.timestamp_ns >= h.timestamp_ns {
-                return Err("time");
-            }
-            height = height.max(parent.height);
-        }
-        if height.checked_add(1) != Some(h.height) {
-            return Err("height");
-        }
+        check_position(h, &headers)?;
     }
     keys.sort_unstable();
     let ordered = keys.into_iter().map(|(_, id)| id).collect();
@@ -150,4 +137,99 @@ pub(super) fn replay(
         }
     }
     Ok(trial)
+}
+
+fn check_position(
+    header: &BlockHeaderV3,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+) -> Result<(), &'static str> {
+    if header.parents.is_empty() {
+        return Err("untrusted root");
+    }
+    let mut height = 0;
+    for hash in &header.parents {
+        let parent = headers.get(hash).ok_or("missing parent")?;
+        if parent.timestamp_ns >= header.timestamp_ns {
+            return Err("time");
+        }
+        height = height.max(parent.height);
+    }
+    if height.checked_add(1) != Some(header.height) {
+        return Err("height");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pulsehash-study")]
+pub struct PulseHashD8TemplateStudy {
+    pub selected_parent: BlockId,
+    pub blue_score: u64,
+    pub expected_bits: u32,
+}
+
+/// Derive the selected parent and difficulty for one unmined template.
+/// Authenticate every ancestor first and keep the preview out of that history.
+#[cfg(feature = "pulsehash-study")]
+pub fn preview_pulsehash_d8_template_study(
+    profile: &crate::pow_v3::pulsehash_cpu_study::CpuProfile,
+    genesis: &str,
+    genesis_header: &BlockHeaderV3,
+    input: &[BlockHeaderV3],
+    candidate: &BlockHeaderV3,
+) -> Result<PulseHashD8TemplateStudy, PulseError> {
+    use crate::{
+        header_v3::validate_block_header_v3_shape,
+        retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
+    };
+
+    let chain = profile.chain_id();
+    validate_block_header_v3_shape(candidate, chain)?;
+    let history = derive_pulsehash_d8_ghostdag_study(profile, genesis, genesis_header, input)?;
+    let genesis = genesis.to_owned();
+    let mut headers = BTreeMap::from([(genesis.clone(), genesis_header.clone())]);
+    for header in input {
+        headers.insert(compute_block_hash_v3(header, chain)?, header.clone());
+    }
+    check_position(candidate, &headers).map_err(invalid)?;
+    let mut ordered: Vec<_> = headers.keys().cloned().collect();
+    ordered.sort_unstable_by_key(|id| (headers[id].height, id.clone()));
+
+    // An empty ID cannot be referenced by valid headers. Append the preview
+    // last. Its own work and committed score cannot influence GHOSTDAG history.
+    let preview = String::new();
+    headers.insert(preview.clone(), candidate.clone());
+    ordered.push(preview.clone());
+    let trial = score_ordered_inner(
+        &genesis,
+        &headers,
+        ordered,
+        PULSEHASH_STUDY_K,
+        scaled_work,
+        Some(&preview),
+    )?;
+    let metadata = &trial.blocks[&preview];
+    let selected_parent = metadata
+        .selected_parent
+        .clone()
+        .ok_or_else(|| invalid("template has no selected parent"))?;
+    headers.remove(&preview);
+    let selected = history
+        .blocks
+        .into_iter()
+        .map(|(id, meta)| (id, meta.selected_parent))
+        .collect();
+    let expected_bits = expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
+        profile,
+        &genesis,
+        &selected_parent,
+        &headers,
+        &selected,
+    )
+    .map_err(|error| invalid(format!("D=8 template difficulty: {error:?}")))?
+    .expected_bits;
+    Ok(PulseHashD8TemplateStudy {
+        selected_parent,
+        blue_score: metadata.blue_score,
+        expected_bits,
+    })
 }

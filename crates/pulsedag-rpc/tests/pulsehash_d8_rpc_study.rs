@@ -218,3 +218,90 @@ async fn pulsehash_d8_rpc_study() {
         );
     }
 }
+
+#[tokio::test]
+async fn pulsehash_d8_multiparent_rpc_study() {
+    // Independent Python pins. Equal parent work selects the smaller hash.
+    // The older sibling gives a different D=8 target if wrongly selected.
+    const SIBLING: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000125000001,"difficulty":545259519,"nonce":1,"merkle_root":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
+    const MERGE: &str = r#"{"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec","b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":3,"height":2}"#;
+    const SIBLING_ID: &str = "b4a1773ed485e8048ca43fe80b6053c78a99e92b0145a073f714fcbd83a26308";
+    const MERGE_ID: &str = "d5811a27d7c64dc63f87f9686da7d847125dec82a9544a4db4b6cbe2c752b9ae";
+
+    let genesis: BlockHeaderV3 = serde_json::from_str(GENESIS_HEADER).unwrap();
+    let parent: BlockHeaderV3 = serde_json::from_str(PARENT_HEADER).unwrap();
+    let sibling: BlockHeaderV3 = serde_json::from_str(SIBLING).unwrap();
+    let header: BlockHeaderV3 = serde_json::from_str(MERGE).unwrap();
+    let history = PulseHashD8RpcHistory::from_headers(
+        CHAIN,
+        GENESIS,
+        PARENT,
+        genesis.clone(),
+        vec![sibling.clone(), parent.clone()],
+    )
+    .unwrap();
+    let wrong_tip = PulseHashD8RpcHistory::from_headers(
+        CHAIN,
+        GENESIS,
+        SIBLING_ID,
+        genesis.clone(),
+        vec![parent.clone(), sibling.clone()],
+    )
+    .unwrap();
+    assert_eq!(history.expected_bits(), 0x2071c778);
+    assert_eq!(wrong_tip.expected_bits(), 0x20666665);
+    assert!(wrong_tip.prepare_job(&header).is_err());
+    let mut wrong_bits = header.clone();
+    wrong_bits.difficulty = wrong_tip.expected_bits();
+    assert!(history.prepare_job(&wrong_bits).is_err());
+    let mut wrong_score = header.clone();
+    wrong_score.blue_score = 2;
+    assert!(history.prepare_job(&wrong_score).is_err());
+    let mut unknown_parent = header.clone();
+    unknown_parent.parents[1] = "ff".repeat(32);
+    assert!(history.prepare_job(&unknown_parent).is_err());
+    let mut redundant_parent = header.clone();
+    redundant_parent.parents.push(GENESIS.to_owned());
+    redundant_parent.parents.sort();
+    assert!(history.prepare_job(&redundant_parent).is_err());
+    assert!(history.prepare_job(&header).is_ok());
+
+    let study = Arc::new(Study {
+        history,
+        current: Work {
+            chain_id: CHAIN.to_owned(),
+            header,
+        },
+    });
+    let router = Router::new()
+        .route("/study/template", get(template))
+        .route("/study/submit", post(submit))
+        .with_state(study);
+    let response = router
+        .clone()
+        .oneshot(Request::get("/study/template").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let mut work: Work = serde_json::from_slice(&bytes).unwrap();
+    let profile = CpuProfile::new(CHAIN).unwrap();
+    let job = profile.prepare(&work.header, 0x2071c778).unwrap();
+    let partition = ProtocolNoncePartition::new(0, 1, 16).unwrap();
+    work.header.nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+    assert_eq!(work.header.nonce, 2);
+    assert_eq!(compute_block_hash_v3(&work.header, CHAIN).unwrap(), MERGE_ID);
+    assert_eq!(submit_status(&router, &work).await, StatusCode::NO_CONTENT);
+
+    let replay = derive_pulsehash_d8_ghostdag_study(
+        &profile,
+        GENESIS,
+        &genesis,
+        &[work.header, parent, sibling],
+    )
+    .unwrap();
+    let metadata = &replay.blocks[MERGE_ID];
+    assert_eq!(metadata.selected_parent.as_deref(), Some(PARENT));
+    assert_eq!(metadata.blue_score, 3);
+    assert_eq!(metadata.merge_blues, [SIBLING_ID.to_owned()]);
+}
