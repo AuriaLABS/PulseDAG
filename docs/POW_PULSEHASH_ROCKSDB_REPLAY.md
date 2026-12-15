@@ -12,6 +12,13 @@ These share a chain identity, so the negative controls use the D=2 matrix
 Q64 histories at indices 1 and 5 respectively. The retarget divisor comes
 from the local fixture selection throughout replay and branch changes.
 
+For D=8 the runner enables the core study feature. For each slot from 17
+through 32 it rebuilds selected parents using only earlier recovered headers,
+calls the same difficulty adapter as the offline RPC and checks the stored
+submission against a fresh CPU job. Missing tip selection must fail. This
+tests a linear suffix after a mixed DAG in an isolated database. It does
+not supply the live node with a trusted tip or a production storage format.
+
 ## Competing spends
 
 Slots 5 and 6 independently spend the same synthetic opening output. Slot 7

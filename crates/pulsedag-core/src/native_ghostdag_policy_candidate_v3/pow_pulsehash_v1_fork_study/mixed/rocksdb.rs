@@ -224,6 +224,49 @@ fn check_switch(local: &Local, recovered: &[BlockEnvelopeV3]) {
     println!("PASS selected switch {}", study.chain);
 }
 
+#[cfg(feature = "pulsehash-study")]
+fn check_recovered_jobs(local: &Local, blocks: &[BlockEnvelopeV3]) {
+    use crate::pow_v3::pulsehash_cpu_study::CpuProfile;
+    use crate::retarget_context_v3::{
+        expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns as retarget,
+        V3SelectedParentWindowError,
+    };
+
+    let study = &local.study;
+    let profile = CpuProfile::new(&study.chain).unwrap();
+    let mut headers = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
+    let mut input = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        // The fixed suffix is linear. Exclude the candidate and all future
+        // headers from the history used to price each successive job.
+        if index >= 16 {
+            let trial = study.replay_with_divisor(&input, 64, 8).unwrap();
+            let mut selected: BTreeMap<_, _> = trial
+                .blocks
+                .into_iter()
+                .map(|(id, meta)| (id, meta.selected_parent))
+                .collect();
+            let tip = &blocks[index - 1].hash;
+            assert_eq!(block.header.parents.as_slice(), std::slice::from_ref(tip));
+            let decision = retarget(&profile, &study.root, tip, &headers, &selected).unwrap();
+            assert_eq!(decision.expected_bits, block.header.difficulty);
+            let mut template = block.header.clone();
+            template.nonce = 0;
+            let job = profile.prepare(&template, decision.expected_bits).unwrap();
+            assert!(job.accepts_submission(&study.chain, &block.header));
+
+            selected.remove(tip);
+            assert!(matches!(
+                retarget(&profile, &study.root, tip, &headers, &selected),
+                Err(V3SelectedParentWindowError::MissingSelection(id)) if &id == tip
+            ));
+        }
+        headers.insert(block.hash.clone(), block.header.clone());
+        input.push(block.header.clone());
+    }
+    println!("PASS recovered D8 jobs 17..32 {}", blocks[31].hash);
+}
+
 fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV3]) {
     assert_eq!(fs::read_to_string(path.join("seal")).unwrap(), seal(case));
     let (mut claim, pin) = checkpoint(case, local);
@@ -258,6 +301,10 @@ fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
 
     let mut combined: Vec<BlockEnvelopeV3> = serde_json::from_slice(token.bytes()).unwrap();
     combined.extend(suffix.into_iter().rev());
+    #[cfg(feature = "pulsehash-study")]
+    if local.divisor == 8 {
+        check_recovered_jobs(local, &combined);
+    }
     if local.schedule == SPENDS {
         check_late_merge(local, &combined[..16], &combined[16]);
         check_switch(local, &combined);

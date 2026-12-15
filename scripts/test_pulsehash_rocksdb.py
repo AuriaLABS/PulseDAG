@@ -25,8 +25,9 @@ def main():
                 os.environ, PULSEHASH_ROCKSDB_EXCHANGE=directory,
                 PULSEHASH_ROCKSDB_PHASE=phase,
             )
+            features = ["--features", "pulsehash-study"] if package == "pulsedag-core" else []
             result = subprocess.run(
-                ["cargo", "test", "--locked", "-p", package, "--lib", test,
+                ["cargo", "test", "--locked", "-p", package, *features, "--lib", test,
                  "--", "--ignored", "--nocapture"],
                 cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
             )
@@ -38,6 +39,10 @@ def main():
                 if result.stdout.count(f"{marker} divisor=8 control=false precision=64") != 2:
                     raise RuntimeError(f"{phase} missing D=8 matrix Q64 histories")
             if phase == "restored":
+                jobs = [line for line in result.stdout.splitlines()
+                        if line.startswith("PASS recovered D8 jobs 17..32 ")]
+                if len(jobs) != 2 or len(set(jobs)) != 2:
+                    raise RuntimeError("expected both distinct D=8 recovered job sequences")
                 late = [line for line in result.stdout.splitlines() if line.startswith("PASS late conflict ")]
                 if len(late) != 5 or len(set(late)) != 5:
                     raise RuntimeError("expected five distinct late conflict profiles")
