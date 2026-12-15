@@ -13,6 +13,7 @@ on:
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"

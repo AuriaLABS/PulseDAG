@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [features]
-pulsehash-study = ["pulsedag-core/pulsehash-study", "pulsedag-miner/pulsehash-study"]
+pulsehash-study = ["pulsedag-core/pulsehash-study", "pulsedag-miner/pulsehash-study", "pulsedag-storage/pulsehash-study"]
 
 [dependencies]
 axum = "0.7"

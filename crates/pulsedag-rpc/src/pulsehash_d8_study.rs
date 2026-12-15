@@ -1,0 +1,95 @@
+//! Offline mining checks for the bounded matrix Q64 D=8 study.
+
+use std::{collections::BTreeMap, path::Path};
+
+use pulsedag_core::{
+    header_v3::{compute_block_hash_v3, BlockHeaderV3},
+    native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
+    pow_v3::pulsehash_cpu_study::{CpuJob, CpuProfile},
+    retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
+};
+use pulsedag_storage::read_pulsehash_study_history;
+
+/// Verified header history for an offline RPC mining job. The caller supplies
+/// the locally trusted study identity and expected tip.
+pub struct PulseHashD8RpcHistory {
+    profile: CpuProfile,
+    tip: String,
+    tip_header: BlockHeaderV3,
+    expected_bits: u32,
+}
+
+impl PulseHashD8RpcHistory {
+    pub fn from_rocksdb(
+        path: &Path,
+        expected_generation: u64,
+        chain_id: &str,
+        genesis: &str,
+        tip: &str,
+    ) -> Result<Self, String> {
+        let snapshot = read_pulsehash_study_history(path, expected_generation, tip)?;
+        Self::from_headers(chain_id, genesis, tip, snapshot.genesis, snapshot.headers)
+    }
+
+    pub fn from_headers(
+        chain_id: &str,
+        genesis: &str,
+        tip: &str,
+        genesis_header: BlockHeaderV3,
+        input: Vec<BlockHeaderV3>,
+    ) -> Result<Self, String> {
+        let profile = CpuProfile::new(chain_id).map_err(|error| error.to_string())?;
+        let evaluation =
+            derive_pulsehash_d8_ghostdag_study(&profile, genesis, &genesis_header, &input)
+                .map_err(|error| format!("validate PulseHash D=8 history: {error}"))?;
+        let genesis = genesis.to_owned();
+        let tip = tip.to_owned();
+        let mut headers = BTreeMap::from([(genesis.clone(), genesis_header)]);
+        for header in input {
+            let hash = compute_block_hash_v3(&header, chain_id).map_err(|error| error.to_string())?;
+            headers.insert(hash, header);
+        }
+        let tip_header = headers
+            .get(&tip)
+            .filter(|header| header.height != 0)
+            .cloned()
+            .ok_or_else(|| {
+                "expected non-genesis tip is absent from the validated history".to_owned()
+            })?;
+        let selected = evaluation
+            .blocks
+            .into_iter()
+            .map(|(id, meta)| (id, meta.selected_parent))
+            .collect();
+        let expected_bits = expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
+            &profile, &genesis, &tip, &headers, &selected,
+        )
+        .map_err(|error| format!("derive D=8 difficulty: {error:?}"))?
+        .expected_bits;
+        Ok(Self {
+            profile,
+            tip,
+            tip_header,
+            expected_bits,
+        })
+    }
+
+    pub fn expected_bits(&self) -> u32 {
+        self.expected_bits
+    }
+
+    /// Build a job for a single child of the externally pinned tip. The replay
+    /// above can validate a multiparent history.
+    pub fn prepare_job(&self, header: &BlockHeaderV3) -> Result<CpuJob<'_>, String> {
+        if header.parents.as_slice() != std::slice::from_ref(&self.tip)
+            || Some(header.height) != self.tip_header.height.checked_add(1)
+            || Some(header.blue_score) != self.tip_header.blue_score.checked_add(1)
+            || header.timestamp_ns <= self.tip_header.timestamp_ns
+        {
+            return Err("PulseHash study job must extend the verified tip".to_owned());
+        }
+        self.profile
+            .prepare(header, self.expected_bits)
+            .map_err(|error| error.to_string())
+    }
+}

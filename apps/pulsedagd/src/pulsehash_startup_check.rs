@@ -1,19 +1,16 @@
 //! Offline command for checking PulseHash startup identity before daemon startup.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{anyhow, bail, Context, Result};
 use pulsedag_core::{
-    header_v3::{compute_block_hash_v3, BlockHeaderV3},
+    header_v3::BlockHeaderV3,
     hybrid_authorization::HybridAuthSignature,
-    native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
-    pow_v3::pulsehash_cpu_study::CpuProfile,
     pqc::{decode_hybrid_public_key_v1, decode_hybrid_signature_v1},
     pulsehash_startup_study::StartupPin,
-    retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
     ChainBindingV3,
 };
-use pulsedag_storage::read_pulsehash_study_history;
+use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
 use serde::Deserialize;
 
 pub const FLAG: &str = "--check-pulsehash-startup";
@@ -123,24 +120,32 @@ pub fn run(args: &[String]) -> Result<()> {
             bail!("history check requires the pinned matrix Q64 D=8 study profile");
         }
         let path = Path::new(path);
-        let history: HeaderHistory = match generation {
-            Some(expected_generation) => {
-                let snapshot = read_pulsehash_study_history(path, expected_generation, tip)
-                    .map_err(|error| anyhow!("{error}"))?;
-                HeaderHistory {
-                    genesis: snapshot.genesis,
-                    headers: snapshot.headers,
-                }
+        let history = match generation {
+            Some(expected_generation) => PulseHashD8RpcHistory::from_rocksdb(
+                path,
+                expected_generation,
+                D8_CHAIN,
+                D8_GENESIS,
+                tip,
+            ),
+            None => {
+                let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
+                PulseHashD8RpcHistory::from_headers(
+                    D8_CHAIN,
+                    D8_GENESIS,
+                    tip,
+                    history.genesis,
+                    history.headers,
+                )
             }
-            None => read_document(path, MAX_HISTORY_BYTES)?,
-        };
-        let bits = check_history(history, tip)?;
+        }
+        .map_err(|error| anyhow!("{error}"))?;
         let mut result = serde_json::json!({
             "profile_authenticated": true,
             "chain_id": D8_CHAIN,
             "genesis": D8_GENESIS,
             "expected_tip": tip,
-            "next_difficulty_bits": bits,
+            "next_difficulty_bits": history.expected_bits(),
         });
         if let Some(generation) = generation {
             result["generation"] = serde_json::json!(generation);
@@ -158,33 +163,4 @@ pub fn run(args: &[String]) -> Result<()> {
         })
     );
     Ok(())
-}
-
-fn check_history(history: HeaderHistory, tip: &String) -> Result<u32> {
-    let profile = CpuProfile::new(D8_CHAIN)?;
-    let evaluation = derive_pulsehash_d8_ghostdag_study(
-        &profile,
-        D8_GENESIS,
-        &history.genesis,
-        &history.headers,
-    )
-    .context("validate PulseHash D=8 history")?;
-    let genesis = D8_GENESIS.to_owned();
-    let mut headers = BTreeMap::from([(genesis.clone(), history.genesis)]);
-    for header in history.headers {
-        headers.insert(compute_block_hash_v3(&header, D8_CHAIN)?, header);
-    }
-    if tip == &genesis || !headers.contains_key(tip) {
-        bail!("expected non-genesis tip is absent from the validated history");
-    }
-    let selected = evaluation
-        .blocks
-        .into_iter()
-        .map(|(id, meta)| (id, meta.selected_parent))
-        .collect();
-    let decision = expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
-        &profile, &genesis, tip, &headers, &selected,
-    )
-    .map_err(|error| anyhow!("derive D=8 difficulty: {error:?}"))?;
-    Ok(decision.expected_bits)
 }

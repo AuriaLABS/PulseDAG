@@ -5,7 +5,7 @@ edition = "2021"
 
 [features]
 default = []
-pulsehash-study = ["dep:hex", "dep:serde", "pulsedag-core/pulsehash-study", "pulsedag-storage/pulsehash-study"]
+pulsehash-study = ["dep:hex", "dep:serde", "pulsedag-core/pulsehash-study", "pulsedag-rpc/pulsehash-study"]
 executable-contracts = ["pulsedag-core/executable-contracts"]
 
 [dependencies]

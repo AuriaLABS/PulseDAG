@@ -16,9 +16,9 @@ use pulsedag_core::{
     retarget_context_v3::{
         expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns, V3SelectedParentWindowError,
     },
-    types::BlockId,
 };
 use pulsedag_miner::protocol_backend::{mine_pulsehash_study_job, ProtocolNoncePartition};
+use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
@@ -40,24 +40,8 @@ struct Work {
 }
 
 struct Study {
-    profile: CpuProfile,
+    history: PulseHashD8RpcHistory,
     current: Work,
-    headers: BTreeMap<BlockId, BlockHeaderV3>,
-    selections: BTreeMap<BlockId, Option<BlockId>>,
-}
-
-impl Study {
-    fn expected_bits(&self) -> u32 {
-        expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
-            &self.profile,
-            &GENESIS.to_owned(),
-            &PARENT.to_owned(),
-            &self.headers,
-            &self.selections,
-        )
-        .expect("trusted selected-parent history")
-        .expected_bits
-    }
 }
 
 async fn template(State(study): State<Arc<Study>>) -> Json<Work> {
@@ -67,8 +51,8 @@ async fn template(State(study): State<Arc<Study>>) -> Json<Work> {
 async fn submit(State(study): State<Arc<Study>>, Json(solved): Json<Work>) -> StatusCode {
     let current = &study.current.header;
     let job = study
-        .profile
-        .prepare(current, study.expected_bits())
+        .history
+        .prepare_job(current)
         .expect("trusted fixture");
     if job.accepts_submission(&solved.chain_id, &solved.header) {
         StatusCode::NO_CONTENT
@@ -119,27 +103,31 @@ async fn pulsehash_d8_rpc_study() {
         .map(|(id, metadata)| (id, metadata.selected_parent))
         .collect();
 
-    let mut study = Study {
-        profile,
-        current: Work {
-            chain_id: CHAIN.to_owned(),
-            header,
-        },
-        headers,
-        selections,
-    };
-    let expected_bits = study.expected_bits();
-    assert_eq!(expected_bits, study.current.header.difficulty);
-    study.current.header.difficulty = expected_bits;
+    let history = PulseHashD8RpcHistory::from_headers(
+        CHAIN,
+        GENESIS,
+        PARENT,
+        headers[&genesis].clone(),
+        vec![parent_header.clone()],
+    )
+    .unwrap();
+    let expected_bits = history.expected_bits();
+    assert_eq!(expected_bits, header.difficulty);
+    let mut stale_parent = header.clone();
+    stale_parent.parents = vec![genesis.clone()];
+    assert!(history.prepare_job(&stale_parent).is_err());
+    let mut invalid_score = header.clone();
+    invalid_score.blue_score += 1;
+    assert!(history.prepare_job(&invalid_score).is_err());
 
     // Changing only the expected genesis rejects otherwise valid history.
     assert!(matches!(
         expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
-            &study.profile,
+            &profile,
             &"00".repeat(32),
             &parent,
-            &study.headers,
-            &study.selections,
+            &headers,
+            &selections,
         ),
         Err(V3SelectedParentWindowError::InvalidHeader { .. })
     ));
@@ -149,15 +137,15 @@ async fn pulsehash_d8_rpc_study() {
     let mut wrong_pow = parent_header;
     wrong_pow.nonce = 1;
     assert!(derive_pulsehash_d8_ghostdag_study(
-        &study.profile,
+        &profile,
         &genesis,
-        &study.headers[&genesis],
+        &headers[&genesis],
         std::slice::from_ref(&wrong_pow),
     )
     .is_err());
     let wrong_hash = compute_block_hash_v3(&wrong_pow, CHAIN).unwrap();
     let wrong_headers = BTreeMap::from([
-        (genesis.clone(), study.headers[&genesis].clone()),
+        (genesis.clone(), headers[&genesis].clone()),
         (wrong_hash.clone(), wrong_pow),
     ]);
     let wrong_selections = BTreeMap::from([
@@ -166,7 +154,7 @@ async fn pulsehash_d8_rpc_study() {
     ]);
     assert!(matches!(
         expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
-            &study.profile,
+            &profile,
             &genesis,
             &wrong_hash,
             &wrong_headers,
@@ -175,7 +163,13 @@ async fn pulsehash_d8_rpc_study() {
         Err(V3SelectedParentWindowError::InvalidHistoryPow { .. })
     ));
 
-    let study = Arc::new(study);
+    let study = Arc::new(Study {
+        history,
+        current: Work {
+            chain_id: CHAIN.to_owned(),
+            header,
+        },
+    });
     let router = Router::new()
         .route("/study/template", get(template))
         .route("/study/submit", post(submit))
@@ -200,6 +194,17 @@ async fn pulsehash_d8_rpc_study() {
     let hash = compute_block_hash_v3(&work.header, CHAIN).unwrap();
     assert_eq!(hash, BLOCK);
     assert_eq!(submit_status(&router, &work).await, StatusCode::NO_CONTENT);
+
+    // The previously mined header is stale when the validated tip moves to it.
+    let advanced = PulseHashD8RpcHistory::from_headers(
+        CHAIN,
+        GENESIS,
+        BLOCK,
+        headers[&genesis].clone(),
+        vec![work.header.clone(), headers[&parent].clone()],
+    )
+    .unwrap();
+    assert!(advanced.prepare_job(&work.header).is_err());
 
     let mut old = work.clone();
     old.header.nonce = 3;

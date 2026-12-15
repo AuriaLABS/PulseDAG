@@ -8,12 +8,14 @@ use std::{
 };
 
 use pulsedag_core::{
+    header_v3::BlockHeaderV3,
     hybrid_authorization::sign_hybrid,
     ml_dsa_65,
     pqc::{encode_hybrid_public_key_v1, encode_hybrid_signature_v1},
     pulsehash_startup_study::StartupPin,
     ChainBindingV3,
 };
+use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
 use rocksdb::{Options, WriteOptions, DB};
 use serde_json::{json, Value};
 
@@ -23,6 +25,9 @@ const ED_PUBLIC: &str = "772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc5195
 const PARENT: &str = "3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec";
 const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"2334833c4ac69875a0f39c72c58669152a8244a22a5af3714a23090050cddb4c","blue_score":0,"height":0}"#;
 const PARENT_HEADER: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"c51b8e1d7ed9a8a073185a3c83eff96f2cb09ff889701a3755bb37f7601008d5","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
+
+const BLOCK: &str = "46b6589638139da9fadb1c5e7cd10ed2b805e9b835c7009487a0a0ef9e5fb019";
+const HEADER: &str = r#"{"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":2,"height":2}"#;
 
 fn check(path: &Path, history_args: &[&str]) -> Output {
     check_command(path, "--check-pulsehash-startup", history_args)
@@ -113,13 +118,12 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     options.create_if_missing(true);
     let mut sync = WriteOptions::default();
     sync.set_sync(true);
-    let commit_history = |generation, nonce| {
-        let db = DB::open(&options, dir.join("history-db")).unwrap();
+    let db_path = dir.join("history-db");
+    let commit_history = |generation, tip, headers| {
+        let db = DB::open(&options, &db_path).unwrap();
         let genesis: Value = serde_json::from_str(GENESIS_HEADER).unwrap();
-        let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
-        parent["nonce"] = json!(nonce);
         let record = json!({
-            "generation": generation, "tip": PARENT, "genesis": genesis, "headers": [parent]
+            "generation": generation, "tip": tip, "genesis": genesis, "headers": headers
         });
         db.put_opt(
             "pulsehash-study-history-v1",
@@ -135,12 +139,30 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
             &["history-db", tip, generation],
         )
     };
-    commit_history(1, 0);
+    let mut parent: Value = serde_json::from_str(PARENT_HEADER).unwrap();
+    commit_history(1, PARENT, vec![parent.clone()]);
     let from_disk = check_db(PARENT, "1");
     let wrong_tip = check_db(&"11".repeat(32), "1");
-    commit_history(2, 1);
+
+    let history = PulseHashD8RpcHistory::from_rocksdb(&db_path, 1, chain, genesis, PARENT).unwrap();
+    let candidate: BlockHeaderV3 = serde_json::from_str(HEADER).unwrap();
+    let job = history.prepare_job(&candidate).unwrap();
+    let mut solved = candidate;
+    solved.nonce = 1;
+    assert!(job.accepts_submission(chain, &solved));
+
+    commit_history(
+        2,
+        BLOCK,
+        vec![parent.clone(), serde_json::to_value(&solved).unwrap()],
+    );
     let stale_generation = check_db(PARENT, "1");
-    let corrupt_disk = check_db(PARENT, "2");
+    let next = PulseHashD8RpcHistory::from_rocksdb(&db_path, 2, chain, genesis, BLOCK).unwrap();
+    assert!(next.prepare_job(&solved).is_err());
+
+    parent["nonce"] = json!(1);
+    commit_history(3, PARENT, vec![parent]);
+    let corrupt_disk = check_db(PARENT, "3");
 
     let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
     let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
