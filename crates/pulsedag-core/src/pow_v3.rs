@@ -111,6 +111,10 @@ pub mod pulsehash_cpu_study {
             })
         }
 
+        pub fn chain_id(&self) -> &str {
+            &self.chain_id
+        }
+
         pub fn prepare(
             &self,
             header: &BlockHeaderV3,
