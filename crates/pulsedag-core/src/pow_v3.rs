@@ -87,6 +87,84 @@ pub fn verify_v3_header_pow(
     Ok(evaluation)
 }
 
+/// Offline PulseHash CPU work. This feature exposes job preparation and proof
+/// checks to the inter-crate study. Callers must supply locally trusted work.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod pulsehash_cpu_study {
+    use super::*;
+    use crate::pow_pulsehash_v1::{PulseHashV1Chain, PulseHashV1Template};
+
+    pub struct CpuProfile {
+        chain_id: String,
+        matrix: PulseHashV1Chain,
+    }
+
+    impl CpuProfile {
+        /// Initialize once with the already authenticated local effective ID.
+        pub fn new(chain_id: &str) -> Result<Self, PulseError> {
+            let matrix = PulseHashV1Chain::new(chain_id).map_err(|error| {
+                PulseError::InvalidBlock(format!("PulseHash CPU profile: {error:?}"))
+            })?;
+            Ok(Self {
+                chain_id: chain_id.to_owned(),
+                matrix,
+            })
+        }
+
+        pub fn chain_id(&self) -> &str {
+            &self.chain_id
+        }
+
+        pub fn prepare(
+            &self,
+            header: &BlockHeaderV3,
+            expected_bits: u32,
+        ) -> Result<CpuJob<'_>, PulseError> {
+            CpuJob::prepare(&self.matrix, &self.chain_id, header, expected_bits)
+        }
+    }
+
+    pub struct CpuJob<'a> {
+        preimage: Vec<u8>,
+        target: [u8; 32],
+        template: PulseHashV1Template<'a>,
+    }
+
+    impl<'a> CpuJob<'a> {
+        fn prepare(
+            matrix: &'a PulseHashV1Chain,
+            chain_id: &str,
+            header: &BlockHeaderV3,
+            expected_bits: u32,
+        ) -> Result<Self, PulseError> {
+            if header.difficulty != expected_bits {
+                return Err(PulseError::InvalidBlock(
+                    "PulseHash study job target differs from selected-parent target".into(),
+                ));
+            }
+            let preimage = v3_pow_preimage_bytes(header, chain_id)?;
+            let template = matrix.template(&preimage);
+            Ok(Self {
+                preimage,
+                target: target_from_bits(expected_bits),
+                template,
+            })
+        }
+
+        pub fn meets_target(&self, nonce: u64) -> bool {
+            compare_pow_hash_to_target(&self.template.hash_nonce(nonce), &self.target)
+        }
+
+        pub fn matches_candidate(&self, chain_id: &str, header: &BlockHeaderV3) -> bool {
+            v3_pow_preimage_bytes(header, chain_id).is_ok_and(|bytes| bytes == self.preimage)
+        }
+
+        pub fn accepts_submission(&self, chain_id: &str, header: &BlockHeaderV3) -> bool {
+            self.matches_candidate(chain_id, header) && self.meets_target(header.nonce)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

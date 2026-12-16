@@ -1,0 +1,106 @@
+[
+  {
+    "bits": 486604799,
+    "interval_ns": 250000000,
+    "multiplier_bps": 12500,
+    "next_bits": 486591692,
+    "work_before": "4295032833",
+    "work_after": "5368791041"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 400000000,
+    "multiplier_bps": 11250,
+    "next_bits": 486597518,
+    "work_before": "4295032833",
+    "work_after": "4831856640"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 462910000,
+    "multiplier_bps": 10400,
+    "next_bits": 486602275,
+    "work_before": "4295032833",
+    "work_after": "4467076807"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 463000000,
+    "multiplier_bps": 10000,
+    "next_bits": 486604799,
+    "work_before": "4295032833",
+    "work_after": "4295032833"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 500000000,
+    "multiplier_bps": 10000,
+    "next_bits": 486604799,
+    "work_before": "4295032833",
+    "work_after": "4295032833"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 543470000,
+    "multiplier_bps": 10000,
+    "next_bits": 486604799,
+    "work_before": "4295032833",
+    "work_after": "4295032833"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 543480000,
+    "multiplier_bps": 9600,
+    "next_bits": 486607531,
+    "work_before": "4295032833",
+    "work_after": "4123148471"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 600000000,
+    "multiplier_bps": 9167,
+    "next_bits": 486610756,
+    "work_before": "4295032833",
+    "work_after": "3937153481"
+  },
+  {
+    "bits": 486604799,
+    "interval_ns": 1000000000,
+    "multiplier_bps": 8000,
+    "next_bits": 486621182,
+    "work_before": "4295032833",
+    "work_after": "3436057724"
+  },
+  {
+    "bits": 16842752,
+    "interval_ns": 250000000,
+    "multiplier_bps": 12500,
+    "next_bits": 16842752,
+    "work_before": "57896044618658097711785492504343953926634992332820282019728792003956564819968",
+    "work_after": "57896044618658097711785492504343953926634992332820282019728792003956564819968"
+  },
+  {
+    "bits": 16842752,
+    "interval_ns": 1000000000,
+    "multiplier_bps": 8000,
+    "next_bits": 16908288,
+    "work_before": "57896044618658097711785492504343953926634992332820282019728792003956564819968",
+    "work_after": "38597363079105398474523661669562635951089994888546854679819194669304376546645"
+  },
+  {
+    "bits": 545259519,
+    "interval_ns": 250000000,
+    "multiplier_bps": 12500,
+    "next_bits": 543581797,
+    "work_before": "2",
+    "work_after": "2"
+  },
+  {
+    "bits": 545259519,
+    "interval_ns": 1000000000,
+    "multiplier_bps": 8000,
+    "next_bits": 545259519,
+    "work_before": "2",
+    "work_after": "2"
+  }
+]

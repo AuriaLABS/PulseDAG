@@ -306,6 +306,22 @@ pub fn mine_header_strided_for_protocol(
     })
 }
 
+/// Search one CPU lane of an offline native-v3 PulseHash job.
+#[cfg(feature = "pulsehash-study")]
+pub fn mine_pulsehash_study_job(
+    job: &pulsedag_core::pow_v3::pulsehash_cpu_study::CpuJob<'_>,
+    partition: ProtocolNoncePartition,
+) -> Result<Option<u64>> {
+    let mut iteration = 0;
+    while let Some(nonce) = partition.nonce_at(iteration)? {
+        if job.meets_target(nonce) {
+            return Ok(Some(nonce));
+        }
+        iteration += 1;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,6 +15,10 @@ mod protocol_identity;
 mod protocol_restore;
 mod protocol_runtime_v2;
 mod protocol_startup_v2;
+#[cfg(feature = "pulsehash-study")]
+mod pulsehash_history_disk;
+#[cfg(test)]
+mod pulsehash_rocksdb_study;
 
 pub use fast_sync_manifest::{
     FastSyncSnapshotBundleV1, FastSyncSnapshotManifestV1, FAST_SYNC_SNAPSHOT_MANIFEST_VERSION,
@@ -60,3 +64,5 @@ pub use protocol_runtime_v2::{
     ActivatedV2P2pRuntimeRecordV1, ACTIVATED_V2_P2P_RUNTIME_RECORD_FORMAT_VERSION,
     ACTIVATED_V2_P2P_RUNTIME_STORAGE_KEY,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};

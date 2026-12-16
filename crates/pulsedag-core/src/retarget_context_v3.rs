@@ -66,6 +66,75 @@ pub fn selected_parent_retarget_window_v3_ns(
     headers: &BTreeMap<BlockId, BlockHeaderV3>,
     selected_parents: &BTreeMap<BlockId, Option<BlockId>>,
 ) -> Result<Vec<V3RetargetSample>, V3SelectedParentWindowError> {
+    selected_parent_retarget_window_with_pow(
+        chain_id,
+        selected_tip,
+        headers,
+        selected_parents,
+        |hash, header| {
+            if header.height != 0 {
+                verify_v3_header_pow(header, chain_id).map_err(|error| {
+                    V3SelectedParentWindowError::InvalidHistoryPow {
+                        hash: hash.clone(),
+                        reason: error.to_string(),
+                    }
+                })?;
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Derive the study target from previously verified GHOSTDAG selections
+/// while rechecking the retained ancestors against the local PulseHash domain.
+#[cfg(feature = "pulsehash-study")]
+pub fn expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
+    profile: &crate::pow_v3::pulsehash_cpu_study::CpuProfile,
+    genesis: &BlockId,
+    selected_tip: &BlockId,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    selected_parents: &BTreeMap<BlockId, Option<BlockId>>,
+) -> Result<V3RetargetDecision, V3SelectedParentWindowError> {
+    let window = selected_parent_retarget_window_with_pow(
+        profile.chain_id(),
+        selected_tip,
+        headers,
+        selected_parents,
+        |hash, header| {
+            if header.height == 0 {
+                if hash != genesis {
+                    return Err(V3SelectedParentWindowError::InvalidHeader {
+                        hash: hash.clone(),
+                        reason: "genesis differs from the local PulseHash pin".into(),
+                    });
+                }
+                return Ok(());
+            }
+            let job = profile
+                .prepare(header, header.difficulty)
+                .map_err(|error| V3SelectedParentWindowError::InvalidHistoryPow {
+                    hash: hash.clone(),
+                    reason: error.to_string(),
+                })?;
+            if !job.meets_target(header.nonce) {
+                return Err(V3SelectedParentWindowError::InvalidHistoryPow {
+                    hash: hash.clone(),
+                    reason: "digest exceeds the PulseHash target".into(),
+                });
+            }
+            Ok(())
+        },
+    )?;
+    Ok(crate::retarget_v3::expected_difficulty_for_pulsehash_d8_window_ns(&window)?)
+}
+
+fn selected_parent_retarget_window_with_pow(
+    chain_id: &str,
+    selected_tip: &BlockId,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    selected_parents: &BTreeMap<BlockId, Option<BlockId>>,
+    check_pow: impl Fn(&BlockId, &BlockHeaderV3) -> Result<(), V3SelectedParentWindowError>,
+) -> Result<Vec<V3RetargetSample>, V3SelectedParentWindowError> {
     if selected_tip.is_empty() {
         return Err(V3SelectedParentWindowError::EmptyTip);
     }
@@ -117,14 +186,7 @@ pub fn selected_parent_retarget_window_v3_ns(
         // prove that a selected ancestor performed the required work. Verify
         // every retained non-genesis sample BEFORE it influences difficulty.
         // Genesis is a separately frozen identity and has no mined PoW.
-        if header.height != 0 {
-            verify_v3_header_pow(header, chain_id).map_err(|error| {
-                V3SelectedParentWindowError::InvalidHistoryPow {
-                    hash: current.clone(),
-                    reason: error.to_string(),
-                }
-            })?;
-        }
+        check_pow(&current, header)?;
         samples.push(V3RetargetSample {
             timestamp_ns: header.timestamp_ns,
             bits: header.difficulty,

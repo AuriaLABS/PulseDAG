@@ -8,6 +8,8 @@ mod direct_getblock_authority;
 mod fast_sync_bootstrap;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
+#[cfg(feature = "pulsehash-study")]
+mod pulsehash_startup_check;
 mod startup_protocol;
 
 use std::{
@@ -2388,6 +2390,10 @@ fn usage() -> &'static str {
 
 fn print_help_and_exit() {
     println!("{}", usage());
+    #[cfg(feature = "pulsehash-study")]
+    println!(
+        "offline profile check: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON"
+    );
 }
 
 fn print_version_and_exit() {
@@ -2410,6 +2416,13 @@ async fn main() -> Result<()> {
     {
         print_version_and_exit();
         return Ok(());
+    }
+
+    #[cfg(feature = "pulsehash-study")]
+    if cli_args.iter().any(|arg| {
+        arg == pulsehash_startup_check::FLAG || arg == pulsehash_startup_check::ROCKSDB_FLAG
+    }) {
+        return pulsehash_startup_check::run(&cli_args);
     }
 
     let startup_begin = std::time::Instant::now();

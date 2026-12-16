@@ -718,6 +718,31 @@ mod tests {
     const CHAIN: &str = "native-first-public-network-sync-planner-test-only";
     const GENESIS_NS: u64 = 1_800_000_000_500_000_000;
 
+    #[test]
+    fn pulsehash_identity_recovery_rejects_mixed_genesis_pins() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../docs/fixtures/pulsehash_v1_1_identity_vectors.json"
+        ))
+        .unwrap();
+        let rows = doc["identities"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let id = row["chain"].as_str().unwrap();
+            let ns = row["time_ns"].as_str().unwrap().parse().unwrap();
+            let pin = row["genesis"].as_str().unwrap();
+            let mut sync = NativeV3SyncRecovery::new(id, ns, pin).unwrap();
+            assert!(!sync.enqueue_missing(pin, Instant::now()).unwrap());
+            assert!(NativeV3SyncRecovery::new(id, ns + 1, pin).is_err());
+            for other in rows {
+                let foreign = other["genesis"].as_str().unwrap();
+                if foreign != pin {
+                    let result = NativeV3SyncRecovery::new(id, ns, foreign);
+                    assert!(matches!(result, Err(NativeV3SyncError::InvalidIdentity)));
+                }
+            }
+        }
+    }
+
     fn peer() -> PeerId {
         PeerId::from(libp2p::identity::Keypair::generate_ed25519().public())
     }
