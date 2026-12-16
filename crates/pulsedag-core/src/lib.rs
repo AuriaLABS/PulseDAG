@@ -79,6 +79,7 @@ pub mod pay_stream_v1;
 pub mod pow;
 mod pow_native_kheavyhash;
 pub mod pow_protocol;
+pub mod pow_pulsehash_v1;
 pub mod pow_v2;
 pub mod pow_v3;
 pub mod pqc;
@@ -86,6 +87,8 @@ pub mod pre_nonce_template_v3;
 pub mod protocol;
 pub mod protocol_persistence;
 pub mod pulseclock_v1;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod pulsehash_startup_study;
 pub mod pulsescript_vm_v1;
 pub mod replay;
 pub mod retarget;

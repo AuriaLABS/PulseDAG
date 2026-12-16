@@ -1,0 +1,212 @@
+name: "POW-01 PulseHash candidate cross-check (x86-64 / ARM64)"
+
+# Research-only evidence for the inactive PulseHash v1.1 candidate (#1628).
+# Runs the independent Python oracle and the Rust vector tests on both
+# architectures. Proposed CI subsystem: consensus / monetary / crypto / mining.
+on:
+  pull_request:
+    paths:
+      - "apps/pulsedagd/Cargo.toml"
+      - "apps/pulsedagd/src/main.rs"
+      - "apps/pulsedagd/src/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
+      - "apps/pulsedag-miner/Cargo.toml"
+      - "apps/pulsedag-miner/src/protocol_backend.rs"
+      - "crates/pulsedag-rpc/Cargo.toml"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
+      - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
+      - "crates/pulsedag-wallet/src/hybrid_signing.rs"
+      - "crates/pulsedag-wallet/src/lib.rs"
+      - "crates/pulsedag-wallet/Cargo.toml"
+      - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "crates/pulsedag-core/src/retarget.rs"
+      - "docs/fixtures/pulsehash_v1_1_*.json"
+      - "docs/fixtures/pulsehash_v1_1_study_spec.txt"
+      - "docs/fixtures/pulsehash_v1_1_work_profile*.txt"
+      - "crates/pulsedag-core/src/genesis_v3.rs"
+      - "crates/pulsedag-core/src/retarget_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/pqc.rs"
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/src/block_envelope_v3.rs"
+      - "crates/pulsedag-core/src/reward_settlement_v3.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs"
+      - "crates/pulsedag-core/src/state.rs"
+      - "crates/pulsedag-core/src/monetary_v3.rs"
+      - "scripts/pulsehash_v1_1_oracle.py"
+      - "scripts/pulsehash_matrix_controls.py"
+      - "scripts/pulsehash_round_study.mjs"
+      - "scripts/pulsehash_identity_study.py"
+      - "scripts/pulsehash_pq13_study.py"
+      - "scripts/pulsehash_reversible_study.py"
+      - "scripts/pulsehash_fork_study.py"
+      - "scripts/pulsehash_mixed_study.py"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
+      - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
+      - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
+      - "crates/pulsedag-storage/src/root.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
+      - "scripts/test_pulsehash_rocksdb.py"
+      - "docs/fixtures/pulsehash_round_study_vectors.json"
+      - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
+      - "scripts/native_v3_kheavyhash_oracle.py"
+      - ".github/workflows/pow-pulsehash-candidate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  cross-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Record platform
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/pulsehash
+          { uname -m; python3 --version; rustc --version; git rev-parse HEAD; } | tee ci-evidence/pulsehash/platform.txt
+
+      - name: Independent Python oracle (algorithm and consensus vectors)
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_v1_1_oracle.py \
+            --self-test docs/fixtures/pulsehash_v1_1_vectors.json \
+            --consensus-self-test docs/fixtures/pulsehash_v1_1_consensus_vectors.json \
+            --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
+            | tee ci-evidence/pulsehash/oracle.txt
+
+      - name: Matrix-free diagnostic vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_matrix_controls.py | tee ci-evidence/pulsehash/matrix-controls.txt
+
+      - name: Independent round-study vectors (Node.js)
+        run: |
+          set -euo pipefail
+          node scripts/pulsehash_round_study.mjs | tee ci-evidence/pulsehash/round-study.txt
+
+      - name: Independent pre-genesis framing vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_identity_study.py | tee ci-evidence/pulsehash/identity-study.txt
+
+      - name: PQ-13 finite search and retarget arithmetic
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_pq13_study.py | tee ci-evidence/pulsehash/pq13.txt
+          python3 scripts/pulsehash_reversible_study.py | tee ci-evidence/pulsehash/reversible.txt
+
+      - name: Independent mixed-target fork and replay vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_fork_study.py | tee ci-evidence/pulsehash/forks.txt
+
+      - name: Mixed blue/red fork and work identity vectors
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_mixed_study.py | tee ci-evidence/pulsehash/mixed.txt
+
+      - name: Rust vector tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+
+      - name: Wallet D=8 wire and identity replay
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --lib pulsehash_d8_wallet_signatures \
+            2>&1 | tee ci-evidence/pulsehash/wallet-study.txt
+
+      - name: Wallet authenticated startup profile
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --features pulsehash-study --lib \
+            pulsehash_wallet_requires_authenticated_startup_binding \
+            2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
+
+      - name: Daemon offline startup profile check
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedagd --features pulsehash-study \
+            --test pulsehash_startup_check \
+            2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: Offline RPC and miner D=8 round trip
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study \
+            2>&1 | tee ci-evidence/pulsehash/rpc-study.txt
+
+      - name: Release benchmark (informational)
+        run: |
+          set -euo pipefail
+          lscpu | tee ci-evidence/pulsehash/cpu.txt
+          zone=/sys/class/powercap/intel-rapl:0
+          if [[ -r "$zone/energy_uj" && -r "$zone/name" ]]; then
+            cat "$zone/name" | tee ci-evidence/pulsehash/zone.txt
+            export PULSEHASH_POWERCAP_ZONE="$zone"
+          fi
+          # One benchmark at a time: concurrent CPU-heavy tests distort each other.
+          cargo test --locked --release -p pulsedag-core --lib pow_pulsehash_v1 -- \
+            --ignored --skip pulsehash_rocksdb_fixture_exchange --nocapture --test-threads=1 2>&1 \
+            | grep BENCH | tee ci-evidence/pulsehash/bench.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulsehash-${{ matrix.os }}-${{ github.run_id }}
+          path: ci-evidence/pulsehash/
+
+  rocksdb-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pulsehash-rocksdb
+      - name: Replay ten signed PulseHash fixtures after RocksDB restart
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/pulsehash
+          git rev-parse HEAD | tee ci-evidence/pulsehash/rocksdb-sha.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulsehash-rocksdb-${{ github.run_id }}
+          path: ci-evidence/pulsehash/
