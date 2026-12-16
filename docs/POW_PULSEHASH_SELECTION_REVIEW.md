@@ -1,9 +1,11 @@
 # PulseHash candidate selection review
 
 **Offline review candidate.** Matrix v1.1 with Q64 work and D=8 is the
-integration profile under review. The evidence below covers the code from
-[#1744](https://github.com/AuriaLABS/PulseDAG/pull/1744) at
-`7f5f1fabf796933b7cda8d9b9be109a97507953a`. The joint recommendation and
+integration profile under review. The offline integration was consolidated by
+[#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). Snapshot and
+serialized-writer regressions through [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750)
+are integrated. The source baseline for this handoff is
+`5c5b02bdc184aed773ca02d3d004ac03bb59baae`. The joint recommendation and
 owner's algorithm selection belong in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
 Public testnet and mainnet remain **NO-GO** under
 [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
@@ -154,3 +156,72 @@ fixture. [x86-64 and ARM64 evidence](https://github.com/AuriaLABS/PulseDAG/actio
 See the [PQ-13 study](POW_PULSEHASH_PQ13_STUDY.md), [consumer inventory](POW_PULSEHASH_IDENTITY_STUDY.md),
 [migration plan](NATIVE_POW_REPLACEMENT_PLAN.md) and
 [GD-08 authority](https://github.com/AuriaLABS/PulseDAG/issues/1466).
+
+## Accepted-state boundary: implementation contract
+
+This is the next implementation contract, not an implemented production API.
+The following boundaries are separate at the source baseline above:
+
+| Existing component | Verified scope | Missing production guarantee |
+| --- | --- | --- |
+| `crates/pulsedag-storage/src/pulsehash_history_disk.rs` | One bounded offline record contains generation, tip and at most 32 headers. | It does not record accepted transactions, UTXOs, supply or consensus authority. |
+| `crates/pulsedag-rpc/src/pulsehash_d8_study.rs` | Pinned history binds a retained job to generation and the complete header commitment; submission checks proof and job fields. | The caller must supply current history and serialize admission. The method neither refreshes storage nor commits a block. |
+| `crates/pulsedag-storage/src/native_accepted_disk_v3.rs` | Read-only native snapshots; test-only serialized linear writer rejects competing writes and disables itself after uncertain errors or panics. | Its existing native proof verifier and linear monetary fixtures are not PulseHash production acceptance or complete hybrid multiparent evaluation. |
+
+Do not connect these components by treating a valid share, a header history
+commitment, or matching database namespaces as economic acceptance.
+
+The production implementation must provide one private, validated transition
+type. Only the canonical consensus evaluator may construct it. Bind the
+approved algorithm/configuration/chain/genesis, the exact previous accepted
+generation and history commitment, candidate block ID, selected tip, derived
+GD-08 order, UTXO changes, monetary state and supply. No RPC payload may supply
+a trusted transition or choose a verifier.
+
+The writer must own the serialization boundary. Expensive bounded evaluation
+may run outside its lock against an immutable snapshot, but inside the lock
+it must recheck the transition's complete base identity, generation and
+history commitment against current accepted state. A mismatch rejects the
+transition or requires a fresh evaluation; never relabel an old transition
+with the latest generation. Verify the retained job against that same state.
+All other accepted-state mutations must use this boundary too.
+
+Commit body, membership, consensus journal, selected tip, generation,
+validated history commitment and monetary changes in one synchronous atomic
+batch. Publish in-memory accepted state and notify miners only after successful
+persistence. On an uncertain storage result or unwinding, disable writes until
+reopening and auditing durable state. An error is not proof of rollback.
+A process-kill/power-loss test remains distinct from the existing unwind test.
+
+Acceptance evidence for that implementation remains open:
+
+- Race two valid transitions from one base: exactly one commits; the loser
+  cannot call persistence or publish a new in-memory tip.
+- Reject stale jobs after generation, branch or history changes, including
+  unchanged selected tips. Reject foreign identity and substituted ancestry.
+- Reject invalid spends, conflicting multiparent transactions and incorrect
+  monetary roots before any write; preserve writer usability after rejection.
+- Inject failure before the batch, after sync and before memory publication;
+  restart and compare durable state with independent full monetary replay.
+- Exercise actual process termination, incomplete namespaces and recovery;
+  never infer crash durability from caught Rust panics.
+- Reproduce the approved-proof signed multiparent corpus on x86-64/ARM64 and
+  required release platforms. Historical native-work fixtures are not evidence
+  for the replacement proof.
+
+## Integrated safety evidence
+
+[#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750) passed 25/25 candidate
+workflows at `d219e53e903571f7964145f6951a47a412513039`, with
+[Codex code review reporting no findings](https://github.com/AuriaLABS/PulseDAG/pull/1750#issuecomment-7779585013).
+The [writer safety steps](https://github.com/AuriaLABS/PulseDAG/actions/runs/49858658849)
+passed on x86-64 and ARM64. Its merge
+`53df52e0acb737247837eba8260476d8bd75e39e` has the same tree
+`4c7254a7e5961ce0949afeab139e54119d44c8f2`; all 13 observed push workflows
+at that merge subsequently passed. These counts apply to those exact commits,
+not later main commits. Code review is not an independent cryptographic audit.
+
+The next gate is the recorded joint recommendation and canonical proof
+selection, followed by the complete accepted-transition implementation above.
+Additional test-only writer regressions alone cannot close #1466 or authorize
+live mining.
