@@ -485,10 +485,8 @@ mod tests {
             );
             // Some diagnostic rows use an arbitrary target. Admission must
             // instead compare against the header's independently expected bits.
-            let expected = compare_pow_hash_to_target(
-                &evaluated.digest,
-                &target_from_bits(header.difficulty),
-            );
+            let expected =
+                compare_pow_hash_to_target(&evaluated.digest, &target_from_bits(header.difficulty));
             assert_eq!(evaluated.accepted, expected);
             assert_eq!(
                 profile.verify_header(&header, header.difficulty).is_ok(),
