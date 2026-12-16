@@ -3,6 +3,9 @@ name = "pulsedag-wallet"
 version.workspace = true
 edition = "2021"
 
+[features]
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
+
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
 pulsedag-crypto = { path = "../pulsedag-crypto" }

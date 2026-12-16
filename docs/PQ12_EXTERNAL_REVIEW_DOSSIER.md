@@ -146,9 +146,13 @@ versa (`hybrid_message_signing.rs`).
 
 ## 5. Dependencies (pinned)
 
-`fips204 = "=0.5.0"` (features `ml-dsa-65`, no defaults), `ed25519-dalek = "=3.0.0"`,
+`fips204 = "=0.5.1"` (features `ml-dsa-65`, no defaults), `ed25519-dalek = "=3.0.0"`,
 `sha2 0.10`, `sha3 0.10`, `zeroize 1.8`; signers use `rand = "=0.10.1"` (`SysRng`).
 `fips204` is a pure-Rust implementation and is **not** a FIPS 140-validated module.
+
+RustSec lists versions before 0.5.1 under [RUSTSEC-2026-0682](https://rustsec.org/advisories/RUSTSEC-2026-0682.html).
+Use fresh exact-revision ACVP, hybrid signature and dependency-audit evidence
+when reviewing the updated pin.
 
 ## 6. Evidence and how to reproduce
 
@@ -257,7 +261,7 @@ agents who wrote the code, and do not replace an independent implementation or r
    including the reward claim and the checkpoint signature?
 7. Is the 256-bit SHA3-256 address commitment adequate against quantum preimage and
    collision search for this use?
-8. Anything in the `fips204 =0.5.0` version, its use of the pure external interface,
+8. Anything in the pinned `fips204` version, its use of the pure external interface,
    or its key and signature parsing that should block mainnet?
 
 ## 9. Findings checklist (for the reviewer)

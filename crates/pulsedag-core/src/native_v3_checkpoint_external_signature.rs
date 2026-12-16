@@ -492,12 +492,22 @@ mod tests {
         NativeV3HybridCheckpointClaim,
         NativeV3ExternallyTrustedHybridCheckpointPin,
     ) {
+        hybrid_fixture_for("pulsedag-public-testnet-v3", [1; 32])
+    }
+
+    fn hybrid_fixture_for(
+        chain_id: &str,
+        genesis_hash: [u8; 32],
+    ) -> (
+        NativeV3HybridCheckpointClaim,
+        NativeV3ExternallyTrustedHybridCheckpointPin,
+    ) {
         let ed_secret = [7; 32];
         let (pq_public, pq_secret) = crate::ml_dsa_65::keygen_from_seed(&[23; 32]);
         let pq_secret = zeroize::Zeroizing::new(pq_secret);
         let payload = NativeV3HybridCheckpointPayload {
-            chain_id: "pulsedag-public-testnet-v3".into(),
-            genesis_hash: [1; 32],
+            chain_id: chain_id.into(),
+            genesis_hash,
             checkpoint_hash: [2; 32],
             selected_tip_hash: [3; 32],
             snapshot_sha256: [4; 32],
@@ -531,6 +541,41 @@ mod tests {
             },
             pin,
         )
+    }
+
+    #[test]
+    fn pulsehash_identity_hybrid_checkpoint_binds_chain_and_genesis() {
+        use super::verify_dormant_native_v3_hybrid_checkpoint_signature as verify;
+
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_identity_vectors.json"
+        ))
+        .unwrap();
+        let rows = doc["identities"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        let local = rows[0]["chain"].as_str().unwrap();
+        let hash = hex::decode(rows[0]["genesis"].as_str().unwrap()).unwrap();
+        let (claim, pin) = hybrid_fixture_for(local, hash.try_into().unwrap());
+        let proof = verify(&claim, &pin, None).unwrap();
+        assert!(proof.signature_matches_pinned_key);
+        assert!(!proof.checkpoint_restore_authorized);
+        assert!(!proof.testnet_or_mainnet_launch_authorized);
+        for row in &rows[1..] {
+            let other = row["chain"].as_str().unwrap();
+            let hash = hex::decode(row["genesis"].as_str().unwrap()).unwrap();
+            let mut changed = claim.clone();
+            changed.payload.chain_id = other.to_owned();
+            let mut altered = pin.clone();
+            altered.expected_payload = changed.payload.clone();
+            assert!(verify(&changed, &pin, None).is_err());
+            assert!(verify(&changed, &altered, None).is_err());
+
+            let mut changed = claim.clone();
+            changed.payload.genesis_hash = hash.try_into().unwrap();
+            altered.expected_payload = changed.payload.clone();
+            assert!(verify(&changed, &pin, None).is_err());
+            assert!(verify(&changed, &altered, None).is_err());
+        }
     }
 
     #[test]

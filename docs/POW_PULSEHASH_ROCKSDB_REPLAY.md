@@ -1,0 +1,127 @@
+# PulseHash replay after a RocksDB restart
+
+This study takes the four [mixed DAG fixtures](POW_PULSEHASH_MIXED_REPLAY.md) from
+[#1711](https://github.com/AuriaLABS/PulseDAG/pull/1711) through a temporary
+RocksDB database. Each profile has 32 post-genesis blocks. The matrix and
+SHAKE256-24 study algorithms each use distinct identities for integer and
+64-bit fractional work. Each profile also runs a competing-spend history.
+
+The first eight histories use D=2. Slots 8 and 9 in the zero-based exchange
+add the [D=8 matrix Q64 pair](fixtures/pulsehash_v1_1_mixed_d8.json).
+These share a chain identity, so the negative controls use the D=2 matrix
+Q64 histories at indices 1 and 5 respectively. The retarget divisor comes
+from the local fixture selection throughout replay and branch changes.
+
+For D=8 the runner enables the core study feature. For each slot from 17
+through 32 it rebuilds selected parents using only earlier recovered headers,
+calls the same difficulty adapter as the offline RPC and checks the stored
+submission against a fresh CPU job. Missing tip selection must fail. This
+tests a linear suffix after a mixed DAG in an isolated database. It does
+not supply the live node with a trusted tip or a production storage format.
+
+## Competing spends
+
+Slots 5 and 6 independently spend the same synthetic opening output. Slot 7
+spends the output of 6. Each branch must verify against its own prestate,
+including both signature components and its own state root. At merge 9 the
+fixture follows parent 5. The independently pinned GD-08 order must produce
+the same view, skipping 6 and 7 with zero fee credit. The signed prefix of
+16 retains 99 units. Slots 17 and 32 spend only the winning lineage, leaving
+97 units. All conflicts occur before the checkpoint. This fixed topology
+does not define a general merge policy or settle rewards.
+
+Regenerate the additional pins with OpenSSL 3.5 using
+`python3 scripts/pulsehash_mixed_study.py --emit-conflicts`.
+
+## Restart and replay
+
+1. The core test exports the exact hybrid-signed 16-envelope snapshot and the
+   16 following envelopes. Independent pins in the repository supply the
+   expected identity, checkpoint, signer, order and state.
+2. The storage test commits the identity seal, generation 16, exact snapshot
+   bytes and both signature components in one synchronous write batch. It
+   closes RocksDB and opens the directory read-only to recover the records.
+3. The test reopens the writer, checks the recovered checkpoint and adds the
+   reverse-delivered suffix in a second synchronous batch with generation 32.
+   After writer exit, recovery and read-only open, it reads all 16 committed suffix
+   records and compares the checkpoint with the first read.
+4. The core test reconstructs the claim from the persisted signature and
+   independently pinned payload. The hybrid checkpoint reader verifies both
+   signatures and the saved byte stream. The v3 replay then verifies the graph,
+   PoW, retarget, GD-08 order, witness roots, spend signatures and UTXO state from
+   those recovered blocks. It compares all GHOSTDAG metadata, order digest and
+   final UTXO fields with uninterrupted replay and verifies the pinned final
+   root. The test applies three synthetic spends, leaving 97 of 100 units.
+
+The on-disk seal holds the fixture schema, effective chain ID, genesis and
+configuration digest. It is compared with the identity supplied by the core
+test before reading the other records. The test persists the raw signatures.
+It reconstructs the signer's public keys and expected payload from the same
+deterministic test inputs used in the in-memory study. Batch generation is a
+count of post-genesis fixture envelopes and differs from block height and blue
+score.
+
+| Control | Expected rejection |
+| --- | --- |
+| Open with another work profile's seal | Foreign database identity |
+| Request generation 32 from the generation-16 store | Suffix is uncommitted |
+| Delete one committed block while retaining generation 32 | Incomplete suffix |
+| Modify the persisted snapshot | Signed digest mismatch |
+| Modify the persisted ML-DSA component | Hybrid signature verification |
+| Substitute a block from another work profile | Envelope identity check |
+
+All changes are exercised in disposable unit-test code. The checked-in payloads
+still require the complete signed prefix and its external opening view. The
+storage test uses its own keys and frame layout in a separate database
+directory. For each profile two child writers exit without dropping the DB.
+The first exits with the suffix batch prepared but unsubmitted (86). The
+parent reopens for recovery and requires generation 16, an unchanged signed
+checkpoint and all 16 suffix keys absent. A fresh writer retries and exits
+after synchronous write acknowledgement (87). Recovery must return generation
+32 and every original byte before core replay. Any other exit status fails.
+This covers process exit at fixed boundaries. Mid-write interruption, power
+loss, accepted-disk format migration, pruning, peer recovery and
+authoritative monetary replay are further integration work.
+
+## Reproduction
+
+From the repository root with Rust and the dependencies for the existing
+`pulsedag-storage` crate installed:
+
+```sh
+python3 scripts/test_pulsehash_rocksdb.py
+```
+
+The runner invokes the core and storage test binaries in sequence, checks that
+all ten histories ran at each step and removes the temporary databases when
+it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.
+
+## Late competing branch after restart
+
+For each of the five non-conflict histories, the restored core test constructs
+two additional signed blocks descending from slot 9. They arrive after
+checkpoint verification. The child alone must fail ancestry checks and
+the pair must validate against the retained slot 9 state. Applying the pair
+directly to the live checkpoint must fail. Altering either ML-DSA witness
+must also fail against the historical state.
+
+A newly mined variant of slot 17 merges the pair. Both side blocks are red
+in this fixed graph. GD-08 replay must spend only at 10 and 17, retaining
+98 units and charging two fees. The state root must match the original
+slot 17. The side blocks are generated in memory after disk recovery.
+This does not exercise peer delivery, pruning or a change of selected tip.
+
+## Selected parent changes after recovery
+
+For each original profile a second, independent fork extends the competing
+pair to eight blocks after slot 9. A new merge selects this branch over the
+seven-block branch ending at the recovered checkpoint. The test requires
+strictly greater blue work and identical metadata for reversed header input.
+The selected-chain delta only describes the spine. Full GD-08 replay from
+the opening view must include the two competing spends (101 and 102),
+exclude spend 10 and remove its output. Both scenarios retain 98 units and
+charge two fees, so the test also compares exact state roots and outpoints.
+
+This is an in-memory replay over retained bodies following RocksDB recovery.
+It exercises neither a live database rollback nor a finality policy allowing
+replacement of a trusted checkpoint.
