@@ -2950,6 +2950,7 @@ async fn main() -> Result<()> {
         let p2p_protocol_identity = startup_activated_v2_identity.clone();
         tokio::spawn(async move {
             // Bounded cache of PoW evidence for dependency GetBlocks (#1684).
+            let mut orphan_root_cursor = dependency_evidence::OrphanRootCursor::default();
             let mut dependency_evidence_cache =
                 dependency_evidence::DependencyEvidenceCache::default();
             let mut fast_sync_daemon_runtime = fast_sync_daemon_runtime;
@@ -4016,31 +4017,37 @@ async fn main() -> Result<()> {
                         has_p2p,
                         now_unix(),
                     );
-                    for parent in root_classes
-                        .requestable
-                        .into_iter()
-                        .take(ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT)
-                    {
+                    // Only a parent some orphan proves with dependency PoW
+                    // evidence may take a slot in the bounded GetBlock tracker;
+                    // sync recovers the rest. The scan is bounded per tick
+                    // (roots inspected and uncached evaluations, shared) and
+                    // resumes from a cursor, so roots without evidence cannot
+                    // starve one that has it, and cannot make one tick
+                    // proportional to the whole orphan backlog.
+                    let selection = {
+                        let guard = chain.read().await;
+                        dependency_evidence_cache.select_evidence_backed_roots(
+                            &guard,
+                            p2p_protocol_identity.as_ref(),
+                            &root_classes.requestable,
+                            &mut orphan_root_cursor,
+                            ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT,
+                        )
+                    };
+                    if selection.skipped_without_evidence > 0 {
+                        let mut rt = runtime.write().await;
+                        rt.missing_parent_requests_without_evidence_total = rt
+                            .missing_parent_requests_without_evidence_total
+                            .saturating_add(selection.skipped_without_evidence);
+                    }
+                    for parent in selection.selected {
                         if block_requests.should_issue_getblock_for_peers(
                             &parent,
                             now_unix(),
                             active_peers.clone(),
                         ) {
                             if let Some(ref p2p) = p2p {
-                                let dependency_backed = {
-                                    let guard = chain.read().await;
-                                    dependency_evidence_cache.parent_has_dependency_evidence(
-                                        &guard,
-                                        p2p_protocol_identity.as_ref(),
-                                        &parent,
-                                    )
-                                };
-                                let request = if dependency_backed {
-                                    p2p.request_block_for_dependency(&parent)
-                                } else {
-                                    p2p.request_block(&parent).map(|()| None)
-                                };
-                                match request {
+                                match p2p.request_block_for_dependency(&parent) {
                                     Ok(Some(id)) => {
                                         block_requests.note_dependency_registration(&parent, id)
                                     }
@@ -6060,6 +6067,7 @@ async fn main() -> Result<()> {
                                     p2p_protocol_identity.as_ref(),
                                     &block.header,
                                 );
+                            let mut missing_parent_requests_without_evidence = 0u64;
                             for parent in &missing_parent_candidates {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6107,6 +6115,17 @@ async fn main() -> Result<()> {
                                             now_unix(),
                                             peer_id,
                                         )
+                                    }
+                                    // Only a block with dependency PoW evidence may
+                                    // take a slot in the bounded GetBlock tracker for
+                                    // its missing parents; sync recovers the rest.
+                                    ActivatedV2MissingParentFetchRoute::Generic
+                                        if !inbound_dependency_evidence =>
+                                    {
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
+                                        false
                                     }
                                     ActivatedV2MissingParentFetchRoute::Generic => block_requests
                                         .should_issue_getblock_for_peers(
@@ -6262,6 +6281,9 @@ async fn main() -> Result<()> {
                                     rt.getblock_sent = rt
                                         .getblock_sent
                                         .saturating_add(missing_parent_requests_issued);
+                                    rt.missing_parent_requests_without_evidence_total = rt
+                                        .missing_parent_requests_without_evidence_total
+                                        .saturating_add(missing_parent_requests_without_evidence);
                                 }
                                 if summary.authoritative_progress()
                                     && v2_pending_missing == 0
@@ -6630,6 +6652,7 @@ async fn main() -> Result<()> {
                                     p2p_protocol_identity.as_ref(),
                                     &block.header,
                                 );
+                            let mut missing_parent_requests_without_evidence = 0u64;
                             for parent in &missing_parents {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6673,6 +6696,17 @@ async fn main() -> Result<()> {
                                             now_unix(),
                                             peer_id,
                                         )
+                                    }
+                                    // Only a block with dependency PoW evidence may
+                                    // take a slot in the bounded GetBlock tracker for
+                                    // its missing parents; sync recovers the rest.
+                                    ActivatedV2MissingParentFetchRoute::Generic
+                                        if !inbound_dependency_evidence =>
+                                    {
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
+                                        false
                                     }
                                     ActivatedV2MissingParentFetchRoute::Generic => block_requests
                                         .should_issue_getblock_for_peers(
@@ -6766,6 +6800,12 @@ async fn main() -> Result<()> {
                                     request_sent,
                                     "missing parent discovered; routed GetBlock request"
                                 );
+                            }
+                            if missing_parent_requests_without_evidence > 0 {
+                                let mut rt = runtime.write().await;
+                                rt.missing_parent_requests_without_evidence_total = rt
+                                    .missing_parent_requests_without_evidence_total
+                                    .saturating_add(missing_parent_requests_without_evidence);
                             }
                             if final_same_height_reconcile_block {
                                 let mut rt = runtime.write().await;
