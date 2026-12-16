@@ -3217,6 +3217,7 @@ dependencies = [
  "bincode",
  "hex",
  "pulsedag-core",
+ "pulsedag-crypto",
  "pulsedag-p2p",
  "pulsedag-rpc",
  "pulsedag-storage",
