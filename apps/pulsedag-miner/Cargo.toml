@@ -5,6 +5,7 @@ edition = "2021"
 default-run = "pulsedag-miner"
 
 [features]
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
 default = []
 gpu = ["dep:libloading", "dep:sha3"]
 cuda = ["dep:libloading", "dep:sha3"]
