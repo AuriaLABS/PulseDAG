@@ -173,6 +173,19 @@ jobs:
             'test native_accepted_disk_v3::tests::accepted_snapshot_preserves_generation_across_a_later_commit ... ok' \
             ci-evidence/pulsehash/accepted-snapshot.txt
 
+      - name: Serialized native writer safety
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-storage --lib \
+            native_accepted_disk_v3::tests::serialized_native_ \
+            -- --nocapture 2>&1 | tee ci-evidence/pulsehash/serialized-writer.txt
+          for name in \
+            serialized_native_writers_commit_only_one_competing_generation \
+            serialized_native_writer_requires_recovery_after_uncertain_write; do
+            grep -Fxq \
+              "test native_accepted_disk_v3::tests::$name ... ok" \
+              ci-evidence/pulsehash/serialized-writer.txt
+          done
       - name: Offline RPC and miner D=8 round trip
         run: |
           set -euo pipefail
