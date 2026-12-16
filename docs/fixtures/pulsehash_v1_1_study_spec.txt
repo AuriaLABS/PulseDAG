@@ -1,0 +1,25 @@
+PulseDAG/PulseHash/study-profile/1
+INACTIVE pulsehash-v1.1
+All literal text is ASCII. LP(x) = u32le(byte length) || x. All integers unsigned.
+ID alphabet = [A-Za-z0-9._:-], 1..64 bytes. Effective ID = 64 lowercase hex digits from pre-genesis-study/v1.
+Header = LP("PulseDAG:block-header:v3:nanoseconds") || LP(effective ID) || u32le(3) ||
+u32le(parent count) || LP(each parent in order) || u64le(positive Unix ns) || u32le(bits) ||
+u64le(nonce) || LP(merkle root) || LP(state root) || u64le(blue score) || u64le(height).
+Parents and roots are 64 lowercase hex bytes each. Parents strictly increasing by bytes.
+At most 64 parents and 8192 header bytes. Genesis alone has height 0, no parents and no mining.
+Block ID = lowercase hex SHA256(header). Pre = header omitting the nonce field entirely.
+T(d,m) = RFC 9861 TurboSHAKE256, domain byte d, message m, 32 output bytes.
+Seed = T(0x10, "PulseDAG/PulseHash/v1.1/matrix" || LP(effective ID)).
+Initialize xoshiro256++ with four successive u64le seed words. Replace all-zero state with (1,0,0,0).
+Next word = rotl64(s0+s3,23)+s0. All state operations wrap at 64 bits. Apply in order:
+t=s1<<17, s2^=s0, s3^=s1, s1^=s2, s0^=s3, s2^=t, s3=rotl64(s3,45).
+Draw a 64 by 64 matrix row-major, 16 nibbles per word, least significant first.
+Use first matrix of rank 64 modulo 65521. Continue stream across draws. Fail after 16 draws.
+P=T(0x11,Pre). S=T(0x12,P || u64le(nonce)). Split S into 64 nibbles v, high first.
+w[i]=floor(sum over j=0..63 of M[i,j]*v[j] / 1024), with exact integer accumulation.
+X[k]=S[k] XOR (16*w[2*k]+w[2*k+1]) for k=0..31. Digest=T(0x13,X).
+Compact target = floor((bits AND 0x7fffff) * 256^((bits >> 24)-3)).
+Require positive target within configured bounds, canonical shortest unsigned compact encoding
+(with leading zero when needed to clear the mantissa sign bit) and expected selected-parent bits.
+PoW predicate = big-endian unsigned 256-bit digest <= target. No other algorithm or fallback.
+PoW alone cannot establish identity, authorized ancestry, score, roots or DAG admission.

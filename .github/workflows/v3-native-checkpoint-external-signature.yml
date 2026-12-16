@@ -6,6 +6,9 @@ on:
     paths:
       - crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs
       - crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs
+      - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
+      - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs
+      - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
       - crates/pulsedag-core/src/lib.rs
       - .github/workflows/v3-native-checkpoint-external-signature.yml
@@ -76,7 +79,16 @@ jobs:
             echo "::error::Hybrid checkpoint verifier wired outside dormant module"
             exit 1
           fi
+          python3 - <<'PY'
+          from pathlib import Path
+
+          candidate = Path("crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs")
+          fork = candidate.with_suffix("") / "pow_pulsehash_v1_fork_study.rs"
+          assert '#[cfg(test)]\nmod pow_pulsehash_v1_fork_study;' in candidate.read_text(encoding="utf-8")
+          assert "\nmod mixed;\n" in fork.read_text(encoding="utf-8")
+          PY
           if git grep -n -F 'read_dormant_verified_hybrid_checkpoint_bytes' -- '*.rs' |
+             grep -v -E '^crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed\.rs:[0-9]+:use snapshot::read_dormant_verified_hybrid_checkpoint_bytes as read;$' |
              grep -v -F 'crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs:' |
              grep -v -E '^crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3\.rs:[0-9]+:    crate::native_v3_checkpoint_snapshot_bytes_trial::read_dormant_verified_hybrid_checkpoint_bytes\($'; then
             echo "::error::Hybrid checkpoint byte reader wired outside dormant module"

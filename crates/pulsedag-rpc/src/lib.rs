@@ -1,5 +1,7 @@
 pub mod api;
 pub mod handlers;
+#[cfg(feature = "pulsehash-study")]
+pub mod pulsehash_d8_study;
 pub mod redaction;
 #[path = "routes_public.rs"]
 pub mod routes;

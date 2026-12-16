@@ -31,10 +31,36 @@ jobs:
       - name: No external runtime consumers
         run: |
           set -euo pipefail
-          for symbol in validate_dormant_hybrid_reward_claim_v3 build_dormant_hybrid_reward_claim_v3 validate_dormant_hybrid_non_genesis_reward_v3; do
-            paths=$(git grep -l "$symbol" -- '*.rs')
-            test "$paths" = "crates/pulsedag-core/src/reward_settlement_v3.rs"
-          done
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          core = Path("crates/pulsedag-core/src")
+          candidate = core / "native_ghostdag_policy_candidate_v3.rs"
+          fork = candidate.with_suffix("") / "pow_pulsehash_v1_fork_study"
+          mixed = fork / "mixed.rs"
+          study_exists = mixed.is_file()
+          if study_exists:
+              assert '#[cfg(test)]\nmod pow_pulsehash_v1_fork_study;' in candidate.read_text(encoding="utf-8")
+              assert "\nmod mixed;\n" in fork.with_suffix(".rs").read_text(encoding="utf-8")
+              study_lines = mixed.read_text(encoding="utf-8").splitlines()
+
+          for symbol, alias in (
+              ("validate_dormant_hybrid_reward_claim_v3", None),
+              ("build_dormant_hybrid_reward_claim_v3", "reward"),
+              ("validate_dormant_hybrid_non_genesis_reward_v3", "check_reward"),
+          ):
+              paths = subprocess.check_output(
+                  ["git", "grep", "-l", "-F", symbol, "--", "*.rs"], text=True
+              ).splitlines()
+              expected = {str(core / "reward_settlement_v3.rs")}
+              if study_exists and alias:
+                  assert [line.strip() for line in study_lines if symbol in line] == [
+                      f"{symbol} as {alias},"
+                  ]
+                  expected.add(str(mixed))
+              assert set(paths) == expected, f"Unexpected reward references for {symbol}: {paths}"
+          PY
       - name: Exact candidate regression
         run: |
           set -euo pipefail
