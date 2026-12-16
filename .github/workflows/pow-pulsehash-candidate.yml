@@ -141,6 +141,13 @@ jobs:
           set -euo pipefail
           cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
 
+      - name: Selected PulseHash header verifier
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib pow_v3::tests::pulsehash_selected_ \
+            2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
+          grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
+
       - name: Wallet D=8 wire and identity replay
         run: |
           set -euo pipefail
