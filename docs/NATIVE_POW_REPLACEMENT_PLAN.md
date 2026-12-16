@@ -2,6 +2,8 @@
 
 **Decision:** remove KHeavyHash from first-network consensus. No live network exists; no hard fork, migration or dual-algorithm fallback. **Algorithm selection pending.** PulseHash is provisional naming only.
 
+The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two experimental proof definitions to their identity vectors, difficulty measurements and native integration criteria.
+
 ## Coordination
 
 Claude is already working on algorithm design. Proposed division: Claude — candidate reference, cryptographic rationale and benchmarks; ChatGPT — dependency inventory, independent validation, integration and CI. Agree exact input/output, versioned algorithm identity, byte order, domain separation and genesis binding before canonical changes. Do not start a competing engine. Record all candidate PRs in #1628.
