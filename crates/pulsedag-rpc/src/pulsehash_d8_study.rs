@@ -23,6 +23,20 @@ pub struct PulseHashD8RpcHistory {
     headers: Vec<BlockHeaderV3>,
     tip_header: BlockHeaderV3,
     expected_bits: u32,
+    snapshot_pin: Option<SnapshotPin>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SnapshotPin {
+    generation: u64,
+    commitment: [u8; 32],
+}
+
+/// Server-held work bound to an independently pinned recovered history.
+/// Submission payloads cannot construct or replace this trusted record.
+pub struct PulseHashD8SnapshotJob {
+    pin: SnapshotPin,
+    header: BlockHeaderV3,
 }
 
 impl PulseHashD8RpcHistory {
@@ -47,10 +61,14 @@ impl PulseHashD8RpcHistory {
         tip: &str,
         expected_commitment: &[u8; 32],
     ) -> Result<Self, String> {
-        let history = Self::from_rocksdb(path, expected_generation, chain_id, genesis, tip)?;
+        let mut history = Self::from_rocksdb(path, expected_generation, chain_id, genesis, tip)?;
         if history.history_commitment(expected_generation)? != *expected_commitment {
             return Err("unexpected PulseHash study history commitment".to_owned());
         }
+        history.snapshot_pin = Some(SnapshotPin {
+            generation: expected_generation,
+            commitment: *expected_commitment,
+        });
         Ok(history)
     }
 
@@ -124,6 +142,7 @@ impl PulseHashD8RpcHistory {
             headers: input,
             tip_header,
             expected_bits,
+            snapshot_pin: None,
         })
     }
 
@@ -152,6 +171,41 @@ impl PulseHashD8RpcHistory {
         self.profile
             .prepare(header, bits)
             .map_err(|error| error.to_string())
+    }
+
+    /// Retain the verified generation and complete history with a local template.
+    pub fn prepare_snapshot_job(
+        &self,
+        header: &BlockHeaderV3,
+    ) -> Result<PulseHashD8SnapshotJob, String> {
+        let pin = self
+            .snapshot_pin
+            .ok_or_else(|| "PulseHash snapshot job requires pinned history".to_owned())?;
+        self.prepare_job(header)?;
+        Ok(PulseHashD8SnapshotJob {
+            pin,
+            header: header.clone(),
+        })
+    }
+
+    /// Check a retained job against the caller's current pinned history.
+    /// Admission must serialize this check with accepted-state updates. This
+    /// offline check neither refreshes the database nor writes accepted blocks.
+    pub fn accepts_snapshot_submission(
+        &self,
+        job: &PulseHashD8SnapshotJob,
+        chain_id: &str,
+        header: &BlockHeaderV3,
+    ) -> Result<bool, String> {
+        let current = self
+            .snapshot_pin
+            .ok_or_else(|| "PulseHash snapshot job requires pinned history".to_owned())?;
+        if current != job.pin {
+            return Ok(false);
+        }
+        Ok(self
+            .prepare_job(&job.header)?
+            .accepts_submission(chain_id, header))
     }
 
     fn job_parameters(&self, header: &BlockHeaderV3) -> Result<(u64, u32), String> {
