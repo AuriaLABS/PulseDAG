@@ -1,12 +1,11 @@
 # PulseHash candidate selection review
 
-**Offline review candidate.** Matrix v1.1 with Q64 work and D=8 is the
-integration profile under review. The offline integration was consolidated by
+**Owner-selected profile; runtime integration pending.** On 2026-12-16 the owner
+approved matrix v1.1 with Q64 work and D=8 for canonical replacement. The offline integration was consolidated by
 [#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). Snapshot and
 serialized-writer regressions through [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750)
 are integrated. The source baseline for this handoff is
-`5c5b02bdc184aed773ca02d3d004ac03bb59baae`. The joint recommendation and
-owner's algorithm selection belong in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
+`5c5b02bdc184aed773ca02d3d004ac03bb59baae`. The owner selection and outstanding technical review are tracked in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
 Public testnet and mainnet remain **NO-GO** under
 [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
 
@@ -147,7 +146,7 @@ fixture. [x86-64 and ARM64 evidence](https://github.com/AuriaLABS/PulseDAG/actio
 
 | Open item | Evidence required to close it |
 | --- | --- |
-| Algorithm selection | Record the joint recommendation and the owner's selected proof in #1628. Compare matrix v1.1 against full-round SHAKE using the paired verification, mining and resource evidence. Physical energy and specialized hardware economics remain open. |
+| Owner selection recorded; technical review open | The owner selected matrix v1.1 / Q64 / D=8 on 2026-12-16 in #1628. Complete outstanding internal cross-review and disclose physical energy and specialized hardware uncertainties. Selection is not evidence that these reviews passed. |
 | Difficulty and PQ-13 | Carry forward D=8 for integration. Review measured propagation against the simulated cadence and recovery criteria. Record the assumptions about concentration, quantum search and retarget under the selected proof. |
 | Authenticated startup | Define who provides the trusted local manifest and key material. Bind the approved chain, genesis, algorithm and configuration across daemon, miner and wallet. Test profile replacement and foreign ancestry. |
 | Accepted GD-08 journal | Commit the accepted generation, selected tip, validated header set commitment and monetary state together. Read a coherent snapshot for a mining job and recheck its generation at submission. Test restart, branch switch, stale job and invalid ancestry against the authoritative writer. |
@@ -221,7 +220,9 @@ passed on x86-64 and ARM64. Its merge
 at that merge subsequently passed. These counts apply to those exact commits,
 not later main commits. Code review is not an independent cryptographic audit.
 
-The next gate is the recorded joint recommendation and canonical proof
-selection, followed by the complete accepted-transition implementation above.
+Owner selection now authorizes canonical replacement work. Complete the
+accepted-transition implementation above and the outstanding technical review.
 Additional test-only writer regressions alone cannot close #1466 or authorize
 live mining.
+
+The selected proof specification digest is `70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783`; the selected D=8 work-rule digest is `aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6`. The fixture chain/configuration/genesis remain study values, not an approved production network manifest. This owner decision does not certify joint review, energy efficiency, ASIC resistance or quantum resistance.

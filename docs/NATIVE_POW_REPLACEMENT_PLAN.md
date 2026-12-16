@@ -1,8 +1,10 @@
 # Native PoW replacement — POW-01 (#1628)
 
-**Decision:** remove KHeavyHash from first-network consensus. No live network exists; no hard fork, migration or dual-algorithm fallback. **Algorithm selection pending.** PulseHash is provisional naming only.
+**Decision:** remove KHeavyHash from first-network consensus. No live network exists; no hard fork, migration or dual-algorithm fallback. **Owner selection 2026-12-16:** PulseHash matrix v1.1, Q64 work and D=8. Canonical integration and production identity remain pending.
 
 The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two experimental proof definitions to their identity vectors, difficulty measurements and native integration criteria.
+
+The current owner decision supersedes historical selection-pending wording in the dated research protocol below. It authorizes replacement implementation, not runtime activation or a claim that outstanding technical review is complete.
 
 ## Coordination
 
@@ -32,7 +34,7 @@ The March 31, 2027 public-testnet objective is conditional and at risk until ben
 opt-in daemon, miner, wallet and RPC adapters, as recorded in the
 [selection review](POW_PULSEHASH_SELECTION_REVIEW.md). These do not authorize
 canonical runtime wiring, public service activation or release configuration.
-Algorithm selection remains pending. Keep both launch gates NO-GO, monetary mining OFF and contracts
+Canonical runtime integration remains pending. Keep both launch gates NO-GO, monetary mining OFF and contracts
 INACTIVE. Preserve Claude's work; hypotheses below are comparison categories, not an
 instruction to replace an existing design or a claim that either is secure.
 
@@ -147,8 +149,8 @@ phase. Before then, require internal ChatGPT/Claude evaluation, independently
 reproduced vectors, exact-head CI and closure of blocking findings. Do not
 represent this as human audit or joint approval when only one agent reviewed.
 Outstanding external PoW findings must be resolved before mainnet approval.
-This clarifies review timing; it does not select an algorithm, waive security
-findings or grant GO. Any conflicting launch-gate text must be explicitly
+This clarifies review timing; it does not waive security findings or grant GO.
+The separate 2026-12-16 owner decision selects matrix v1.1 / Q64 / D=8. Any conflicting launch-gate text must be explicitly
 reconciled in #781 before authorization. The separately revised PQ-12 policy
 does not silently waive POW-01 requirements.
 
