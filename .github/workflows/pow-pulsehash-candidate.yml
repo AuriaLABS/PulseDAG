@@ -57,6 +57,7 @@ on:
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
       - "crates/pulsedag-storage/src/root.rs"
+      - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
       - "scripts/test_pulsehash_rocksdb.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
@@ -159,6 +160,18 @@ jobs:
           cargo test --locked -p pulsedagd --features pulsehash-study \
             --test pulsehash_startup_check \
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
+          grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
+            ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: Accepted-generation snapshot consistency
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-storage --lib \
+            native_accepted_disk_v3::tests::accepted_snapshot_preserves_generation_across_a_later_commit \
+            -- --exact 2>&1 | tee ci-evidence/pulsehash/accepted-snapshot.txt
+          grep -Fxq \
+            'test native_accepted_disk_v3::tests::accepted_snapshot_preserves_generation_across_a_later_commit ... ok' \
+            ci-evidence/pulsehash/accepted-snapshot.txt
 
       - name: Offline RPC and miner D=8 round trip
         run: |

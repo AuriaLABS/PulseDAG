@@ -7,7 +7,7 @@
 //! economic acceptance. This module must never activate a GetBlock route.
 
 use bincode::Options as _;
-use rocksdb::{Options, DB};
+use rocksdb::{Options, ReadOptions, Snapshot, DB};
 use serde::{Deserialize, Serialize};
 
 use pulsedag_core::genesis_v3::dormant_native_genesis_envelope_v3_ns;
@@ -80,6 +80,34 @@ pub struct NativeV3AcceptedRocksDbReadOnlyV1 {
     frozen_genesis_hash: String,
 }
 
+/// A read-only view of one committed RocksDB generation.
+pub struct NativeV3AcceptedSnapshotV1<'a> {
+    reader: &'a NativeV3AcceptedRocksDbReadOnlyV1,
+    snapshot: Snapshot<'a>,
+    generation: u64,
+}
+
+impl NativeV3AcceptedSnapshotV1<'_> {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Check the body, accepted membership and independent journal in this view.
+    pub fn read_consistent_accepted(
+        &self,
+        hash: &str,
+    ) -> Result<Option<NativeV3AcceptedDiskRowV1>, String> {
+        self.reader
+            .read_consistent_accepted_at(hash, self.generation, &self.read_options())
+    }
+
+    fn read_options(&self) -> ReadOptions {
+        let mut options = ReadOptions::default();
+        options.set_snapshot(&self.snapshot);
+        options
+    }
+}
+
 fn canonical_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
@@ -140,6 +168,7 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         cf_name: &str,
         key: &[u8],
         limit: usize,
+        options: &ReadOptions,
     ) -> Result<Option<Vec<u8>>, String> {
         let cf = self
             .db
@@ -147,7 +176,7 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
             .ok_or_else(|| format!("missing {cf_name}"))?;
         let value = self
             .db
-            .get_cf(cf, key)
+            .get_cf_opt(cf, key, options)
             .map_err(|e| format!("read {cf_name}: {e}"))?;
         if let Some(bytes) = &value {
             if bytes.is_empty() || bytes.len() > limit {
@@ -159,7 +188,12 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
 
     fn verify_frozen_identity(&self) -> Result<(), String> {
         let raw = self
-            .checked_get(CF_META, IDENTITY_KEY, MAX_IDENTITY_BYTES)?
+            .checked_get(
+                CF_META,
+                IDENTITY_KEY,
+                MAX_IDENTITY_BYTES,
+                &ReadOptions::default(),
+            )?
             .ok_or_else(|| "native accepted database identity missing".to_string())?;
         let identity: PersistedNativeIdentityV1 = serde_json::from_slice(&raw)
             .map_err(|e| format!("invalid native accepted database identity: {e}"))?;
@@ -174,17 +208,30 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
     }
 
     pub fn current_generation(&self) -> Result<u64, String> {
+        self.current_generation_at(&ReadOptions::default())
+    }
+
+    fn current_generation_at(&self, options: &ReadOptions) -> Result<u64, String> {
         let value = self
-            .checked_get(CF_META, GENERATION_KEY, 8)?
+            .checked_get(CF_META, GENERATION_KEY, 8, options)?
             .ok_or_else(|| "native accepted generation missing".to_string())?;
         positive_generation(&value)
     }
 
     pub fn read_accepted(&self, hash: &str) -> Result<Option<NativeV3AcceptedDiskRowV1>, String> {
+        self.read_accepted_at(hash, &ReadOptions::default())
+    }
+
+    fn read_accepted_at(
+        &self,
+        hash: &str,
+        options: &ReadOptions,
+    ) -> Result<Option<NativeV3AcceptedDiskRowV1>, String> {
         if !canonical_hash(hash) {
             return Err("invalid requested native-v3 hash".into());
         }
-        let Some(raw) = self.checked_get(CF_BODIES, hash.as_bytes(), MAX_ROW_BYTES)? else {
+        let Some(raw) = self.checked_get(CF_BODIES, hash.as_bytes(), MAX_ROW_BYTES, options)?
+        else {
             return Ok(None);
         };
         let row: PersistedNativeRowV1 = native_row_codec()
@@ -222,10 +269,19 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         hash: &str,
         snapshot_generation: u64,
     ) -> Result<Option<u64>, String> {
+        self.has_accepted_membership_at(hash, snapshot_generation, &ReadOptions::default())
+    }
+
+    fn has_accepted_membership_at(
+        &self,
+        hash: &str,
+        snapshot_generation: u64,
+        options: &ReadOptions,
+    ) -> Result<Option<u64>, String> {
         if !canonical_hash(hash) || snapshot_generation == 0 {
             return Err("invalid native-v3 accepted membership lookup".into());
         }
-        let Some(raw) = self.checked_get(CF_MEMBERSHIP, hash.as_bytes(), 8)? else {
+        let Some(raw) = self.checked_get(CF_MEMBERSHIP, hash.as_bytes(), 8, options)? else {
             return Ok(None);
         };
         let committed = positive_generation(&raw)?;
@@ -240,10 +296,21 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         hash: &str,
         snapshot_generation: u64,
     ) -> Result<Option<NativeV3IndependentJournalV1>, String> {
+        self.independent_journal_at(hash, snapshot_generation, &ReadOptions::default())
+    }
+
+    fn independent_journal_at(
+        &self,
+        hash: &str,
+        snapshot_generation: u64,
+        options: &ReadOptions,
+    ) -> Result<Option<NativeV3IndependentJournalV1>, String> {
         if !canonical_hash(hash) || snapshot_generation == 0 {
             return Err("invalid independent consensus-journal lookup".into());
         }
-        let Some(raw) = self.checked_get(CF_JOURNAL, hash.as_bytes(), MAX_JOURNAL_BYTES)? else {
+        let Some(raw) =
+            self.checked_get(CF_JOURNAL, hash.as_bytes(), MAX_JOURNAL_BYTES, options)?
+        else {
             return Ok(None);
         };
         let entry: NativeV3IndependentJournalV1 = serde_json::from_slice(&raw)
@@ -258,6 +325,19 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         Ok(Some(entry))
     }
 
+    /// Pin the current generation for a series of accepted-row lookups.
+    pub fn accepted_snapshot(&self) -> Result<NativeV3AcceptedSnapshotV1<'_>, String> {
+        let snapshot = self.db.snapshot();
+        let mut options = ReadOptions::default();
+        options.set_snapshot(&snapshot);
+        let generation = self.current_generation_at(&options)?;
+        Ok(NativeV3AcceptedSnapshotV1 {
+            reader: self,
+            snapshot,
+            generation,
+        })
+    }
+
     /// Read a coherent committed row from all three independent namespaces.
     /// A missing body is only Missing if the other namespaces are also absent.
     /// This verifies stored consistency, not economic consensus or finality.
@@ -265,19 +345,29 @@ impl NativeV3AcceptedRocksDbReadOnlyV1 {
         &self,
         hash: &str,
     ) -> Result<Option<NativeV3AcceptedDiskRowV1>, String> {
-        let before = self.current_generation()?;
-        let body = self.read_accepted(hash)?;
-        let membership = self.has_accepted_membership(hash, before)?;
-        let journal = self.independent_journal(hash, before)?;
-        if self.current_generation()? != before {
+        let snapshot = self.accepted_snapshot()?;
+        let row = snapshot.read_consistent_accepted(hash)?;
+        if self.current_generation()? != snapshot.generation() {
             return Err("native accepted generation changed during read".into());
         }
+        Ok(row)
+    }
+
+    fn read_consistent_accepted_at(
+        &self,
+        hash: &str,
+        snapshot_generation: u64,
+        options: &ReadOptions,
+    ) -> Result<Option<NativeV3AcceptedDiskRowV1>, String> {
+        let body = self.read_accepted_at(hash, options)?;
+        let membership = self.has_accepted_membership_at(hash, snapshot_generation, options)?;
+        let journal = self.independent_journal_at(hash, snapshot_generation, options)?;
         match (body, membership, journal) {
             (None, None, None) => Ok(None),
             (Some(row), Some(generation), Some(entry)) => {
                 if row.committed_generation != generation
                     || entry.accepted_generation != generation
-                    || generation > before
+                    || generation > snapshot_generation
                 {
                     return Err("inconsistent native accepted generation".into());
                 }
@@ -361,14 +451,15 @@ mod tests {
             use std::collections::BTreeMap;
 
             const MAX_AUDIT_BLOCKS: u64 = 32;
-            let generation = self.current_generation()?;
+            let snapshot = self.accepted_snapshot()?;
+            let generation = snapshot.generation();
             if generation > MAX_AUDIT_BLOCKS || !canonical_hash(expected_tip) {
                 return Err("unsupported bounded native linear audit tip".into());
             }
             let mut cursor = expected_tip.to_owned();
             let mut descending = Vec::new();
             for expected in (1..=generation).rev() {
-                let row = self
+                let row = snapshot
                     .read_consistent_accepted(&cursor)?
                     .ok_or_else(|| "missing accepted ancestor in native audit".to_string())?;
                 let envelope = row.frame.envelope();
@@ -426,7 +517,7 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
             let persisted = self
-                .checked_get(CF_META, TRIAL_MONETARY_KEY, 64)?
+                .checked_get(CF_META, TRIAL_MONETARY_KEY, 64, &snapshot.read_options())?
                 .ok_or_else(|| "native stored monetary commitment missing".to_string())?;
             if persisted != commitment.as_bytes() {
                 return Err("native stored monetary commitment differs from replay".into());
@@ -1900,6 +1991,44 @@ mod tests {
         assert_eq!(reader.independent_journal(&hash, 4), Ok(None));
         assert!(reader.independent_journal(&hash, 0).is_err());
         assert!(reader.has_accepted_membership(&hash, 3).is_err());
+        drop(reader);
+        let _ = std::fs::remove_dir_all(db_path);
+    }
+
+    #[test]
+    fn accepted_snapshot_preserves_generation_across_a_later_commit() {
+        let db_path = path();
+        let (genesis, frame) = fixture();
+        let hash = frame.envelope().hash.clone();
+        let db = open_test_writer(&db_path);
+        trial_write(&db, &frame, &genesis, 4, true, true);
+        let reader = NativeV3AcceptedRocksDbReadOnlyV1 {
+            db,
+            chain_id: CHAIN.to_owned(),
+            genesis_timestamp_ns: NS,
+            frozen_genesis_hash: genesis,
+        };
+
+        let earlier = reader.accepted_snapshot().unwrap();
+        assert_eq!(earlier.generation(), 4);
+        let mut changed = WriteBatch::default();
+        changed.put_cf(
+            reader.db.cf_handle(CF_META).unwrap(),
+            GENERATION_KEY,
+            5_u64.to_le_bytes(),
+        );
+        changed.delete_cf(reader.db.cf_handle(CF_JOURNAL).unwrap(), hash.as_bytes());
+        reader.db.write(changed).unwrap();
+
+        let old_row = earlier.read_consistent_accepted(&hash).unwrap().unwrap();
+        assert_eq!(old_row.committed_generation, 4);
+        let latest = reader.accepted_snapshot().unwrap();
+        assert_eq!(latest.generation(), 5);
+        assert!(latest.read_consistent_accepted(&hash).is_err());
+        assert!(reader.read_consistent_accepted(&hash).is_err());
+
+        drop(latest);
+        drop(earlier);
         drop(reader);
         let _ = std::fs::remove_dir_all(db_path);
     }
