@@ -1,5 +1,6 @@
 mod bootnodes;
 mod getblock;
+mod inbound_bounds;
 mod live_compact_relay_v1;
 mod live_fast_sync_v1;
 mod live_protocol_sync_v1;
@@ -46,6 +47,12 @@ use crate::getblock::{
     reserve_peer_addressed_getblock_local_request_id,
     summarize_unapproved_direct_getblock_event_v1, DirectGetBlockSwarmBehaviourV1,
     OutstandingGetBlockRequest, DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED,
+};
+pub use crate::inbound_bounds::{
+    inbound_channel, inbound_event_weight, inbound_message_byte_limit,
+    inbound_message_size_allowed, peek_network_message_variant, InboundQueueAccount,
+    InboundQueueStatus, InboundReceiver, InboundSendError, InboundSender,
+    MAX_INBOUND_QUEUED_EVENTS, MAX_INBOUND_QUEUED_WEIGHT, MAX_NON_BLOCK_MESSAGE_BYTES,
 };
 use crate::live_compact_relay_v1::{
     authorized_compact_relay_from_tip, dispatch_reconstructed_compact_block_v1,
@@ -423,6 +430,11 @@ impl Default for CompactRelayTransportTelemetryV1 {
 
 #[derive(Debug, Clone, Default)]
 pub struct P2pStatus {
+    /// Bounded inbound event queue accounting (see `inbound_bounds`).
+    pub inbound_queue: InboundQueueStatus,
+    /// Inbound messages refused before decoding for exceeding the size limit
+    /// of their message kind.
+    pub inbound_oversized_rejected_total: u64,
     pub chain_id: String,
     pub mode: String,
     pub peer_id: String,
@@ -1019,11 +1031,16 @@ enum OutboundMessage {
 
 pub struct P2pStack {
     pub handle: Arc<dyn P2pHandle>,
-    pub inbound_rx: Option<mpsc::UnboundedReceiver<InboundEvent>>,
+    pub inbound_rx: Option<InboundReceiver>,
 }
 
 #[derive(Default)]
 struct InnerState {
+    /// Accounting of the bounded inbound event queue, when this handle owns one.
+    inbound_queue_account: Option<Arc<InboundQueueAccount>>,
+    /// Inbound messages refused before decoding for exceeding the size limit
+    /// of their message kind.
+    inbound_oversized_rejected_total: u64,
     broadcasted_messages: usize,
     publish_attempts: usize,
     inbound_messages: usize,
@@ -1309,11 +1326,8 @@ pub struct MemoryP2pHandle {
 }
 
 impl MemoryP2pHandle {
-    pub fn new(
-        chain_id: String,
-        peers: Vec<String>,
-    ) -> (Self, mpsc::UnboundedReceiver<InboundEvent>) {
-        let (_inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+    pub fn new(chain_id: String, peers: Vec<String>) -> (Self, InboundReceiver) {
+        let (_inbound_tx, inbound_rx) = inbound_channel();
         let mut state = InnerState::default();
         state.chain_id = chain_id.clone();
         state.mode = P2P_MODE_MEMORY_SIMULATED.into();
@@ -1791,6 +1805,12 @@ impl P2pHandle for MemoryP2pHandle {
             bootnode_inbound_peers_counted,
         ) = connectivity_accounting_diagnostics(&mut inner);
         Ok(P2pStatus {
+            inbound_queue: inner
+                .inbound_queue_account
+                .as_ref()
+                .map(|account| account.status())
+                .unwrap_or_default(),
+            inbound_oversized_rejected_total: inner.inbound_oversized_rejected_total,
             chain_id: inner.chain_id.clone(),
             mode: inner.mode.clone(),
             peer_id: inner.peer_id.clone(),
@@ -2060,9 +2080,7 @@ pub struct Libp2pHandle {
 }
 
 impl Libp2pHandle {
-    pub fn new(
-        cfg: Libp2pConfig,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<InboundEvent>), PulseError> {
+    pub fn new(cfg: Libp2pConfig) -> Result<(Self, InboundReceiver), PulseError> {
         let identity = load_or_create_identity(cfg.identity_path.as_deref())?;
         let local_key = identity.keypair.clone();
         let peer_id = local_key.public().to_peer_id();
@@ -2073,7 +2091,7 @@ impl Libp2pHandle {
             .collect::<Vec<_>>();
 
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<OutboundMessage>();
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel::<InboundEvent>();
+        let (inbound_tx, inbound_rx) = inbound_channel();
 
         let real_network_connectivity = matches!(cfg.runtime, Libp2pRuntimeMode::RealSwarm);
         let (mode, runtime_mode_detail) = match cfg.runtime {
@@ -2148,6 +2166,7 @@ impl Libp2pHandle {
             peer_state_path: peer_state_path(),
             connection_slot_budget: cfg.connection_slot_budget.max(1),
             sync_selection_stickiness_secs: cfg.sync_selection_stickiness_secs,
+            inbound_queue_account: Some(Arc::clone(inbound_tx.account())),
             ..InnerState::default()
         };
         if let Some(path) = state.peer_state_path.as_ref() {
@@ -3970,6 +3989,26 @@ fn mark_inbound_seen_with_metadata(
     }
 }
 
+/// Undo [`mark_inbound_block_seen`] for inventory hashes whose event the
+/// inbound queue refused, so a later inventory can request them again.
+fn unmark_refused_inventory(state: &mut InnerState, hashes: &[PulseHash]) {
+    for hash in hashes {
+        let id = format!("block-inv:{}", hash);
+        state.inbound_seen_at_unix.remove(&id);
+        state.seen_message_ids.remove(&id);
+        state.inbound_seen_cache.remove(&id);
+        let still_seen = state
+            .inbound_seen_cache
+            .values()
+            .any(|entry| entry.block_hash.as_deref() == Some(hash.as_str()));
+        if !still_seen {
+            state.known_block_hashes.remove(hash);
+        }
+        state.inv_hashes_requested = state.inv_hashes_requested.saturating_sub(1);
+    }
+    state.last_drop_reason = Some("inv_block_queue_full".into());
+}
+
 fn mark_inbound_id_seen(state: &mut InnerState, id: String, now: u64) -> bool {
     mark_inbound_seen_with_metadata(state, id, None, None, None, MESSAGE_DEDUP_WINDOW_SECS, now)
 }
@@ -5100,6 +5139,23 @@ fn decode_network_message_for_transport(
     Ok(legacy_message)
 }
 
+/// Whether the bounded inbound queue has room for this block's event. Checked
+/// before the block is recorded as seen or charged to the unique-block
+/// budget, so a refused block can still be delivered by a later copy or a
+/// GetBlock response.
+fn inbound_queue_admits_block(guard: &mut InnerState, block: &Block) -> bool {
+    let Some(account) = guard.inbound_queue_account.as_ref() else {
+        return true;
+    };
+    let weight = inbound_bounds::inbound_block_event_weight(block);
+    if account.has_room_for(weight) {
+        return true;
+    }
+    account.note_shed(weight);
+    guard.last_drop_reason = Some("inbound_queue_full".into());
+    false
+}
+
 /// Access to the real inbound dispatch path for fuzzing (ENG-02, #1622).
 ///
 /// Compiled only for tests and with `--cfg fuzzing` (set by cargo-fuzz), so
@@ -5124,6 +5180,12 @@ pub mod fuzz_dispatch {
         pub chain_rejected: bool,
         /// Inbound events emitted to the daemon.
         pub events: usize,
+        /// Bounded inbound queue right after dispatch, before draining.
+        pub queued_events_after: usize,
+        pub queued_weight_after: usize,
+        /// Queue accounting once every emitted event was received.
+        pub queued_events_drained: usize,
+        pub queued_weight_drained: usize,
         pub known_blocks_before: HashSet<String>,
         pub known_blocks_after: HashSet<String>,
         pub seen_ids_before: HashSet<String>,
@@ -5133,15 +5195,21 @@ pub mod fuzz_dispatch {
     /// A fresh inbound state plus the daemon-side event receiver.
     pub struct DispatchHarness {
         inner: Arc<Mutex<InnerState>>,
-        inbound_tx: mpsc::UnboundedSender<InboundEvent>,
-        inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
+        inbound_tx: InboundSender,
+        inbound_rx: InboundReceiver,
     }
 
     impl Default for DispatchHarness {
         fn default() -> Self {
-            let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+            // The bounded inbound queue, wired to the state as the swarm
+            // runtime wires it, so dispatch sees the same admission checks.
+            let (inbound_tx, inbound_rx) = crate::inbound_channel();
+            let inner = InnerState {
+                inbound_queue_account: Some(Arc::clone(inbound_tx.account())),
+                ..InnerState::default()
+            };
             Self {
-                inner: Arc::new(Mutex::new(InnerState::default())),
+                inner: Arc::new(Mutex::new(inner)),
                 inbound_tx,
                 inbound_rx,
             }
@@ -5174,14 +5242,20 @@ pub mod fuzz_dispatch {
                 &self.inbound_tx,
             );
             let after = self.snapshot();
+            let queued = self.inbound_tx.account().status();
             let mut events = 0;
             while self.inbound_rx.try_recv().is_ok() {
                 events += 1;
             }
+            let drained = self.inbound_tx.account().status();
             DispatchObservation {
                 decode_failed: after.decode_failed > before.decode_failed,
                 chain_rejected: after.chain_mismatch > before.chain_mismatch,
                 events,
+                queued_events_after: queued.queued_events,
+                queued_weight_after: queued.queued_weight,
+                queued_events_drained: drained.queued_events,
+                queued_weight_drained: drained.queued_weight,
                 known_blocks_before: before.known_blocks,
                 known_blocks_after: after.known_blocks,
                 seen_ids_before: before.seen_ids,
@@ -5260,6 +5334,26 @@ pub mod fuzz_dispatch {
             "one wire message emitted {} inbound events",
             observation.events
         );
+        // Bounded inbound queue (#1689): within its caps after dispatch, and
+        // the accounting is released exactly once the events are received.
+        assert!(
+            observation.queued_events_after <= crate::inbound_bounds::MAX_INBOUND_QUEUED_EVENTS
+        );
+        assert!(
+            observation.queued_weight_after <= crate::inbound_bounds::MAX_INBOUND_QUEUED_WEIGHT
+        );
+        assert_eq!(
+            observation.queued_events_after, observation.events,
+            "queued event count disagrees with the events emitted"
+        );
+        assert_eq!(
+            (
+                observation.queued_events_drained,
+                observation.queued_weight_drained
+            ),
+            (0, 0),
+            "queue accounting not released after draining"
+        );
         assert!(
             observation
                 .known_blocks_before
@@ -5299,7 +5393,7 @@ fn dispatch_network_message(
     bytes: &[u8],
     source_peer: Option<&str>,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     dispatch_network_message_with_transport_peer(
         expected_chain_id,
@@ -5317,7 +5411,7 @@ fn dispatch_network_message_with_transport_peer(
     source_peer: Option<&str>,
     transport_peer: Option<&str>,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     // Capability negotiation must never be inherited from a forwarded gossipsub
     // author. Only a directly authored carrier (signed author == transport peer),
@@ -5329,6 +5423,27 @@ fn dispatch_network_message_with_transport_peer(
         (Some(source), None) => Some(source),
         _ => None,
     };
+    // Refuse a message above the size limit of its kind before decoding it
+    // (#1683 follow-up): only block-carrying variants may use the raised
+    // transport ceiling.
+    if !inbound_message_size_allowed(bytes) {
+        if let Ok(mut guard) = inner.lock() {
+            guard.inbound_oversized_rejected_total =
+                guard.inbound_oversized_rejected_total.saturating_add(1);
+            guard.last_drop_reason = Some("oversized_for_message_kind".into());
+            if let Some(peer) = source_peer.or(transport_peer) {
+                score_peer_message_outcome(
+                    &mut guard,
+                    peer,
+                    PeerMessageOutcome::Malformed,
+                    now_unix(),
+                );
+                refresh_connected_peers_from_health(&mut guard);
+                persist_peer_state_if_configured(&guard);
+            }
+        }
+        return;
+    }
     let parsed =
         decode_network_message_for_transport(bytes, capability_peer, expected_chain_id, inner);
     // Gossipsub can forward a message authored by one peer through a different
@@ -5513,6 +5628,11 @@ fn dispatch_network_message_with_transport_peer(
                 guard.blocks_received = guard.blocks_received.saturating_add(1);
                 let now = now_unix();
                 if !inbound_block_recently_seen(&guard, &id, now)
+                    && !inbound_queue_admits_block(&mut guard, &block)
+                {
+                    return;
+                }
+                if !inbound_block_recently_seen(&guard, &id, now)
                     && !admit_inbound_unique_block(&mut guard, now)
                 {
                     return;
@@ -5677,9 +5797,19 @@ fn dispatch_network_message_with_transport_peer(
                         now_unix(),
                     );
                 }
-            }
-            if !requested.is_empty() {
-                let _ = inbound_tx.send(InboundEvent::BlockInventory { hashes: requested });
+                // Queue while still holding the lock, and undo the seen marks
+                // if the queue refuses the event: otherwise these hashes would
+                // stay known although the daemon never got the chance to
+                // request them.
+                if !requested.is_empty() {
+                    if let Err(InboundSendError::QueueFull) =
+                        inbound_tx.send(InboundEvent::BlockInventory {
+                            hashes: requested.clone(),
+                        })
+                    {
+                        unmark_refused_inventory(&mut guard, &requested);
+                    }
+                }
             }
         }
         NetworkMessage::GetHeaders {
@@ -6207,6 +6337,15 @@ fn dispatch_network_message_with_transport_peer(
                 let mut exempt_saturated_delivery = false;
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
+                    // The queue bound applies to every block, solicited or
+                    // not, and is checked before a matching request is
+                    // marked completed, so a refused response leaves its
+                    // request open for a later copy.
+                    if !inbound_block_recently_seen(&guard, &id, now_unix())
+                        && !inbound_queue_admits_block(&mut guard, &block)
+                    {
+                        return;
+                    }
                     let mut correlated_request = false;
                     if let Some(request_id) = request_id.as_ref() {
                         let correlation = classify_block_data_correlation(
@@ -6376,7 +6515,7 @@ fn fake_swarm_bootstrap_events(
     local_peer_id: PeerId,
     cfg: &Libp2pConfig,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     note_swarm_event(inner, format!("swarm-created:{}", local_peer_id));
     let _ = inbound_tx.send(InboundEvent::PeerConnected(format!(
@@ -6401,7 +6540,7 @@ async fn run_libp2p_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     mut outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     fake_swarm_bootstrap_events(local_peer_id, &cfg, &inner, &inbound_tx);
     let mut outbound_queue = OutboundPriorityQueue::default();
@@ -7101,10 +7240,24 @@ fn observe_sole_bootstrap_sync_failure(
 /// P2P accounting falls back to the forwarding neighbour, so rate limits and
 /// penalties for an injected message landed on honest forwarders instead of
 /// its origin.
-fn pulsedag_gossipsub_config() -> gossipsub::Config {
+/// Largest gossipsub message the node sends or accepts. It must hold the
+/// wire form of any consensus-valid block (`MAX_BLOCK_WIRE_JSON_BYTES`, #1683)
+/// inside a `NewBlock` or `BlockData` envelope, plus gossipsub framing (source,
+/// sequence number, signature, key, topic). The libp2p default of 64 KiB
+/// could not carry blocks above roughly 105 typical transactions.
+pub const MAX_GOSSIP_MESSAGE_BYTES: usize =
+    pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES + 64 * 1024;
+const _: () =
+    assert!(MAX_GOSSIP_MESSAGE_BYTES > pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES);
+
+/// The production gossipsub configuration (also used by integration tests).
+pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
-    builder.build().unwrap_or_default()
+    builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
+    builder
+        .build()
+        .expect("PulseDAG gossipsub configuration is valid")
 }
 
 async fn run_libp2p_real_runtime(
@@ -7113,7 +7266,7 @@ async fn run_libp2p_real_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     mut outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     let gossip = match gossipsub::Behaviour::new(
         MessageAuthenticity::Signed(local_key.clone()),
@@ -8315,7 +8468,7 @@ async fn run_libp2p_skeleton_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     run_libp2p_runtime(cfg, local_peer_id, topics, inner, outbound_rx, inbound_tx).await;
 }
@@ -9074,6 +9227,12 @@ impl P2pHandle for Libp2pHandle {
             bootnode_inbound_peers_counted,
         ) = connectivity_accounting_diagnostics(&mut inner);
         Ok(P2pStatus {
+            inbound_queue: inner
+                .inbound_queue_account
+                .as_ref()
+                .map(|account| account.status())
+                .unwrap_or_default(),
+            inbound_oversized_rejected_total: inner.inbound_oversized_rejected_total,
             chain_id: inner.chain_id.clone(),
             mode: inner.mode.clone(),
             peer_id: inner.peer_id.clone(),
@@ -9367,6 +9526,10 @@ mod tests {
             decode_failed: false,
             chain_rejected: true,
             events: 0,
+            queued_events_after: 0,
+            queued_weight_after: 0,
+            queued_events_drained: 0,
+            queued_weight_drained: 0,
             known_blocks_before: known.clone(),
             known_blocks_after: known,
             seen_ids_before: seen.clone(),
@@ -9469,6 +9632,14 @@ mod tests {
         let mut observation = rejected_observation();
         observation.seen_ids_after = ["block:y".to_string()].into_iter().collect();
         crate::fuzz_dispatch::check_foreign_chain(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "queue accounting not released after draining")]
+    fn dispatch_checks_catch_unreleased_queue_accounting() {
+        let mut observation = rejected_observation();
+        observation.queued_weight_drained = 1;
+        crate::fuzz_dispatch::check_invariants(&observation);
     }
 
     #[test]
@@ -10011,7 +10182,7 @@ mod tests {
     #[test]
     fn chain_id_mismatch_drops_inbound_tx() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "wrongnet".into(),
             transaction: sample_tx("tx-wrong-chain"),
@@ -10029,7 +10200,7 @@ mod tests {
     #[test]
     fn oversized_inbound_tx_message_is_rejected() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let mut tx = sample_tx("tx-too-large");
         tx.outputs.push(pulsedag_core::types::TxOutput {
             address: "a".repeat(MAX_TX_MESSAGE_BYTES),
@@ -10045,11 +10216,14 @@ mod tests {
 
         assert!(inbound_rx.try_recv().is_err());
         let guard = inner.lock().unwrap();
-        assert_eq!(guard.tx_inbound_received, 1);
-        assert_eq!(guard.tx_inbound_invalid, 1);
+        // Refused before decoding: a transaction message may not exceed the
+        // non-block limit, which equals MAX_TX_MESSAGE_BYTES.
+        assert_eq!(MAX_TX_MESSAGE_BYTES, MAX_NON_BLOCK_MESSAGE_BYTES);
+        assert_eq!(guard.inbound_oversized_rejected_total, 1);
+        assert_eq!(guard.tx_inbound_received, 0);
         assert_eq!(
             guard.last_drop_reason.as_deref(),
-            Some("tx_message_too_large")
+            Some("oversized_for_message_kind")
         );
     }
 
@@ -10071,7 +10245,7 @@ mod tests {
     #[test]
     fn duplicate_tx_announcements_are_suppressed() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("tx-dup-announcement");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -11921,7 +12095,7 @@ mod inventory_tests {
             peer_id: "target-peer".into(),
             ..InnerState::default()
         }));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let request = NetworkMessage::GetHeaders {
             chain_id: "testnet".into(),
             locator: vec!["common".into()],
@@ -11975,7 +12149,7 @@ mod inventory_tests {
             peer_id: "requesting-peer".into(),
             ..InnerState::default()
         }));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("unused-hash");
         let hash = protocol_block_hash(&block.header, "testnet").expect("header hash");
         let response = NetworkMessage::Headers {
@@ -12047,7 +12221,7 @@ mod inventory_tests {
     #[test]
     fn same_block_from_two_peers_is_accepted_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("dedupe-block");
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: "testnet".into(),
@@ -12073,6 +12247,72 @@ mod inventory_tests {
         assert_eq!(entry.peer_source.as_deref(), Some("peer-a"));
     }
 
+    #[test]
+    fn block_refused_by_a_full_inbound_queue_is_not_recorded_as_seen() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let block = sample_block("queue-full-block");
+        let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: "testnet".into(),
+            block: block.clone(),
+        })
+        .unwrap();
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(
+                guard.last_drop_reason.as_deref(),
+                Some("inbound_queue_full")
+            );
+            assert!(!guard
+                .inbound_seen_cache
+                .contains_key("block:queue-full-block"));
+            assert_eq!(guard.inbound_unique_block_window_count, 0);
+            assert_eq!(inbound_tx.account().status().shed_events_total, 1);
+        }
+
+        // Once the node drains the queue, a later copy is delivered.
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-b"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { block: received, .. }) if received.hash == block.hash
+        ));
+        let status = inbound_tx.account().status();
+        assert_eq!((status.queued_events, status.queued_weight), (0, 0));
+    }
+
+    #[test]
+    fn oversized_non_block_message_is_refused_before_decoding_and_scored() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        // Not valid JSON past the tag: it would fail to decode, so a
+        // decode-failure count of 0 shows the bytes were never decoded.
+        let mut wire = br#"{"type":"GetTips""#.to_vec();
+        wire.resize(MAX_NON_BLOCK_MESSAGE_BYTES + 1, b'x');
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+
+        assert!(inbound_rx.try_recv().is_err());
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_oversized_rejected_total, 1);
+        assert_eq!(guard.inbound_decode_failed, 0);
+        assert_eq!(
+            guard.last_drop_reason.as_deref(),
+            Some("oversized_for_message_kind")
+        );
+        assert!(guard.peer_book.contains_key("peer-a"));
+    }
+
     /// Pin the budget window so a wall-clock second boundary during the test
     /// cannot reset it: `now - u64::MAX` saturates to 0.
     fn pin_unique_block_window(inner: &Arc<Mutex<InnerState>>, used: usize) {
@@ -12093,7 +12333,7 @@ mod inventory_tests {
     fn unique_block_budget_caps_trivial_difficulty_flood_across_peers() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let extra = 5;
         for i in 0..INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW + extra {
             // Distinct blocks declaring a trivial difficulty: P2P cannot tell
@@ -12158,7 +12398,7 @@ mod inventory_tests {
             transactions: vec![],
         };
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: chain_id.into(),
             block: block.clone(),
@@ -12183,10 +12423,16 @@ mod inventory_tests {
     }
 
     #[test]
+    fn gossipsub_message_limit_holds_any_consensus_valid_block() {
+        let config = pulsedag_gossipsub_config();
+        assert_eq!(config.max_transmit_size(), MAX_GOSSIP_MESSAGE_BYTES);
+    }
+
+    #[test]
     fn unique_block_budget_does_not_spend_on_duplicates() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("budget-dup");
         let wire = new_block_wire(&block);
 
@@ -12208,7 +12454,7 @@ mod inventory_tests {
     fn shed_block_is_delivered_after_window_reset() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = new_block_wire(&sample_block("budget-retry"));
 
         dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
@@ -12233,6 +12479,87 @@ mod inventory_tests {
     }
 
     #[test]
+    fn correlated_response_refused_by_a_full_queue_leaves_its_request_open() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            "req-full".into(),
+            OutstandingGetBlockRequest {
+                request_id: "req-full".into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: "full-queue-block".into(),
+                completed: false,
+            },
+        );
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(sample_block("full-queue-block")),
+            request_id: Some("req-full".into()),
+            request_hash: Some("full-queue-block".into()),
+        })
+        .expect("serialize block data");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(!inner.lock().unwrap().outstanding_getblock_requests["req-full"].completed);
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        let guard = inner.lock().unwrap();
+        assert!(guard.outstanding_getblock_requests["req-full"].completed);
+        assert_eq!(guard.getblock_responses_correlated_total, 1);
+        assert_eq!(guard.duplicate_correlated_response_total, 0);
+    }
+
+    #[test]
+    fn inventory_refused_by_a_full_queue_stays_requestable() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let hash = "ab".repeat(32);
+        let wire = serde_json::to_vec(&NetworkMessage::InvBlock {
+            chain_id: "testnet".into(),
+            hashes: vec![hash.clone()],
+        })
+        .expect("serialize inv");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        {
+            let guard = inner.lock().unwrap();
+            assert!(!guard.known_block_hashes.contains(&hash));
+            assert_eq!(guard.inv_hashes_requested, 0);
+        }
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        match inbound_rx.try_recv() {
+            Ok(InboundEvent::BlockInventory { hashes }) => assert_eq!(hashes, vec![hash.clone()]),
+            other => panic!("expected the inventory once the queue drained, got {other:?}"),
+        }
+        let guard = inner.lock().unwrap();
+        assert!(guard.known_block_hashes.contains(&hash));
+        assert_eq!(guard.inv_hashes_requested, 1);
+    }
+
+    #[test]
     fn correlated_recovery_response_is_delivered_under_saturation_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
@@ -12245,7 +12572,7 @@ mod inventory_tests {
                 completed: false,
             },
         );
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::BlockData {
             chain_id: "testnet".into(),
             block: Some(sample_block("recover-block")),
@@ -12306,7 +12633,7 @@ mod inventory_tests {
             let inner = Arc::new(Mutex::new(InnerState::default()));
             pin_unique_block_window(&inner, 0);
             insert_outstanding_request(&inner, "req-race", "race-response");
-            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
             let barrier = std::sync::Barrier::new(THREADS);
 
             std::thread::scope(|scope| {
@@ -12389,7 +12716,7 @@ mod inventory_tests {
     }
 
     fn dispatch_generic(inner: &Arc<Mutex<InnerState>>, block: &Block) -> Option<Block> {
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             &generic_block_data_wire(block),
@@ -12662,7 +12989,7 @@ mod inventory_tests {
         handle
             .request_block_for_dependency(&block.hash)
             .expect("send");
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = crate::inbound_channel();
         drop(inbound_rx);
         dispatch_network_message(
             "testnet",
@@ -13253,7 +13580,7 @@ mod inventory_tests {
         for request_hash in [None, Some("budget-blockdata".to_string())] {
             let inner = Arc::new(Mutex::new(InnerState::default()));
             pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
             let wire = serde_json::to_vec(&NetworkMessage::BlockData {
                 chain_id: "testnet".into(),
                 block: Some(sample_block("budget-blockdata")),
@@ -13276,7 +13603,7 @@ mod inventory_tests {
     #[test]
     fn forwarded_block_event_uses_authenticated_transport_peer_for_recovery() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let mut block = sample_block("forwarded-block");
         block.hash = protocol_block_hash(&block.header, "testnet").expect("block hash");
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
@@ -13312,7 +13639,7 @@ mod inventory_tests {
     #[test]
     fn same_tx_from_two_peers_is_accepted_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("dedupe-tx");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -13355,7 +13682,7 @@ mod inventory_tests {
     #[test]
     fn inventory_requests_only_unknown_hashes() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         {
             let mut guard = inner.lock().unwrap();
             guard.known_block_hashes.insert("known-block".into());
@@ -13386,7 +13713,7 @@ mod inventory_tests {
     #[test]
     fn inventory_request_fanout_is_capped() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let hashes = (0..MAX_INV_BLOCK_REQUEST_FANOUT + 10)
             .map(|idx| format!("inv-{idx}"))
             .collect::<Vec<_>>();
@@ -13414,7 +13741,7 @@ mod inventory_tests {
     #[test]
     fn peer_score_decreases_on_invalid_message() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(
             "testnet",
@@ -13434,7 +13761,7 @@ mod inventory_tests {
     #[test]
     fn peer_score_recovers_after_good_behavior() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             b"not-json",
@@ -13473,7 +13800,7 @@ mod inventory_tests {
     #[test]
     fn repeated_chain_id_mismatch_suppresses_peer() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "wrongnet".into(),
             transaction: Transaction {
@@ -13609,7 +13936,7 @@ mod inventory_tests {
     #[test]
     fn per_peer_inbound_message_budget_rate_limits_noisy_peer() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::GetTips {
@@ -13635,7 +13962,7 @@ mod inventory_tests {
     #[test]
     fn duplicate_block_announcement_is_ignored() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewBlockHash {
             chain_id: "testnet".into(),
             hash: "block-x".into(),
@@ -13655,7 +13982,7 @@ mod inventory_tests {
     #[test]
     fn unknown_block_announcement_can_be_observed_for_get_block_flow() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::BlockAnnounce {
             chain_id: "testnet".into(),
             hash: "unknown-block".into(),
@@ -13689,7 +14016,7 @@ mod inventory_tests {
         };
 
         let new_block_inner = Arc::new(Mutex::new(InnerState::default()));
-        let (new_block_tx, mut new_block_rx) = mpsc::unbounded_channel();
+        let (new_block_tx, mut new_block_rx) = crate::inbound_channel();
         let new_block_wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: "testnet".into(),
             block: invalid.clone(),
@@ -13704,7 +14031,7 @@ mod inventory_tests {
         );
 
         let fallback_inner = Arc::new(Mutex::new(InnerState::default()));
-        let (fallback_tx, mut fallback_rx) = mpsc::unbounded_channel();
+        let (fallback_tx, mut fallback_rx) = crate::inbound_channel();
         let fallback_wire = serde_json::to_vec(&NetworkMessage::BlockData {
             chain_id: "testnet".into(),
             block: Some(invalid.clone()),
@@ -13740,7 +14067,7 @@ mod inventory_tests {
     #[test]
     fn block_data_message_delivers_full_block_to_acceptance_path() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "block-data-1".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13775,7 +14102,7 @@ mod inventory_tests {
     #[test]
     fn block_data_chain_id_mismatch_is_dropped_before_node_acceptance() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "wrong-chain-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13813,7 +14140,7 @@ mod inventory_tests {
     #[test]
     fn v2_2_12_block_chain_id_mismatches_are_dropped_and_counted() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "foreign-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13866,7 +14193,7 @@ mod inventory_tests {
     #[test]
     fn v2_2_12_duplicate_blockdata_is_delivered_once_and_counted() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "duplicate-blockdata".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13910,7 +14237,7 @@ mod inventory_tests {
     #[test]
     fn correlated_blockdata_reenters_acceptance_after_prior_generic_relay() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "correlated-recovery-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13989,7 +14316,7 @@ mod inventory_tests {
     #[test]
     fn peer_addressed_blockdata_requires_exact_request_peer_and_hash() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "correlated-exact-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -14106,7 +14433,7 @@ mod inventory_tests {
     #[test]
     fn peer_addressed_missing_blockdata_requires_exact_request_peer_and_hash() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let request_id = "missing-recovery-request".to_string();
         let block_hash = "missing-recovery-block".to_string();
         inner.lock().unwrap().outstanding_getblock_requests.insert(
@@ -14170,7 +14497,7 @@ mod inventory_tests {
     #[test]
     fn tips_message_delivers_remote_tips_for_catchup_requests() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::Tips {
@@ -14192,7 +14519,7 @@ mod inventory_tests {
     #[test]
     fn getblock_message_delivers_missing_block_request() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::GetBlock {
             chain_id: "testnet".into(),
             hash: "missing-block".into(),
@@ -14315,7 +14642,7 @@ mod deterministic_p2p_sync_coverage_tests {
         let known = sample_block("known-block-data", "genesis", 1);
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-b".into()]);
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         for requested_hash in [&known.hash, "missing-block-data"] {
             let wire = serde_json::to_vec(&NetworkMessage::GetBlock {
@@ -14357,7 +14684,7 @@ mod deterministic_p2p_sync_coverage_tests {
         }
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-sync".into()]);
         handle.request_tips().expect("gettips broadcast");
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::Tips {
@@ -14391,7 +14718,7 @@ mod deterministic_p2p_sync_coverage_tests {
     fn inbound_transaction_is_relayed_once_after_acceptance_and_duplicates_are_suppressed() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-a".into()]);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("relay-once-tx");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -14424,7 +14751,7 @@ mod deterministic_p2p_sync_coverage_tests {
     #[test]
     fn malformed_and_wrong_chain_messages_are_rejected_before_flow_events() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             b"not-json",
@@ -15934,7 +16261,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &wire, Some("peer-v2"), &inner, &inbound_tx);
 
@@ -15965,7 +16292,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
         // Each authenticated author remains below its own budget, while their aggregate
         // exceeds the budget of the one directly connected propagation peer.
@@ -16078,7 +16405,7 @@ mod task27_live_capability_io_tests {
             },
         )
         .unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message_with_transport_peer(
             CHAIN_ID,
@@ -16115,7 +16442,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &wire, None, &inner, &inbound_tx);
 
@@ -16143,7 +16470,7 @@ mod task27_live_capability_io_tests {
             inventory: None,
         })
         .unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(
             CHAIN_ID,

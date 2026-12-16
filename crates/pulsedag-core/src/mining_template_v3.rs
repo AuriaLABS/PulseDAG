@@ -143,9 +143,6 @@ pub fn build_monetary_mining_template_v3(
                 transaction.txid, expected_txid
             )));
         }
-        eligible_fees_atoms = eligible_fees_atoms
-            .checked_add(transaction.fee)
-            .ok_or_else(|| invalid_template("eligible fee arithmetic overflow"))?;
     }
 
     let reward_claim =
@@ -153,10 +150,40 @@ pub fn build_monetary_mining_template_v3(
             .map_err(|error| invalid_template(error.to_string()))?;
     debug_assert_eq!(reward_claim.outputs[0].amount, 0);
 
+    // Keep the dependency-ordered selection within the block-size budget
+    // (#1683). The base holds the reward claim and a header whose roots and
+    // hash already have their finalized fixed lengths.
+    let selected = if crate::block_size::block_size_budget_applies(identity) {
+        let base = Block {
+            hash: "00".repeat(32),
+            header: BlockHeader {
+                version: BLOCK_HEADER_VERSION_V2,
+                parents: parent_context.parents.clone(),
+                timestamp,
+                difficulty,
+                nonce: 0,
+                merkle_root: "00".repeat(32),
+                state_root: "00".repeat(32),
+                blue_score: parent_context.blue_score,
+                height,
+            },
+            transactions: vec![reward_claim.clone()],
+        };
+        crate::block_size::validate_block_size_budget(&base)?;
+        crate::block_size::select_within_block_budget(&base, &ordinary_transactions)
+    } else {
+        ordinary_transactions
+    };
+    for transaction in &selected {
+        eligible_fees_atoms = eligible_fees_atoms
+            .checked_add(transaction.fee)
+            .ok_or_else(|| invalid_template("eligible fee arithmetic overflow"))?;
+    }
+
     let reward_claim_txid = reward_claim.txid.clone();
-    let mut transactions = Vec::with_capacity(ordinary_transactions.len().saturating_add(1));
+    let mut transactions = Vec::with_capacity(selected.len().saturating_add(1));
     transactions.push(reward_claim);
-    transactions.extend(ordinary_transactions);
+    transactions.extend(selected);
     let merkle_root = compute_merkle_root(&transactions);
 
     Ok(MonetaryMiningTemplateV3 {
