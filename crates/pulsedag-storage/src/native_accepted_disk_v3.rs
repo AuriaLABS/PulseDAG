@@ -898,7 +898,7 @@ mod tests {
 
     // Deliberately private, test-only, single-writer linear append. Never
     // expose this as accepted production authority or support fork replacement.
-    fn trial_append_verified_linear(
+    fn prepare_verified_linear_batch(
         db: &DB,
         genesis: &str,
         tip: &String,
@@ -907,7 +907,7 @@ mod tests {
             pulsedag_core::block_envelope_v3::BlockEnvelopeV3,
         >,
         cadence: &[pulsedag_core::monetary_v3::MonetaryCadenceSegment],
-    ) -> Result<(), String> {
+    ) -> Result<WriteBatch, String> {
         use pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_monetary_trial;
 
         const TIP_KEY: &[u8] = b"test_linear_tip";
@@ -1068,9 +1068,224 @@ mod tests {
         batch.put_cf(meta, TIP_KEY, tip.as_bytes());
         batch.put_cf(meta, CADENCE_KEY, report.cadence_fingerprint.as_bytes());
         batch.put_cf(meta, TRIAL_MONETARY_KEY, commitment.as_bytes());
+        Ok(batch)
+    }
+
+    type LinearCorpus = std::collections::BTreeMap<
+        String,
+        pulsedag_core::block_envelope_v3::BlockEnvelopeV3,
+    >;
+    type TrialCadence = pulsedag_core::monetary_v3::MonetaryCadenceSegment;
+
+    fn sync_trial_batch(db: &DB, batch: WriteBatch) -> Result<(), String> {
         let mut options = WriteOptions::default();
         options.set_sync(true);
         db.write_opt(batch, &options).map_err(|e| e.to_string())
+    }
+
+    fn trial_append_verified_linear(
+        db: &DB,
+        genesis: &str,
+        tip: &String,
+        corpus: &LinearCorpus,
+        cadence: &[TrialCadence],
+    ) -> Result<(), String> {
+        let batch = prepare_verified_linear_batch(db, genesis, tip, corpus, cadence)?;
+        sync_trial_batch(db, batch)
+    }
+
+    // Test-only writer ownership. The lock spans the durable-state audit,
+    // preparation and sync write. An uncertain write disables further use of
+    // this handle; recovery must reopen and independently audit durable state.
+    struct SerializedLinearTrialWriter {
+        db: DB,
+        ready: std::sync::Mutex<bool>,
+    }
+
+    impl SerializedLinearTrialWriter {
+        fn append_with(
+            &self,
+            genesis: &str,
+            tip: &String,
+            corpus: &LinearCorpus,
+            cadence: &[TrialCadence],
+            persist: impl FnOnce(&DB, WriteBatch) -> Result<(), String>,
+        ) -> Result<(), String> {
+            let mut ready = self.ready.lock().map_err(|_| "trial writer lock poisoned")?;
+            if !*ready {
+                return Err("trial writer requires reopen and durable audit".into());
+            }
+            let batch =
+                prepare_verified_linear_batch(&self.db, genesis, tip, corpus, cadence)?;
+            // A persistence error may mean that the entire batch reached disk.
+            // Do not infer the durable outcome from the returned error.
+            *ready = false;
+            persist(&self.db, batch)?;
+            *ready = true;
+            Ok(())
+        }
+    }
+
+    fn competing_linear_prefix(offset: u64) -> (String, String, LinearCorpus) {
+        use pulsedag_core::state::UtxoState;
+
+        let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
+        let txs =
+            vec![build_reward_claim_transaction_v3("pulse1nativejournal", 1, CHAIN).unwrap()];
+        let mut header = BlockHeaderV3 {
+            version: BLOCK_HEADER_VERSION_V3,
+            parents: vec![genesis.hash.clone()],
+            timestamp_ns: NS + 500_000_000 + offset,
+            difficulty: 0x207f_ffff,
+            nonce: 0,
+            merkle_root: compute_merkle_root(&txs),
+            state_root: UtxoState::default().compute_state_root().unwrap(),
+            blue_score: 1,
+            height: 1,
+        };
+        header.nonce = (0..4096)
+            .find(|nonce| {
+                header.nonce = *nonce;
+                evaluate_v3_header_pow(&header, CHAIN).unwrap().pow.accepted
+            })
+            .unwrap();
+        let body = build_block_envelope_v3(CHAIN, header, txs).unwrap();
+        let tip = body.hash.clone();
+        let root = genesis.hash.clone();
+        let corpus = LinearCorpus::from([(root.clone(), genesis), (tip.clone(), body)]);
+        (root, tip, corpus)
+    }
+
+    #[test]
+    fn serialized_native_writers_commit_only_one_competing_generation() {
+        use std::sync::{atomic::AtomicUsize, atomic::Ordering, Barrier, Mutex};
+
+        let db_path = path();
+        let writer = SerializedLinearTrialWriter {
+            db: open_test_writer(&db_path),
+            ready: Mutex::new(true),
+        };
+        let cadence = [TrialCadence {
+            activation_score: 0,
+            target_interval_ns: 3_600_000_000_000,
+        }];
+        let candidates = [competing_linear_prefix(0), competing_linear_prefix(1)];
+        assert_ne!(candidates[0].1, candidates[1].1);
+        let start = Barrier::new(2);
+        let writes = AtomicUsize::new(0);
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (genesis, tip, corpus) in &candidates {
+                let (writer, start, writes, cadence) = (&writer, &start, &writes, &cadence);
+                handles.push(scope.spawn(move || {
+                    start.wait();
+                    writer.append_with(genesis, tip, corpus, cadence, |db, batch| {
+                        writes.fetch_add(1, Ordering::SeqCst);
+                        sync_trial_batch(db, batch)
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let winner = results.iter().position(|r| r.is_ok()).unwrap();
+        let loser = 1 - winner;
+        for name in [CF_BODIES, CF_MEMBERSHIP, CF_JOURNAL] {
+            let cf = writer.db.cf_handle(name).unwrap();
+            assert!(writer
+                .db
+                .get_cf(cf, candidates[loser].1.as_bytes())
+                .unwrap()
+                .is_none());
+        }
+        drop(writer);
+        let (genesis, tip, corpus) = &candidates[winner];
+        let reader =
+            NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, genesis).unwrap();
+        assert_eq!(reader.current_generation(), Ok(1));
+        assert!(reader.read_consistent_accepted(tip).unwrap().is_some());
+        let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+            CHAIN, NS, genesis, tip, corpus, &cadence,
+        )
+        .unwrap();
+        reader
+            .audit_dormant_pinned_linear_tip(tip, &cadence, &commitment)
+            .unwrap();
+        drop(reader);
+        std::fs::remove_dir_all(db_path).unwrap();
+    }
+
+    #[test]
+    fn serialized_native_writer_requires_recovery_after_uncertain_write() {
+        use std::sync::Mutex;
+
+        let cadence = [TrialCadence {
+            activation_score: 0,
+            target_interval_ns: 3_600_000_000_000,
+        }];
+        let (genesis, tip, corpus) = competing_linear_prefix(0);
+        for after_sync in [false, true] {
+            let db_path = path();
+            let writer = SerializedLinearTrialWriter {
+                db: open_test_writer(&db_path),
+                ready: Mutex::new(true),
+            };
+            let result = writer.append_with(&genesis, &tip, &corpus, &cadence, |db, batch| {
+                if after_sync {
+                    sync_trial_batch(db, batch)?;
+                }
+                Err("injected uncertain storage failure".into())
+            });
+            assert_eq!(result, Err("injected uncertain storage failure".into()));
+            let blocked = writer.append_with(&genesis, &tip, &corpus, &cadence, |_, _| {
+                panic!("disabled writer reached persistence")
+            });
+            assert_eq!(
+                blocked,
+                Err("trial writer requires reopen and durable audit".into())
+            );
+            let meta = writer.db.cf_handle(CF_META).unwrap();
+            let generation = writer.db.get_cf(meta, GENERATION_KEY).unwrap();
+            assert_eq!(generation, after_sync.then(|| 1_u64.to_le_bytes().to_vec()));
+            for name in [CF_BODIES, CF_MEMBERSHIP, CF_JOURNAL] {
+                let cf = writer.db.cf_handle(name).unwrap();
+                assert_eq!(
+                    writer.db.get_cf(cf, tip.as_bytes()).unwrap().is_some(),
+                    after_sync
+                );
+            }
+            drop(writer);
+            if !after_sync {
+                // An absent identity/generation is not an accepted snapshot.
+                assert!(NativeV3AcceptedRocksDbReadOnlyV1::open(
+                    &db_path, CHAIN, NS, &genesis,
+                )
+                .is_err());
+                let db = open_test_writer(&db_path);
+                assert!(db
+                    .get_cf(db.cf_handle(CF_META).unwrap(), GENERATION_KEY)
+                    .unwrap()
+                    .is_none());
+                trial_append_verified_linear(&db, &genesis, &tip, &corpus, &cadence).unwrap();
+            }
+            let reader =
+                NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &genesis).unwrap();
+            assert_eq!(reader.current_generation(), Ok(1));
+            assert!(reader.read_consistent_accepted(&tip).unwrap().is_some());
+            let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+                CHAIN, NS, &genesis, &tip, &corpus, &cadence,
+            )
+            .unwrap();
+            reader
+                .audit_dormant_pinned_linear_tip(&tip, &cadence, &commitment)
+                .unwrap();
+            drop(reader);
+            std::fs::remove_dir_all(db_path).unwrap();
+        }
     }
 
     fn trial_write(
