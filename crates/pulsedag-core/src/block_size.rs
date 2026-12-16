@@ -168,6 +168,13 @@ fn transaction_consensus_size_within(transaction: &Transaction, limit: usize) ->
     Some(budget.size)
 }
 
+/// Consensus size of one transaction within a block: its canonical bytes
+/// plus its length-prefixed txid, computed without allocating. Saturates at
+/// `usize::MAX`.
+pub fn transaction_consensus_size(transaction: &Transaction) -> usize {
+    transaction_consensus_size_within(transaction, usize::MAX).unwrap_or(usize::MAX)
+}
+
 /// Consensus size of `block`: canonical header, length-prefixed block hash,
 /// and for each transaction its canonical bytes plus length-prefixed txid.
 /// Saturates at `usize::MAX`.
@@ -309,7 +316,7 @@ mod tests {
     use crate::types::{canonical_block_header_bytes, OutPoint, TxInput, TxOutput};
 
     /// Reference size from the allocating canonical encoders.
-    fn transaction_consensus_size(transaction: &Transaction) -> usize {
+    fn reference_transaction_size(transaction: &Transaction) -> usize {
         canonical_transaction_bytes(transaction).len() + 4 + transaction.txid.len()
     }
 
@@ -320,7 +327,7 @@ mod tests {
             + block
                 .transactions
                 .iter()
-                .map(transaction_consensus_size)
+                .map(reference_transaction_size)
                 .sum::<usize>()
     }
 
@@ -347,7 +354,7 @@ mod tests {
                 for transaction in &candidate.transactions {
                     assert_eq!(
                         transaction_consensus_size_within(transaction, usize::MAX),
-                        Some(transaction_consensus_size(transaction))
+                        Some(reference_transaction_size(transaction))
                     );
                 }
             }
@@ -536,7 +543,7 @@ mod tests {
                 "transaction",
                 ElementCost {
                     json_structure: json_len(&tx),
-                    canonical_min: transaction_consensus_size(&tx),
+                    canonical_min: reference_transaction_size(&tx),
                     number_excess: U32_EXCESS + 2 * U64_EXCESS,
                     list_separator: 1,
                 },
