@@ -1286,6 +1286,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn serialized_native_writer_poison_requires_durable_recovery() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::Mutex;
+
+        let cadence = [TrialCadence {
+            activation_score: 0,
+            target_interval_ns: 3_600_000_000_000,
+        }];
+        let (genesis, tip, corpus) = competing_linear_prefix(0);
+        for after_sync in [false, true] {
+            let db_path = path();
+            let writer = SerializedLinearTrialWriter {
+                db: open_test_writer(&db_path),
+                ready: Mutex::new(true),
+            };
+            // Validation errors must not poison an otherwise usable writer.
+            let invalid = LinearCorpus::new();
+            assert!(writer
+                .append_with(&genesis, &tip, &invalid, &cadence, |_, _| {
+                    panic!("invalid transition reached persistence")
+                })
+                .is_err());
+            assert!(*writer.ready.lock().unwrap());
+
+            let interrupted = catch_unwind(AssertUnwindSafe(|| {
+                writer.append_with(&genesis, &tip, &corpus, &cadence, |db, batch| {
+                    if after_sync {
+                        sync_trial_batch(db, batch).unwrap();
+                    }
+                    panic!("injected interruption during persistence")
+                })
+            }));
+            assert!(interrupted.is_err());
+            assert!(writer.ready.is_poisoned());
+            let blocked = writer.append_with(&genesis, &tip, &corpus, &cadence, |_, _| {
+                panic!("poisoned writer reached persistence")
+            });
+            assert_eq!(blocked, Err("trial writer lock poisoned".into()));
+            drop(writer);
+
+            // Never clear poison and assume rollback: reconstruct from disk.
+            if !after_sync {
+                assert!(
+                    NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &genesis,)
+                        .is_err()
+                );
+                let db = open_test_writer(&db_path);
+                assert!(db
+                    .get_cf(db.cf_handle(CF_META).unwrap(), GENERATION_KEY)
+                    .unwrap()
+                    .is_none());
+                for name in [CF_BODIES, CF_MEMBERSHIP, CF_JOURNAL] {
+                    assert!(db
+                        .get_cf(db.cf_handle(name).unwrap(), tip.as_bytes())
+                        .unwrap()
+                        .is_none());
+                }
+                trial_append_verified_linear(&db, &genesis, &tip, &corpus, &cadence).unwrap();
+            }
+            let reader =
+                NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &genesis).unwrap();
+            assert_eq!(reader.current_generation(), Ok(1));
+            let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
+                CHAIN, NS, &genesis, &tip, &corpus, &cadence,
+            )
+            .unwrap();
+            reader
+                .audit_dormant_pinned_linear_tip(&tip, &cadence, &commitment)
+                .unwrap();
+            drop(reader);
+            std::fs::remove_dir_all(db_path).unwrap();
+        }
+    }
+
     fn trial_write(
         db: &DB,
         frame: &NativeV3EnvelopeRestoreRecordV1,

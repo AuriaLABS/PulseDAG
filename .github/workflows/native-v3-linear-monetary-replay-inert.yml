@@ -84,6 +84,7 @@ jobs:
             native_sibling_snapshot_commitment_survives_atomic_reopen \
             near_limit_full_native_frame_has_compact_bounded_row_round_trip \
             accepted_snapshot_preserves_generation_across_a_later_commit \
+            serialized_native_writer_poison_requires_durable_recovery \
             serialized_native_writers_commit_only_one_competing_generation \
             serialized_native_writer_requires_recovery_after_uncertain_write \
             partial_seal_update_keeps_the_old_membership_generation_visible \

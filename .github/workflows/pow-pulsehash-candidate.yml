@@ -180,6 +180,7 @@ jobs:
             native_accepted_disk_v3::tests::serialized_native_ \
             -- --nocapture 2>&1 | tee ci-evidence/pulsehash/serialized-writer.txt
           for name in \
+            serialized_native_writer_poison_requires_durable_recovery \
             serialized_native_writers_commit_only_one_competing_generation \
             serialized_native_writer_requires_recovery_after_uncertain_write; do
             grep -Fxq \
