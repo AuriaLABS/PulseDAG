@@ -364,15 +364,8 @@ fn pulsehash_snapshot_jobs_expire_when_only_generation_changes() {
         .unwrap();
     };
     let read = |generation, pin: &[u8; 32]| {
-        PulseHashD8RpcHistory::from_rocksdb_pinned(
-            &dir,
-            generation,
-            chain,
-            genesis,
-            PARENT,
-            pin,
-        )
-        .unwrap()
+        PulseHashD8RpcHistory::from_rocksdb_pinned(&dir, generation, chain, genesis, PARENT, pin)
+            .unwrap()
     };
 
     commit(4, vec![parent.clone(), sibling.clone()]);
