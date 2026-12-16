@@ -661,6 +661,18 @@ fn validate_transaction_for_admission(
     match validation {
         TransactionAdmissionValidation::LegacyV1 => validate_transaction(tx, state),
         TransactionAdmissionValidation::Protocol(identity) => {
+            // Where the block-size budget is a consensus rule (#1683), no
+            // valid block can contain a transaction with a string field that
+            // is not wire-safe, so it is never admitted, not even as an
+            // orphan. Legacy v1 admission is unchanged.
+            if crate::block_size::block_size_budget_applies(identity)
+                && !crate::block_size::transaction_is_wire_safe(tx)
+            {
+                return Err(PulseError::InvalidTransaction(
+                    "transaction contains a string field that is not printable ASCII without quote or backslash"
+                        .into(),
+                ));
+            }
             crate::tx_protocol::validate_transaction_for_protocol(tx, state, identity)
         }
     }
