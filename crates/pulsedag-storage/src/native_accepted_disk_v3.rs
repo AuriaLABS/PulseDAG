@@ -1071,10 +1071,8 @@ mod tests {
         Ok(batch)
     }
 
-    type LinearCorpus = std::collections::BTreeMap<
-        String,
-        pulsedag_core::block_envelope_v3::BlockEnvelopeV3,
-    >;
+    type LinearCorpus =
+        std::collections::BTreeMap<String, pulsedag_core::block_envelope_v3::BlockEnvelopeV3>;
     type TrialCadence = pulsedag_core::monetary_v3::MonetaryCadenceSegment;
 
     fn sync_trial_batch(db: &DB, batch: WriteBatch) -> Result<(), String> {
@@ -1111,12 +1109,14 @@ mod tests {
             cadence: &[TrialCadence],
             persist: impl FnOnce(&DB, WriteBatch) -> Result<(), String>,
         ) -> Result<(), String> {
-            let mut ready = self.ready.lock().map_err(|_| "trial writer lock poisoned")?;
+            let mut ready = self
+                .ready
+                .lock()
+                .map_err(|_| "trial writer lock poisoned")?;
             if !*ready {
                 return Err("trial writer requires reopen and durable audit".into());
             }
-            let batch =
-                prepare_verified_linear_batch(&self.db, genesis, tip, corpus, cadence)?;
+            let batch = prepare_verified_linear_batch(&self.db, genesis, tip, corpus, cadence)?;
             // A persistence error may mean that the entire batch reached disk.
             // Do not infer the durable outcome from the returned error.
             *ready = false;
@@ -1130,8 +1130,7 @@ mod tests {
         use pulsedag_core::state::UtxoState;
 
         let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
-        let txs =
-            vec![build_reward_claim_transaction_v3("pulse1nativejournal", 1, CHAIN).unwrap()];
+        let txs = vec![build_reward_claim_transaction_v3("pulse1nativejournal", 1, CHAIN).unwrap()];
         let mut header = BlockHeaderV3 {
             version: BLOCK_HEADER_VERSION_V3,
             parents: vec![genesis.hash.clone()],
@@ -1204,8 +1203,7 @@ mod tests {
         }
         drop(writer);
         let (genesis, tip, corpus) = &candidates[winner];
-        let reader =
-            NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, genesis).unwrap();
+        let reader = NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, genesis).unwrap();
         assert_eq!(reader.current_generation(), Ok(1));
         assert!(reader.read_consistent_accepted(tip).unwrap().is_some());
         let commitment = pulsedag_core::native_gd08_linear_monetary_trial_v3::inspect_dormant_native_linear_checkpoint_commitment(
@@ -1261,10 +1259,10 @@ mod tests {
             drop(writer);
             if !after_sync {
                 // An absent identity/generation is not an accepted snapshot.
-                assert!(NativeV3AcceptedRocksDbReadOnlyV1::open(
-                    &db_path, CHAIN, NS, &genesis,
-                )
-                .is_err());
+                assert!(
+                    NativeV3AcceptedRocksDbReadOnlyV1::open(&db_path, CHAIN, NS, &genesis,)
+                        .is_err()
+                );
                 let db = open_test_writer(&db_path);
                 assert!(db
                     .get_cf(db.cf_handle(CF_META).unwrap(), GENERATION_KEY)
