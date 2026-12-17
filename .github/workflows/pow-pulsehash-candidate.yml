@@ -56,6 +56,9 @@ on:
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
+      - "crates/pulsedag-storage/Cargo.toml"
+      - "crates/pulsedag-storage/src/native_envelope_v3.rs"
+      - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
@@ -147,6 +150,12 @@ jobs:
           cargo test --locked -p pulsedag-core --lib pow_v3::tests::pulsehash_selected_ \
             2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
           grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
+
+      - name: PulseHash hybrid storage frames
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib pulsehash_frame_ 2>&1 | tee ci-evidence/pulsehash/hybrid-frames.txt
+          grep -Fq 'test result: ok. 3 passed;' ci-evidence/pulsehash/hybrid-frames.txt
 
       - name: Wallet D=8 wire and identity replay
         run: |

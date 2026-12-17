@@ -18,6 +18,9 @@ use pulsedag_core::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "pulsehash-study")]
+pub mod pulsehash;
+
 pub const NATIVE_V3_ENVELOPE_RESTORE_RECORD_VERSION: u32 = 1;
 /// Decode allocation bound only; NOT a v3 consensus maximum block size.
 pub const MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES: usize = 2_097_152;
