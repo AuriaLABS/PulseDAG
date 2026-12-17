@@ -1105,6 +1105,7 @@ struct InnerState {
     inbound_unique_block_window_started_unix: u64,
     inbound_unique_block_window_count: usize,
     inbound_unique_block_budget_shed_total: u64,
+    gossip_relay_withheld_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -7250,10 +7251,59 @@ pub const MAX_GOSSIP_MESSAGE_BYTES: usize =
 const _: () =
     assert!(MAX_GOSSIP_MESSAGE_BYTES > pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES);
 
+/// What a gossip message changed while this node dispatched it, used to
+/// decide whether gossipsub may forward it. Dispatch runs synchronously on
+/// the swarm task, so the marks taken around it belong to this message.
+struct GossipDispatchMarks {
+    shed_total: u64,
+    rate_limited_total: u64,
+    previous_drop_reason: Option<String>,
+}
+
+impl GossipDispatchMarks {
+    fn take(inner: &Arc<Mutex<InnerState>>) -> Self {
+        let Ok(mut guard) = inner.lock() else {
+            return Self {
+                shed_total: u64::MAX,
+                rate_limited_total: u64::MAX,
+                previous_drop_reason: None,
+            };
+        };
+        Self {
+            shed_total: guard.inbound_unique_block_budget_shed_total,
+            rate_limited_total: guard.peer_message_rate_limited_count,
+            previous_drop_reason: guard.last_drop_reason.take(),
+        }
+    }
+
+    /// Forward only what this node kept. A message it shed, rate-limited or
+    /// dropped is ignored (not forwarded, and its sender is not penalised by
+    /// gossipsub: shedding is a local, global condition).
+    fn relay_verdict(self, inner: &Arc<Mutex<InnerState>>) -> gossipsub::MessageAcceptance {
+        let Ok(mut guard) = inner.lock() else {
+            return gossipsub::MessageAcceptance::Ignore;
+        };
+        let dropped = guard.inbound_unique_block_budget_shed_total != self.shed_total
+            || guard.peer_message_rate_limited_count != self.rate_limited_total
+            || guard.last_drop_reason.is_some();
+        if guard.last_drop_reason.is_none() {
+            guard.last_drop_reason = self.previous_drop_reason;
+        }
+        if dropped {
+            gossipsub::MessageAcceptance::Ignore
+        } else {
+            gossipsub::MessageAcceptance::Accept
+        }
+    }
+}
+
 /// The production gossipsub configuration (also used by integration tests).
 pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
+    // Hold every message until this node has dispatched it, so a message it
+    // sheds or drops is never forwarded to its other peers.
+    builder.validate_messages();
     builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
     builder
         .build()
@@ -8005,12 +8055,13 @@ async fn run_libp2p_real_runtime(
                             );
                         }
                     }
-                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) => {
+                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })) => {
                         // Keep two identities distinct: message.source is the original author used
                         // for anti-spam/reputation accounting, while propagation_source is the
                         // authenticated direct neighbour used for Protocol-v2 session authorization.
                         let source_peer = message.source.as_ref().map(|peer| peer.to_string());
                         let transport_peer = propagation_source.to_string();
+                        let before = GossipDispatchMarks::take(&inner);
                         dispatch_network_message_with_transport_peer(
                             &cfg.chain_id,
                             &message.data,
@@ -8018,6 +8069,18 @@ async fn run_libp2p_real_runtime(
                             Some(transport_peer.as_str()),
                             &inner,
                             &inbound_tx,
+                        );
+                        let acceptance = before.relay_verdict(&inner);
+                        if matches!(acceptance, gossipsub::MessageAcceptance::Ignore) {
+                            if let Ok(mut guard) = inner.lock() {
+                                guard.gossip_relay_withheld_total =
+                                    guard.gossip_relay_withheld_total.saturating_add(1);
+                            }
+                        }
+                        let _ = swarm.behaviour_mut().gossipsub.report_message_validation_result(
+                            &message_id,
+                            &propagation_source,
+                            acceptance,
                         );
                     }
                     SwarmEvent::Behaviour(PulseBehaviourEvent::Ping(event)) => {
@@ -12448,6 +12511,55 @@ mod inventory_tests {
         let guard = inner.lock().unwrap();
         assert_eq!(guard.inbound_duplicates_suppressed, 1);
         assert_eq!(guard.inbound_unique_block_budget_shed_total, 0);
+    }
+
+    #[test]
+    fn gossipsub_holds_messages_until_dispatch_reports_them() {
+        assert!(pulsedag_gossipsub_config().validate_messages());
+    }
+
+    #[test]
+    fn gossip_relay_verdict_forwards_kept_blocks_and_withholds_shed_ones() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().last_drop_reason = Some("older".into());
+
+        let kept = new_block_wire(&sample_block("relay-kept"));
+        let marks = GossipDispatchMarks::take(&inner);
+        dispatch_network_message("testnet", &kept, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            marks.relay_verdict(&inner),
+            gossipsub::MessageAcceptance::Accept
+        ));
+        assert!(inbound_rx.try_recv().is_ok());
+        // Telemetry keeps the last real drop reason across a kept message.
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("older")
+        );
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let shed = new_block_wire(&sample_block("relay-shed"));
+        let marks = GossipDispatchMarks::take(&inner);
+        dispatch_network_message("testnet", &shed, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            marks.relay_verdict(&inner),
+            gossipsub::MessageAcceptance::Ignore
+        ));
+        assert!(inbound_rx.try_recv().is_err());
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+
+        // Undecodable input is dropped and never forwarded either.
+        let marks = GossipDispatchMarks::take(&inner);
+        dispatch_network_message("testnet", b"not json", Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            marks.relay_verdict(&inner),
+            gossipsub::MessageAcceptance::Ignore
+        ));
     }
 
     #[test]
