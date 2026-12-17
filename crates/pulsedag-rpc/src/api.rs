@@ -816,6 +816,10 @@ pub struct NodeRuntimeStats {
     /// listing them) carried no dependency PoW evidence.
     #[serde(default)]
     pub missing_parent_requests_without_evidence_total: u64,
+    /// Tip refreshes requested because the inbound unique-block budget shed
+    /// blocks (which may include honest ones nobody re-announces).
+    #[serde(default)]
+    pub shed_tip_refresh_requests_total: u64,
     /// Activated-v2 pending missing-parent blocks, by readiness class.
     #[serde(default)]
     pub v2_pending_missing_raw: usize,

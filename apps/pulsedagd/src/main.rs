@@ -89,6 +89,7 @@ mod compact_relay_fast_sync_handoff_tests {
     use super::{
         fast_sync_authority_release_requires_tip_refresh, fast_sync_authority_requires_tip_probe,
         select_live_getblock_response_block, should_send_getblock_response,
+        task27_progress_cycle_due, ShedTipRefresh,
     };
 
     #[test]
@@ -141,6 +142,68 @@ mod compact_relay_fast_sync_handoff_tests {
         assert!(!fast_sync_authority_requires_tip_probe(false, None, 100));
         assert!(!fast_sync_authority_requires_tip_probe(true, Some(98), 100));
         assert!(fast_sync_authority_requires_tip_probe(true, Some(95), 100));
+    }
+
+    #[test]
+    fn task27_progress_cycles_are_one_per_second_not_per_event() {
+        assert!(task27_progress_cycle_due(None, 100));
+        assert!(!task27_progress_cycle_due(Some(100), 100));
+        assert!(task27_progress_cycle_due(Some(100), 101));
+        // A clock step backwards never produces extra cycles.
+        assert!(!task27_progress_cycle_due(Some(100), 99));
+        // 10,000 inbound events inside one second are a single cycle.
+        let mut last = None;
+        let cycles = (0..10_000)
+            .filter(|_| {
+                let due = task27_progress_cycle_due(last, 500);
+                if due {
+                    last = Some(500);
+                }
+                due
+            })
+            .count();
+        assert_eq!(cycles, 1);
+    }
+
+    #[test]
+    fn shed_tip_refresh_waits_for_quiet_second_then_fires_once() {
+        let mut refresh = ShedTipRefresh::default();
+        // The first observation is a baseline, even when it is nonzero.
+        assert!(!refresh.observe(7, 100));
+        assert!(!refresh.observe(7, 101), "no new shedding, nothing to do");
+        // Shedding in second 102 waits for that second to end.
+        assert!(!refresh.observe(50, 102));
+        assert!(!refresh.observe(90, 102));
+        assert!(refresh.observe(90, 103), "first quiet second requests tips");
+        assert!(!refresh.observe(90, 104), "one request per shed episode");
+        assert!(!refresh.observe(90, 120));
+    }
+
+    #[test]
+    fn shed_tip_refresh_is_rate_limited_and_bounded_under_continuous_shedding() {
+        let mut refresh = ShedTipRefresh::default();
+        assert!(!refresh.observe(0, 100));
+        // Shedding every second for 30 seconds: overdue refreshes go out at
+        // most every SHED_TIP_REFRESH_MAX_DEFER_SECS, never more often than
+        // the minimum interval.
+        let mut fired = Vec::new();
+        for (i, now) in (100..130).enumerate() {
+            if refresh.observe(1 + i as u64, now) {
+                fired.push(now);
+            }
+        }
+        assert_eq!(fired, vec![110, 120]);
+        // Shedding stops: one more refresh once the quiet second arrives.
+        assert!(refresh.observe(30, 130));
+        assert!(!refresh.observe(30, 131));
+        // A new episode right after a request waits for the minimum interval.
+        assert!(!refresh.observe(31, 131));
+        assert!(refresh.observe(31, 132));
+        // A counter regression (handle restart) is a new baseline, not a
+        // shed episode, and later shedding is still seen.
+        assert!(!refresh.observe(3, 140));
+        assert!(!refresh.observe(5, 141));
+        assert!(refresh.observe(5, 142));
     }
 }
 
@@ -2361,6 +2424,62 @@ fn fast_sync_authority_release_requires_tip_refresh(was_active: bool, is_active:
     was_active && !is_active
 }
 
+/// Shortest gap between two tip refreshes triggered by budget shedding.
+const SHED_TIP_REFRESH_MIN_INTERVAL_SECS: u64 = 2;
+/// Longest a refresh waits for shedding to stop before going out anyway.
+const SHED_TIP_REFRESH_MAX_DEFER_SECS: u64 = 10;
+
+/// Blocks shed by the inbound unique-block budget may include honest ones
+/// that nobody announces again. Once shedding stops (or has gone on too
+/// long), ask peers for their tips so the existing selected-chain recovery
+/// sees the gap now instead of after the no-progress quiescence window.
+/// At most one request per `SHED_TIP_REFRESH_MIN_INTERVAL_SECS`, whatever
+/// the inbound load.
+#[derive(Debug, Default)]
+struct ShedTipRefresh {
+    last_seen_total: Option<u64>,
+    pending_since_unix: Option<u64>,
+    last_shed_unix: u64,
+    last_request_unix: Option<u64>,
+}
+
+impl ShedTipRefresh {
+    fn observe(&mut self, shed_total: u64, now_unix: u64) -> bool {
+        let Some(last_seen) = self.last_seen_total else {
+            self.last_seen_total = Some(shed_total);
+            return false;
+        };
+        if shed_total < last_seen {
+            // A restarted handle starts its counter again: new baseline.
+            self.last_seen_total = Some(shed_total);
+        } else if shed_total > last_seen {
+            self.last_seen_total = Some(shed_total);
+            self.last_shed_unix = now_unix;
+            self.pending_since_unix.get_or_insert(now_unix);
+        }
+        let Some(since) = self.pending_since_unix else {
+            return false;
+        };
+        let quiet = now_unix > self.last_shed_unix;
+        let overdue = now_unix.saturating_sub(since) >= SHED_TIP_REFRESH_MAX_DEFER_SECS;
+        let rate_ok = self
+            .last_request_unix
+            .is_none_or(|last| now_unix.saturating_sub(last) >= SHED_TIP_REFRESH_MIN_INTERVAL_SECS);
+        if !(quiet || overdue) || !rate_ok {
+            return false;
+        }
+        self.last_request_unix = Some(now_unix);
+        self.pending_since_unix = if quiet { None } else { Some(now_unix) };
+        true
+    }
+}
+
+/// Task 27 progress is judged in wall-clock cycles of one second, never per
+/// loop iteration.
+fn task27_progress_cycle_due(last_cycle_unix: Option<u64>, now_unix: u64) -> bool {
+    last_cycle_unix.is_none_or(|last| now_unix > last)
+}
+
 fn fast_sync_authority_requires_tip_probe(
     authority_active: bool,
     last_probe_unix: Option<u64>,
@@ -2958,6 +3077,8 @@ async fn main() -> Result<()> {
                 .as_ref()
                 .is_some_and(|runtime| runtime.authority_active());
             let mut fast_sync_authority_last_tip_probe_unix: Option<u64> = None;
+            let mut shed_tip_refresh = ShedTipRefresh::default();
+            let mut task27_last_cycle_unix: Option<u64> = None;
             let mut compact_relay_daemon_runtime = compact_relay_daemon_runtime;
             let mut compact_relay_probe_schedule = CompactRelayProbeScheduleV1::default();
             let mut activated_v2_p2p_runtime = startup_activated_v2_p2p_runtime;
@@ -3249,6 +3370,26 @@ async fn main() -> Result<()> {
                         continue;
                     }
 
+                    if let Ok(shed_total) = p2p_handle.inbound_unique_block_budget_shed_total() {
+                        if shed_tip_refresh.observe(shed_total, now) {
+                            match p2p_handle.request_tips() {
+                                Ok(()) => {
+                                    let mut rt = runtime.write().await;
+                                    rt.tips_requested = rt.tips_requested.saturating_add(1);
+                                    rt.shed_tip_refresh_requests_total =
+                                        rt.shed_tip_refresh_requests_total.saturating_add(1);
+                                    drop(rt);
+                                    info!(
+                                        shed_total,
+                                        "inbound budget shed blocks; requested fresh tips to recover any honest ones"
+                                    );
+                                }
+                                Err(error) => {
+                                    warn!(error = %error, "tip refresh after inbound budget shedding failed");
+                                }
+                            }
+                        }
+                    }
                     let fast_sync_authority_active = fast_sync_runtime.authority_active();
                     if fast_sync_authority_requires_tip_probe(
                         fast_sync_authority_active,
@@ -4589,7 +4730,14 @@ async fn main() -> Result<()> {
                     pending_task27_locator.is_some(),
                     selected_segment_session.is_some(),
                 );
-                let task27_recovery_decision =
+                // One progress cycle per second: this loop also runs once per
+                // inbound event, and counting events as cycles let a burst of
+                // inbound traffic mark recovery non-productive in milliseconds.
+                let task27_cycle_due = task27_progress_cycle_due(task27_last_cycle_unix, now);
+                if task27_cycle_due {
+                    task27_last_cycle_unix = Some(now);
+                }
+                let task27_recovery_decision = task27_cycle_due.then(|| {
                     task27_recovery_tracker.observe(RecoveryProgressObservationV1 {
                         local_selected_height,
                         network_selected_height,
@@ -4602,159 +4750,164 @@ async fn main() -> Result<()> {
                         missing_parent_responses,
                         orphan_reprocess_attempts,
                         orphan_reprocess_successes,
-                    });
-                match task27_recovery_decision {
-                    RecoveryProgressDecisionV1::NoPositiveGap => {
-                        pending_task27_locator = None;
-                        let task27_work_remaining = pending_dag_frontier_peer.is_some()
-                            || frontier_fetch_scheduler.queue_depth() > 0
-                            || !block_requests.pending.is_empty();
-                        if !task27_work_remaining {
-                            task27_recovery_active.store(false, Ordering::SeqCst);
+                    })
+                });
+                if let Some(task27_recovery_decision) = task27_recovery_decision {
+                    match task27_recovery_decision {
+                        RecoveryProgressDecisionV1::NoPositiveGap => {
+                            pending_task27_locator = None;
+                            let task27_work_remaining = pending_dag_frontier_peer.is_some()
+                                || frontier_fetch_scheduler.queue_depth() > 0
+                                || !block_requests.pending.is_empty();
+                            if !task27_work_remaining {
+                                task27_recovery_active.store(false, Ordering::SeqCst);
+                            }
                         }
-                    }
-                    RecoveryProgressDecisionV1::ScheduleRecovery {
-                        gap,
-                        stagnant_cycles,
-                    } if !selected_segment_priority
-                        && pending_task27_locator.is_none()
-                        && pending_dag_frontier_peer.is_none()
-                        && frontier_fetch_scheduler.queue_depth() == 0 =>
-                    {
-                        if let (
-                            Some((peer_id, remote_height, same_height_divergence)),
-                            Some(p2p_handle),
-                        ) = (task27_rejoin_candidate.clone(), p2p.as_ref())
+                        RecoveryProgressDecisionV1::ScheduleRecovery {
+                            gap,
+                            stagnant_cycles,
+                        } if !selected_segment_priority
+                            && pending_task27_locator.is_none()
+                            && pending_dag_frontier_peer.is_none()
+                            && frontier_fetch_scheduler.queue_depth() == 0 =>
                         {
-                            match p2p_handle.local_protocol_capabilities_v1() {
-                                Ok(Some(local_capabilities)) => {
-                                    let selected_chain = {
-                                        let guard = chain.read().await;
-                                        guard.dag.selected_chain.clone()
-                                    };
-                                    match build_selected_chain_locator_v1(
-                                        local_capabilities.protocol_identity,
-                                        &selected_chain,
-                                    ) {
-                                        Ok(locator) => {
-                                            let selected_tip = locator.selected_tip.clone();
-                                            let locator_guard =
-                                                selected_segment_locator_state.lock().await;
-                                            let legacy_priority_now =
-                                                selected_segment_recovery_has_priority(
-                                                    selected_segment_session.is_some(),
-                                                    locator_guard
-                                                        .pending_locator
-                                                        .as_ref()
-                                                        .map(|pending| pending.requested_at_unix),
-                                                    now,
-                                                );
-                                            if !legacy_priority_now
-                                                && !task27_recovery_active.load(Ordering::SeqCst)
-                                            {
-                                                task27_recovery_active
-                                                    .store(true, Ordering::SeqCst);
-                                                let send_result = p2p_handle.send_protocol_sync_v1(
-                                                    &peer_id,
-                                                    &ProtocolSyncWireV1::SelectedChainLocator(
-                                                        locator,
-                                                    ),
-                                                );
-                                                drop(locator_guard);
-                                                match send_result {
-                                                    Ok(()) => {
-                                                        pending_task27_locator =
-                                                            Some(PendingTask27Locator {
-                                                                peer_id: peer_id.clone(),
-                                                                selected_tip: selected_tip.clone(),
-                                                                sent_at_unix: now,
-                                                            });
-                                                        let mut rt = runtime.write().await;
-                                                        rt.selected_segment_gap_blocks = rt
-                                                            .selected_segment_gap_blocks
-                                                            .max(remote_height.saturating_sub(
-                                                                local_selected_height,
-                                                            ));
-                                                        rt.dag_sync_selected_chain_locator_total = rt
+                            if let (
+                                Some((peer_id, remote_height, same_height_divergence)),
+                                Some(p2p_handle),
+                            ) = (task27_rejoin_candidate.clone(), p2p.as_ref())
+                            {
+                                match p2p_handle.local_protocol_capabilities_v1() {
+                                    Ok(Some(local_capabilities)) => {
+                                        let selected_chain = {
+                                            let guard = chain.read().await;
+                                            guard.dag.selected_chain.clone()
+                                        };
+                                        match build_selected_chain_locator_v1(
+                                            local_capabilities.protocol_identity,
+                                            &selected_chain,
+                                        ) {
+                                            Ok(locator) => {
+                                                let selected_tip = locator.selected_tip.clone();
+                                                let locator_guard =
+                                                    selected_segment_locator_state.lock().await;
+                                                let legacy_priority_now =
+                                                    selected_segment_recovery_has_priority(
+                                                        selected_segment_session.is_some(),
+                                                        locator_guard.pending_locator.as_ref().map(
+                                                            |pending| pending.requested_at_unix,
+                                                        ),
+                                                        now,
+                                                    );
+                                                if !legacy_priority_now
+                                                    && !task27_recovery_active
+                                                        .load(Ordering::SeqCst)
+                                                {
+                                                    task27_recovery_active
+                                                        .store(true, Ordering::SeqCst);
+                                                    let send_result = p2p_handle
+                                                        .send_protocol_sync_v1(
+                                                        &peer_id,
+                                                        &ProtocolSyncWireV1::SelectedChainLocator(
+                                                            locator,
+                                                        ),
+                                                    );
+                                                    drop(locator_guard);
+                                                    match send_result {
+                                                        Ok(()) => {
+                                                            pending_task27_locator =
+                                                                Some(PendingTask27Locator {
+                                                                    peer_id: peer_id.clone(),
+                                                                    selected_tip: selected_tip
+                                                                        .clone(),
+                                                                    sent_at_unix: now,
+                                                                });
+                                                            let mut rt = runtime.write().await;
+                                                            rt.selected_segment_gap_blocks = rt
+                                                                .selected_segment_gap_blocks
+                                                                .max(remote_height.saturating_sub(
+                                                                    local_selected_height,
+                                                                ));
+                                                            rt.dag_sync_selected_chain_locator_total = rt
                                                             .dag_sync_selected_chain_locator_total
                                                             .saturating_add(1);
-                                                        rt.sync_state =
-                                                            DagSyncStage::SelectedChainLocator
-                                                                .as_str()
-                                                                .to_string();
-                                                        info!(
-                                                            peer = %peer_id,
-                                                            selected_tip = %selected_tip,
-                                                            local_selected_height,
-                                                            remote_height,
-                                                            gap,
-                                                            stagnant_cycles,
-                                                            same_height_divergence,
-                                                            "started Task 27 bounded reconcile locator recovery"
-                                                        );
+                                                            rt.sync_state =
+                                                                DagSyncStage::SelectedChainLocator
+                                                                    .as_str()
+                                                                    .to_string();
+                                                            info!(
+                                                                peer = %peer_id,
+                                                                selected_tip = %selected_tip,
+                                                                local_selected_height,
+                                                                remote_height,
+                                                                gap,
+                                                                stagnant_cycles,
+                                                                same_height_divergence,
+                                                                "started Task 27 bounded reconcile locator recovery"
+                                                            );
+                                                        }
+                                                        Err(error) => {
+                                                            task27_recovery_active
+                                                                .store(false, Ordering::SeqCst);
+                                                            warn!(
+                                                                peer = %peer_id,
+                                                                error = %error,
+                                                                "failed sending Task 27 rejoin locator"
+                                                            );
+                                                        }
                                                     }
-                                                    Err(error) => {
-                                                        task27_recovery_active
-                                                            .store(false, Ordering::SeqCst);
-                                                        warn!(
-                                                            peer = %peer_id,
-                                                            error = %error,
-                                                            "failed sending Task 27 rejoin locator"
-                                                        );
-                                                    }
+                                                } else {
+                                                    drop(locator_guard);
                                                 }
-                                            } else {
-                                                drop(locator_guard);
+                                            }
+                                            Err(error) => {
+                                                warn!(
+                                                    peer = %peer_id,
+                                                    error = ?error,
+                                                    "failed building Task 27 rejoin locator"
+                                                );
                                             }
                                         }
-                                        Err(error) => {
-                                            warn!(
-                                                peer = %peer_id,
-                                                error = ?error,
-                                                "failed building Task 27 rejoin locator"
-                                            );
-                                        }
                                     }
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    warn!(
-                                        peer = %peer_id,
-                                        error = %error,
-                                        "failed reading local capabilities for Task 27 rejoin"
-                                    );
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        warn!(
+                                            peer = %peer_id,
+                                            error = %error,
+                                            "failed reading local capabilities for Task 27 rejoin"
+                                        );
+                                    }
                                 }
                             }
                         }
-                    }
-                    RecoveryProgressDecisionV1::Degraded {
-                        gap,
-                        stagnant_cycles,
-                        reason,
-                    } => {
-                        let task27_work_remaining = pending_task27_locator.is_some()
-                            || pending_dag_frontier_peer.is_some()
-                            || frontier_fetch_scheduler.queue_depth() > 0
-                            || !block_requests.pending.is_empty();
-                        if !task27_work_remaining {
-                            task27_recovery_active.store(false, Ordering::SeqCst);
+                        RecoveryProgressDecisionV1::Degraded {
+                            gap,
+                            stagnant_cycles,
+                            reason,
+                        } => {
+                            let task27_work_remaining = pending_task27_locator.is_some()
+                                || pending_dag_frontier_peer.is_some()
+                                || frontier_fetch_scheduler.queue_depth() > 0
+                                || !block_requests.pending.is_empty();
+                            if !task27_work_remaining {
+                                task27_recovery_active.store(false, Ordering::SeqCst);
+                            }
+                            if stagnant_cycles == TASK27_REJOIN_MAX_STAGNANT_CYCLES {
+                                let mut rt = runtime.write().await;
+                                rt.sync_state = "degraded".to_string();
+                                rt.sync_failures = rt.sync_failures.saturating_add(1);
+                                warn!(
+                                    gap,
+                                    stagnant_cycles,
+                                    reason = ?reason,
+                                    "Task 27 bounded rejoin recovery became non-productive"
+                                );
+                            }
                         }
-                        if stagnant_cycles == TASK27_REJOIN_MAX_STAGNANT_CYCLES {
-                            let mut rt = runtime.write().await;
-                            rt.sync_state = "degraded".to_string();
-                            rt.sync_failures = rt.sync_failures.saturating_add(1);
-                            warn!(
-                                gap,
-                                stagnant_cycles,
-                                reason = ?reason,
-                                "Task 27 bounded rejoin recovery became non-productive"
-                            );
-                        }
+                        RecoveryProgressDecisionV1::AwaitCompatiblePeer { .. }
+                        | RecoveryProgressDecisionV1::Productive { .. }
+                        | RecoveryProgressDecisionV1::ContinueRecovery { .. }
+                        | RecoveryProgressDecisionV1::ScheduleRecovery { .. } => {}
                     }
-                    RecoveryProgressDecisionV1::AwaitCompatiblePeer { .. }
-                    | RecoveryProgressDecisionV1::Productive { .. }
-                    | RecoveryProgressDecisionV1::ContinueRecovery { .. }
-                    | RecoveryProgressDecisionV1::ScheduleRecovery { .. } => {}
                 }
                 if !selected_segment_priority {
                     if let Some(frontier_peer) = pending_dag_frontier_peer.clone() {

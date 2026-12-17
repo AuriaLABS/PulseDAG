@@ -864,6 +864,11 @@ pub trait P2pHandle: Send + Sync {
         ))
     }
     fn status(&self) -> Result<P2pStatus, PulseError>;
+    /// Cumulative inbound blocks shed by the per-second unique-block budget.
+    /// Cheap enough to poll every daemon tick; `status()` is not.
+    fn inbound_unique_block_budget_shed_total(&self) -> Result<u64, PulseError> {
+        Ok(self.status()?.inbound_unique_block_budget_shed_total)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1348,6 +1353,13 @@ impl MemoryP2pHandle {
 }
 
 impl P2pHandle for MemoryP2pHandle {
+    fn inbound_unique_block_budget_shed_total(&self) -> Result<u64, PulseError> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?
+            .inbound_unique_block_budget_shed_total)
+    }
     fn send_protocol_sync_v1(
         &self,
         peer_id: &str,
@@ -8604,6 +8616,13 @@ impl Libp2pHandle {
 }
 
 impl P2pHandle for Libp2pHandle {
+    fn inbound_unique_block_budget_shed_total(&self) -> Result<u64, PulseError> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?
+            .inbound_unique_block_budget_shed_total)
+    }
     fn send_protocol_sync_v1(
         &self,
         peer_id: &str,
