@@ -50,6 +50,27 @@ does not define a general merge policy or settle rewards.
 Regenerate the additional pins with OpenSSL 3.5 using
 `python3 scripts/pulsehash_mixed_study.py --emit-conflicts`.
 
+## Independent accounting after recovery
+
+After Rust has verified the recovered bytes and signatures, the runner feeds
+the ordinary spends from the recovered checkpoint and suffix to the
+[GD-08 accounting oracle](../scripts/native_v3_gd08_utxo_accounting_oracle.py).
+The Python mixed study supplies the exact non-genesis roles and block IDs
+used to reproduce the pinned order digests at slots 16 and 32. The accounting
+check compares the accepted IDs, skipped IDs and reasons, fee per block,
+balances, final outpoint and UTXO root for both hypotheses.
+
+| Recovered view | Accepted slots (regular / competing) | Fees | Balance |
+| --- | --- | --- | --- |
+| 16 | 10 / 5 | 1 | 99 |
+| 32 | 10, 17, 32 / 5, 17, 32 | 3 | 97 |
+
+In the competing history slot 6 loses its input. Slot 7 spends that losing
+output. Its reason changes from an unavailable input under `all_envelopes`
+to a red exclusion under `eligible_only`. Both yield the same root in this
+fixture. The check cannot choose a red policy. It assumes one mature test
+output and excludes all reward claims and issuance.
+
 ## Restart and replay
 
 1. The core test exports the exact hybrid-signed 16-envelope snapshot and the

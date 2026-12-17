@@ -64,6 +64,8 @@ on:
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
       - "scripts/test_pulsehash_rocksdb.py"
+      - "scripts/pulsehash_rocksdb_accounting.py"
+      - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_kheavyhash_oracle.py"
@@ -169,7 +171,10 @@ jobs:
         if: matrix.os == 'ubuntu-24.04-arm'
         run: |
           set -euo pipefail
-          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb-arm.txt
+          log=ci-evidence/pulsehash/rocksdb-arm.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee "$log"
+          test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
+          grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
 
       - name: Wallet D=8 wire and identity replay
         run: |
@@ -261,7 +266,10 @@ jobs:
           set -euo pipefail
           mkdir -p ci-evidence/pulsehash
           git rev-parse HEAD | tee ci-evidence/pulsehash/rocksdb-sha.txt
-          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb.txt
+          log=ci-evidence/pulsehash/rocksdb.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee "$log"
+          test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
+          grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
