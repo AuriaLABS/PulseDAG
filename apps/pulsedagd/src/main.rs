@@ -180,6 +180,18 @@ mod compact_relay_fast_sync_handoff_tests {
     }
 
     #[test]
+    fn shed_tip_refresh_retries_a_failed_request_after_the_minimum_interval() {
+        let mut refresh = ShedTipRefresh::default();
+        assert!(!refresh.observe(0, 100));
+        assert!(!refresh.observe(9, 100));
+        assert!(refresh.observe(9, 101));
+        refresh.request_failed(101);
+        assert!(!refresh.observe(9, 102), "rate limit still applies");
+        assert!(refresh.observe(9, 103), "retried without new shedding");
+        assert!(!refresh.observe(9, 105));
+    }
+
+    #[test]
     fn shed_tip_refresh_is_rate_limited_and_bounded_under_continuous_shedding() {
         let mut refresh = ShedTipRefresh::default();
         assert!(!refresh.observe(0, 100));
@@ -2472,6 +2484,12 @@ impl ShedTipRefresh {
         self.pending_since_unix = if quiet { None } else { Some(now_unix) };
         true
     }
+
+    /// The request could not be sent: keep the episode pending so the next
+    /// allowed tick tries again instead of waiting for new shedding.
+    fn request_failed(&mut self, now_unix: u64) {
+        self.pending_since_unix.get_or_insert(now_unix);
+    }
 }
 
 /// Task 27 progress is judged in wall-clock cycles of one second, never per
@@ -3385,6 +3403,7 @@ async fn main() -> Result<()> {
                                     );
                                 }
                                 Err(error) => {
+                                    shed_tip_refresh.request_failed(now);
                                     warn!(error = %error, "tip refresh after inbound budget shedding failed");
                                 }
                             }
