@@ -1,6 +1,8 @@
 # Current Proof-of-Work Path (Audit Guide)
 
-Status date: **2026-08-01**
+Status date: **2026-08-01 (historical prototype evidence)**
+
+**Not current v3.0.0 operator guidance.** The first public network must use the owner-selected PulseHash matrix v1.1 / Q64 / D=8 profile, not KHeavyHash. See the [selection and integration contract](POW_PULSEHASH_SELECTION_REVIEW.md) and [replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No public dual-algorithm fallback, launch or mining activation is authorized. The historical branch behavior below is retained for regression/provenance only.
 
 This guide describes the PoW path on the `release/2.4.0` branch. The branch contains an active consensus-change candidate and does not authorize a release, public-testnet launch, or mixed-version deployment.
 

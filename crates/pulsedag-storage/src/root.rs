@@ -38,6 +38,8 @@ pub use native_accepted_disk_v3::{
     NativeV3AcceptedDiskRowV1, NativeV3AcceptedRocksDbReadOnlyV1, NativeV3AcceptedSnapshotV1,
     NativeV3IndependentJournalV1,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use native_envelope_v3::pulsehash::PulseHashHybridEnvelopeFrame;
 pub use native_envelope_v3::{
     NativeV3EnvelopeRestoreRecordV1, MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES,
     NATIVE_V3_ENVELOPE_RESTORE_RECORD_VERSION,

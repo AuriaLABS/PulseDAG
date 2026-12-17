@@ -12,12 +12,29 @@ These share a chain identity, so the negative controls use the D=2 matrix
 Q64 histories at indices 1 and 5 respectively. The retarget divisor comes
 from the local fixture selection throughout replay and branch changes.
 
-For D=8 the runner enables the core study feature. For each slot from 17
+For D=8 the runner enables `pulsehash-study` in core and storage. For each slot from 17
 through 32 it rebuilds selected parents using only earlier recovered headers,
 calls the same difficulty adapter as the offline RPC and checks the stored
 submission against a fresh CPU job. Missing tip selection must fail. This
 tests a linear suffix after a mixed DAG in an isolated database. It does
 not supply the live node with a trusted tip or a production storage format.
+
+## Signed D=8 storage frames
+
+The first eight histories keep their raw envelope records. For indices 8 and
+9 the child writer checks that the raw envelope fails frame decoding, then
+validates and encodes each suffix block as a `pulsehash-hybrid-envelope-v1`
+record. The index comes from the test driver. The checked-in D=8 fixture
+supplies the chain ID, genesis and expected target for each slot independently
+of the stored data. Both encoding and decoding enforce the hybrid body budget,
+witness commitments, PulseHash proof and spend authorizations. The exchange
+retains its tighter 16 KiB record limit within the 2 MiB frame limit.
+
+After recovery, the reader verifies all 16 frames per D=8 history, follows the
+parent hashes from the pinned checkpoint to the pinned tip and checks both
+the transaction ID and witness ID at slots 17 and 32. It must reproduce the
+original envelope bytes exactly before core repeats the consensus and spend
+checks. A valid frame alone grants no UTXO or reward authority.
 
 ## Competing spends
 
@@ -94,7 +111,8 @@ python3 scripts/test_pulsehash_rocksdb.py
 
 The runner invokes the core and storage test binaries in sequence, checks that
 all ten histories ran at each step and removes the temporary databases when
-it exits. The candidate workflow runs the RocksDB exchange on Linux x86-64.
+it exits. The candidate workflow runs the exchange on Linux x86-64 and ARM64.
+The runner requires one recovery marker for each D=8 history.
 
 ## Late competing branch after restart
 

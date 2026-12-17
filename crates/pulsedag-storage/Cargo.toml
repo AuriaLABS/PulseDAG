@@ -7,7 +7,7 @@ edition = "2021"
 path = "src/root.rs"
 
 [features]
-pulsehash-study = []
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
 
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
