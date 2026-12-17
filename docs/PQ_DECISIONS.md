@@ -15,7 +15,10 @@ proposal texts are kept as history. Code references are to `main` at
 
 None of this is a protocol freeze. Public testnet and mainnet are NO-GO, monetary
 mining is OFF, contracts are INACTIVE, and every v3 path below is dormant. The
-independent PQC review (PQ-12) is still required.
+internal PQC cryptographic/security review (PQ-12) remains required. By the owner decision
+of 2026-12-11 in #1601, external independent human review/sign-off or certification
+is optional, not a launch prerequisite; record residual risk and close/retest
+launch-blocking findings. Other gates and separate GO decisions remain unchanged.
 
 ## Status legend
 
@@ -59,7 +62,7 @@ independent PQC review (PQ-12) is still required.
 | PQ-07 | Reward claims and all new v3 outputs require canonical `pulseq1`; classical `pulse1` outputs have no v3 encoding. Maturity, fees and supply proofs remain. | Implemented (encoding); proofs Open | #1615, #1618; maturity tests #1656 |
 | PQ-08 | Dormant hybrid checkpoint verifier against externally pinned keys, own domain. | Implemented (dormant) | #1642 |
 | PQ-10 | Provisional working values: 128 hybrid authorizations, 786,432 canonical record bytes, 1,024 outputs and 129 records per block at 500 ms (reward claim included). Today they are checked from counts by the offline witness-root inspection of already constructed transactions, before encoding; this is not wire-ingress or allocator protection. Chosen under owner delegation, **not adopted network parameters**; the proposal is non-normative. | Open | #1647; proposal #1655 (non-normative) |
-| PQ-12 | Independent PQC-specific cryptographic review before mainnet. | Open | dossier #1658 (preparation only, non-normative) |
+| PQ-12 | Internal PQC-specific cryptographic/security review by ChatGPT, Claude and Codex before mainnet, exact-candidate evidence, launch-blocking findings resolved/retested and residual risk disclosed. External independent human review is optional (owner decision 2026-12-11). | Open (revised, not completed) | #1601; review dossier #1658 |
 
 The dormant mempool index in #1667 recomputes stable txid and tracks bounded
 verified witness variants. Its caller must supply an authenticated immutable UTXO
