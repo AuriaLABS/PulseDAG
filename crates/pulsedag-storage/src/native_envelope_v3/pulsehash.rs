@@ -22,7 +22,8 @@ const SCHEMA: &str = "pulsehash-hybrid-envelope-v1";
 struct StrictPulseHashFrame {
     schema: String,
     genesis_hash: [u8; 32],
-    envelope: StrictEnvelope,}
+    envelope: StrictEnvelope,
+}
 
 /// A verified proof/body frame, not an accepted block or monetary transition.
 /// No generic Deserialize or conversion to the historical KHeavyHash wrapper.
@@ -312,5 +313,4 @@ mod tests {
         )
         .is_err());
     }
-
 }
