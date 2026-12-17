@@ -1,6 +1,8 @@
 # Kaspa-inspired GHOSTDAG selection design/spec for PulseDAG
 
-Status: design-only proposal. This document changes no consensus, networking, mining, storage, or RPC behavior.
+Status: historical design-only proposal. This document changes no consensus, networking, mining, storage, or RPC behavior.
+
+**2026-12-17 status note:** subsequent native-v3 bounded GHOSTDAG/retarget and multiparent studies are integrated, including the selected PulseHash offline profile. The limitations below describe the initial design baseline, not a current audit of every source module. For the live decision register and remaining authoritative GD-08 work, see [native-v3 RFC](NATIVE_V3_GHOSTDAG_POLICY_FREEZE_RFC.md), [selected proof contract](POW_PULSEHASH_SELECTION_REVIEW.md) and #1466. PulseDAG has no predecessor public network and does not target Kaspa compatibility. Production K, finality, ordering/monetary authority and live acceptance remain gated.
 
 ## Compatibility and scope boundaries
 

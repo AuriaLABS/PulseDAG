@@ -2,6 +2,12 @@
 
 Status: external miner contract candidate for issue #1037. This document freezes the structural v3 wire/domain format implemented by the RPC facade; concrete mainnet/testnet identity values remain governed by #1049 and are not frozen here. It does not authorize mainnet launch. Launch authority remains #781 / #794.
 
+## First-network migration boundary — 2026-12-17
+
+This document describes the existing facade, including historical compatibility behavior. It is not a specification of production PulseHash admission. The first public network will use the owner-selected matrix v1.1 / Q64 / D=8 profile and hybrid `pulseq1` reward addresses; `pulse1` examples below belong to the prototype facade. No legacy template/proof/address fallback or predecessor-network compatibility is authorized. Do not treat protocol version 3 alone as proof that a job is issued under the approved native identity.
+
+#1752 integrates an opt-in header verifier. Offline mining jobs pin the accepted generation and complete header-history commitment; the live migration must bind the job to the authenticated algorithm/configuration/genesis, exact canonical target and previous accepted state, then verify freshness inside the same serialized writer boundary that commits monetary state. A successful share is not an accepted block. The test-only router is not a public mining endpoint. See the [selected proof contract](POW_PULSEHASH_SELECTION_REVIEW.md) and #1628/#1466.
+
 ## Stable endpoints
 
 The endpoint paths and request shapes remain compatible:

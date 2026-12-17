@@ -1,5 +1,7 @@
 # PulseDAG API v1
 
+**Historical facade / examples, not current first-network release payloads.** The 2026-12-17 v3.0.0 candidate is not frozen and the native PulseHash monetary RPC is not live. Consult [mining protocol v3](MINING_PROTOCOL_V3.md), [public-safe RPC](PUBLIC_SAFE_RPC.md) and the [testnet-first procedure](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) before deriving operator guidance. The v2.4.0 examples below establish prototype shape and must not be copied as current identity, launch configuration or economic acceptance.
+
 PulseDAG v2.4.0 keeps the stable public API namespace at `/api/v1`. The sample below matches `get_api_version()` (`repo_version()` + `operator_stage()`). Historical v2.2.14 / v2.3.0 payloads are compatibility provenance only.
 
 This document does **not** authorize a `v2.4.0` tag, GitHub Release, public-testnet GO, Day 0, default high cadence, or `contracts_enabled=true`. Live trackers: #1132 (audit epic), #1128 (docs identity), #1127 / #1139 (dependency graph), #781 / #794 (launch control).
