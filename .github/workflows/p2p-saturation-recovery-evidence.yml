@@ -1,0 +1,109 @@
+name: P2P saturation recovery evidence (#1684)
+
+# Real multi-process evidence for #1684: a victim daemon under a junk-block
+# flood from four peers sheds (nonzero), keeps the GetBlock tracker for
+# evidence-backed recovery, receives legitimate dependency recovery and
+# signed transfers, converges with the honest node, replays to the same state
+# root and UTXO set independently, and never admits the unbacked stray.
+# Each run is a separate process set; every run must pass. TEST ONLY: no GO.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - apps/pulsedagd/**
+      - crates/pulsedag-p2p/**
+      - crates/pulsedag-core/**
+      - crates/pulsedag-rpc/**
+      - Cargo.lock
+      - .github/workflows/p2p-saturation-recovery-evidence.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/pulsedagd/**
+      - crates/pulsedag-p2p/**
+      - crates/pulsedag-core/**
+      - crates/pulsedag-rpc/**
+      - Cargo.lock
+      - .github/workflows/p2p-saturation-recovery-evidence.yml
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Independent repetitions (every one must pass)
+        default: '5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2p-saturation-recovery-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  saturation-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      RUNS: ${{ github.event.inputs.runs || '5' }}
+    steps:
+      - name: Checkout exact candidate without write credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.91.0'
+      - name: Build the daemon and the test once
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p pulsedagd --test saturation_shedding_daemon_e2e --no-run
+      - name: Run the saturation recovery test in independent repetitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$PWD/ci-evidence/p2p-saturation-recovery"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          rustc -vV > "$evidence/rustc.txt"
+          passed=0
+          for i in $(seq 1 "$RUNS"); do
+            echo "::group::run $i/$RUNS"
+            if PULSEDAG_E2E_KEEP=1 cargo test --locked --release -p pulsedagd \
+                 --test saturation_shedding_daemon_e2e -- --ignored --nocapture --test-threads=1 \
+                 > "$evidence/run-$i.log" 2>&1; then
+              passed=$((passed + 1))
+              echo "run $i: PASS"
+            else
+              echo "::error::saturation recovery run $i failed"
+            fi
+            tail -n 60 "$evidence/run-$i.log"
+            echo "::endgroup::"
+            # Keep each run's daemon logs, not their databases.
+            find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'pulsedag-saturation-e2e-*' -type d | while read -r dir; do
+              mkdir -p "$evidence/run-$i-nodes"
+              find "$dir" -name '*.log' -exec cp --parents {} "$evidence/run-$i-nodes" \; || true
+              rm -rf "$dir"
+            done
+          done
+          printf '{"source_sha":"%s","runs":%s,"passed":%s,"public_testnet_ready":false}\n' \
+            "$(git rev-parse HEAD)" "$RUNS" "$passed" | tee "$evidence/summary.json"
+          test "$passed" -eq "$RUNS"
+          test "$(git diff --name-only -- Cargo.lock | wc -l)" -eq 0
+      - name: Upload exact source and per-run evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2p-saturation-recovery-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ci-evidence/p2p-saturation-recovery
+          if-no-files-found: error
+          retention-days: 30
