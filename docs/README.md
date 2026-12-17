@@ -21,6 +21,8 @@ Current guardrails:
 
 ## Current v3.0.0 authority
 
+The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration is in progress; the opt-in verifier does not establish production monetary authority. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
+
 - [`ROADMAP_V3_0_0.md`](ROADMAP_V3_0_0.md)
 - [`ROADMAP_V3_0_LONG_LIVED_CORE.md`](ROADMAP_V3_0_LONG_LIVED_CORE.md)
 - [`VERSION_MATRIX.md`](VERSION_MATRIX.md)
@@ -38,8 +40,10 @@ Transaction/header v2 documents remain protocol-component specifications inside 
 - [`RUNBOOK.md`](RUNBOOK.md)
 - [`API_V1.md`](API_V1.md)
 - [`PUBLIC_SAFE_RPC.md`](PUBLIC_SAFE_RPC.md)
-- [`POW_SPEC_FINAL.md`](POW_SPEC_FINAL.md)
-- [`POW_CURRENT_PATH.md`](POW_CURRENT_PATH.md)
+- [`POW_PULSEHASH_SELECTION_REVIEW.md`](POW_PULSEHASH_SELECTION_REVIEW.md) — selected profile, exact evidence and accepted-state contract
+- [`NATIVE_POW_REPLACEMENT_PLAN.md`](NATIVE_POW_REPLACEMENT_PLAN.md) — canonical migration plan
+- [`POW_SPEC_FINAL.md`](POW_SPEC_FINAL.md) — historical v2.2.10 specification, not first-network authority
+- [`POW_CURRENT_PATH.md`](POW_CURRENT_PATH.md) — historical v2.4.0 audit guide, not current operator instructions
 
 ## Evidence and launch gates
 
