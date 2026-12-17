@@ -2,7 +2,8 @@
 
 Status: **ACTIVE v3.0.0 CANDIDATE ROADMAP**
 
-Date: 2026-09-15 UTC
+Original date: 2026-09-15 UTC  
+Last status reconciliation: 2026-12-17 UTC
 
 This document is the active product/protocol roadmap for the `v3.0.0` candidate line.
 
@@ -14,25 +15,41 @@ Physical NVIDIA/AMD acceptance is not a v3.0.0 GO prerequisite under #781/#794; 
 
 ## First-network post-quantum milestone — 2026-12-03
 
-First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
+First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (internal PQC technical/security review; external human audit optional per owner decision 2026-12-11), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
 
 See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
 ## Mandatory independent native PoW — owner decision 2026-12-05
 
-[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The algorithm is not yet selected. Claude leads the existing candidate design/reference work; proposed ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
+[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The owner selected **PulseHash matrix v1.1, Q64 work and D=8 retarget damping** on 2026-12-16. Selection authorizes canonical replacement work, not runtime activation or completion of technical review. Claude leads the existing candidate design/reference work; ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
 
 | Proposed checkpoint | POW-01 deliverable |
 | --- | --- |
-| 2026-12-18 | Exact dependency inventory; candidate security/economic assessment and benchmark/selection review. |
-| 2027-01-15 | Reference implementation, independent vectors and measured CPU baseline, if selection is approved. |
+| 2026-12-18 | Reconcile dependency inventory and residual security/economic review after owner selection; re-estimate migration scope. |
+| 2027-01-15 | Complete reference/vector evidence and measured CPU baseline review for the selected profile. |
 | 2027-02-12 | Native CPU miner/validator, GHOSTDAG work/retarget, RPC, genesis and persistence identity integration. |
 | 2027-02-26 | Regenerated exact new-PoW fixtures, security/fuzz evidence and offline native recovery/replay. |
 | 2027-03-12 | Integrated candidate freeze if all T0 evidence permits. |
 | 2027-03-26 | Independent readiness review. |
 | 2027-03-31 | Conditional public testnet target, at risk pending measured PoW integration re-estimate. |
 
-Existing mandatory hybrid authorization and monetary/persistence work continue. P2P modularization, fuzzing and CI consolidation continue in parallel (#1621–#1624). Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No launch or activation authorized.
+Existing mandatory hybrid authorization and monetary/persistence work continue. Necessary P2P/security and fuzz work continues in parallel (#1621–#1624); discretionary refactoring and CI consolidation yield capacity to POW-01 under the 2026-12-13 priority override. Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No launch or activation authorized.
+
+## Current engineering evidence — 2026-12-17
+
+Evidence baseline: `main@529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
+
+| Front | Verified status and scope | Remaining acceptance |
+| --- | --- | --- |
+| POW-01 / #1628 | Owner-selected matrix v1.1 / Q64 / D=8; offline study consolidated in [#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrates explicit opt-in header evaluation/verification, shared CPU-job digest, expected-bits and cross-algorithm rejection. | Switch canonical validator/miner, accepted storage, RPC/P2P and fixtures to one authenticated proof; retire legacy active paths; finish internal review. |
+| GD-08 / #1466 | [#1748](https://github.com/AuriaLABS/PulseDAG/pull/1748) pins study jobs and native reads to generation/history; [#1749](https://github.com/AuriaLABS/PulseDAG/pull/1749) and [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750) integrate test-only writer serialization, errors and unwind recovery. | Authoritative hybrid multiparent evaluation and atomic writer; stale-job race, process-termination recovery and no partial publication. |
+| P2P / #1684 | [#1754](https://github.com/AuriaLABS/PulseDAG/pull/1754) adds repeated real-daemon controlled-saturation CI; [#1756](https://github.com/AuriaLABS/PulseDAG/pull/1756) corrects the negative control's flood timing. | Verify updated exact-head artifacts, remaining convergence/lifecycle findings and native monetary response/admission binding; tracker remains open. |
+| Hybrid PQC / #1601 | [#1746](https://github.com/AuriaLABS/PulseDAG/pull/1746) integrates fips204 0.5.1 security update. Hybrid authorization remains mandatory from genesis. | Full approved-proof economic admission, final exact-candidate review and PQ-specific acceptance; no quantum/ASIC-resistance or energy-efficiency claim. |
+| Identity and operations / #1049 #781 | Study identity and offline startup binding only; no authorized public monetary network. | Freeze testnet-only genesis/config/signing/storage identity, reviewed activation boundary, clean release, operator/incident/reset controls and exact-candidate GO. |
+
+[#1752 candidate CI](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012): 44/44 observed pull-request workflows at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including both CPU architectures and RocksDB. Post-merge validation is separate and was still running when inspected. The next critical implementation is approved-proof GD-08 evaluation and the [serialized accepted-state boundary](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+
+The active conditional delivery target remains **2027-03-31** (April contingency); [#1468](https://github.com/AuriaLABS/PulseDAG/issues/1468) tracks execution, and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains the sole GO record. **TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.**
 
 ## Parallel engineering objectives — 2026-12-05
 

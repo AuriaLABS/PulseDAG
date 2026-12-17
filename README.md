@@ -10,7 +10,9 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - Cargo workspace version: `3.0.0`.
 - Candidate decision: `PENDING_EXACT_CANDIDATE_EVIDENCE`.
 - Active CI/readiness target: v3.0.0 only.
-- Core protocol target: native-v3 GHOSTDAG, KHeavyHash PoW and deterministic UTXO monetary admission; production integration is still under validation.
+- Core protocol target: native-v3 GHOSTDAG, PulseHash matrix v1.1 with Q64 work and D=8 retarget damping, and deterministic hybrid-authorized UTXO monetary admission.
+- PulseHash is owner-selected for canonical replacement (2026-12-16); opt-in CPU/header verification is integrated, but legacy KHeavyHash consumers are not yet fully replaced. No public dual-algorithm admission or fallback.
+- Public testnet target: 2027-03-31, conditional on exact-candidate evidence and explicit GO in [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Mainnet requires a separate GO.
 - Fresh v3 chain/genesis identity is required before launch; the final identity is not frozen.
 - External standalone miner remains separate from `pulsedagd`.
 - `v3.0.0` tag: not created.
@@ -23,7 +25,9 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 
 ## Start here
 
-- [v3.0.0 roadmap](docs/ROADMAP_V3_0_0.md)
+- [v3.0.0 roadmap and current engineering status](docs/ROADMAP_V3_0_0.md)
+- [PulseHash selection and integration status](docs/POW_PULSEHASH_SELECTION_REVIEW.md)
+- [Native PoW replacement plan](docs/NATIVE_POW_REPLACEMENT_PLAN.md)
 - [Version matrix](docs/VERSION_MATRIX.md)
 - [Documentation index](docs/README.md)
 - [Operator runbook](docs/RUNBOOK.md)

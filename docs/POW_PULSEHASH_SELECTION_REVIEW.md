@@ -4,8 +4,8 @@
 approved matrix v1.1 with Q64 work and D=8 for canonical replacement. The offline integration was consolidated by
 [#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). Snapshot and
 serialized-writer regressions through [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750)
-are integrated. The source baseline for this handoff is
-`5c5b02bdc184aed773ca02d3d004ac03bb59baae`. The owner selection and outstanding technical review are tracked in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
+are integrated. The accepted-state handoff baseline is
+`5c5b02bdc184aed773ca02d3d004ac03bb59baae`; the latest verifier integration is recorded below at `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. The owner selection and outstanding technical review are tracked in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
 Public testnet and mainnet remain **NO-GO** under
 [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
 
@@ -226,3 +226,13 @@ Additional test-only writer regressions alone cannot close #1466 or authorize
 live mining.
 
 The selected proof specification digest is `70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783`; the selected D=8 work-rule digest is `aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6`. The fixture chain/configuration/genesis remain study values, not an approved production network manifest. This owner decision does not certify joint review, energy efficiency, ASIC resistance or quantum resistance.
+
+
+## Explicit selected-proof header verifier — 2026-12-17
+
+[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) merged at
+`529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. The existing PulseHash CPU profile now exposes explicit `evaluate_header` and `verify_header` methods sharing the CPU-job digest path. The verifier requires locally derived expected compact bits and makes no legacy fallback attempt. Regression tests cover independently pinned header digests, miner/verifier agreement, malformed or wrong-target headers and old-valid/PulseHash-invalid proof.
+
+All 44 observed PR workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including [x86-64/ARM64 verifier, wallet, daemon, RPC–miner and RocksDB restart](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012). Codex reported no findings at the preceding functional head; the final delta was verified to be rustfmt-only. Post-merge CI was still running at reconciliation; these candidate counts are not launch evidence.
+
+The API remains under the existing test/pulsehash-study gate. Legacy callers remain unswitched. Next: connect the selected verifier and authenticated profile to the complete GD-08 monetary evaluator and accepted-storage decoding, then serialize current-job validation, atomic commit and publication as specified above. A verified header alone cannot establish valid transactions, supply, monetary state or accepted membership. No live RPC admission or public activation is granted.
