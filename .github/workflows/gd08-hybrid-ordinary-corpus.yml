@@ -23,7 +23,8 @@ jobs:
     timeout-minutes: 30
     env:
       PULSEDAG_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      PULSEDAG_GD08_HYBRID_EXPORT: ci-evidence/gd08-hybrid/export.json
+      # Absolute: cargo runs unit tests from the crate directory.
+      PULSEDAG_GD08_HYBRID_EXPORT: ${{ github.workspace }}/ci-evidence/gd08-hybrid/export.json
     steps:
       - uses: actions/checkout@v4
         with:
