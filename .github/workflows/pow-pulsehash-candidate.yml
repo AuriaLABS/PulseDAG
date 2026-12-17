@@ -56,6 +56,7 @@ on:
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
+      - "crates/pulsedag-storage/src/pulsehash_rocksdb_study/hybrid.rs"
       - "crates/pulsedag-storage/Cargo.toml"
       - "crates/pulsedag-storage/src/native_envelope_v3.rs"
       - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
@@ -155,7 +156,20 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib pulsehash_frame_ 2>&1 | tee ci-evidence/pulsehash/hybrid-frames.txt
-          grep -Fq 'test result: ok. 3 passed;' ci-evidence/pulsehash/hybrid-frames.txt
+          for name in \
+            pulsehash_frame_checks_identity_commitments_and_bounds \
+            pulsehash_frame_encoder_enforces_json_byte_limit \
+            pulsehash_frame_rejects_old_work_without_fallback \
+            pulsehash_frame_rejects_structural_but_unauthorized_spend; do
+            grep -Fxq "test native_envelope_v3::pulsehash::tests::$name ... ok" \
+              ci-evidence/pulsehash/hybrid-frames.txt
+          done
+
+      - name: Replay signed D=8 storage frames on ARM64
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          set -euo pipefail
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb-arm.txt
 
       - name: Wallet D=8 wire and identity replay
         run: |

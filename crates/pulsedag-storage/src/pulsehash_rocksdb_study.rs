@@ -3,6 +3,9 @@
 use rocksdb::{Options, WriteBatch, WriteOptions, DB};
 use std::{fs, path::Path};
 
+#[cfg(feature = "pulsehash-study")]
+mod hybrid;
+
 const SEAL: &str = "seal";
 const GENERATION: &str = "generation";
 const CHECKPOINT: &str = "checkpoint";
@@ -95,11 +98,21 @@ fn pulsehash_interrupted_writer() {
         read_checkpoint(&db, &checkpoint.seal, PREFIX).unwrap(),
         checkpoint
     );
+    #[cfg(feature = "pulsehash-study")]
+    let history = {
+        let index = std::env::var("PULSEHASH_CHILD_CASE").unwrap();
+        hybrid::History::for_index(index.parse().unwrap())
+    };
     let mut batch = WriteBatch::default();
     for slot in (PREFIX + 1..=COMPLETE).rev() {
         let key = format!("block-{slot}");
         let bytes = fs::read(source.join(&key)).unwrap();
         assert!(bytes.len() <= MAX_BLOCK);
+        #[cfg(feature = "pulsehash-study")]
+        let bytes = match &history {
+            Some(case) => case.encode(slot, &bytes),
+            None => bytes,
+        };
         batch.put(key, bytes);
     }
     batch.put(GENERATION, [COMPLETE]);
@@ -112,12 +125,13 @@ fn pulsehash_interrupted_writer() {
     std::process::exit(AFTER_SYNC);
 }
 
-fn interrupt_writer(path: &Path, source: &Path, cut: &str, expected: i32) {
+fn interrupt_writer(path: &Path, source: &Path, index: usize, cut: &str, expected: i32) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["pulsehash_interrupted_writer", "--ignored", "--nocapture"])
         .env("PULSEHASH_CHILD_DB", path)
         .env("PULSEHASH_CHILD_SOURCE", source)
         .env("PULSEHASH_CHILD_CUT", cut)
+        .env("PULSEHASH_CHILD_CASE", index.to_string())
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(expected));
@@ -201,7 +215,7 @@ fn pulsehash_rocksdb_restart_exchange() {
             assert!(db.get("block-17").unwrap().is_none());
             read_checkpoint(&db, &seal, PREFIX).unwrap()
         };
-        interrupt_writer(&path, &source, "before", BEFORE_WRITE);
+        interrupt_writer(&path, &source, index, "before", BEFORE_WRITE);
         {
             let db = DB::open(&Options::default(), &path).unwrap();
             assert_eq!(read_checkpoint(&db, &seal, PREFIX).unwrap(), persisted);
@@ -209,7 +223,7 @@ fn pulsehash_rocksdb_restart_exchange() {
                 assert!(db.get(format!("block-{slot}")).unwrap().is_none());
             }
         }
-        interrupt_writer(&path, &source, "after", AFTER_SYNC);
+        interrupt_writer(&path, &source, index, "after", AFTER_SYNC);
         drop(DB::open(&Options::default(), &path).unwrap());
         {
             let db = DB::open_for_read_only(&Options::default(), &path, false).unwrap();
@@ -217,7 +231,17 @@ fn pulsehash_rocksdb_restart_exchange() {
             fs::write(restored.join(SEAL), &persisted.seal).unwrap();
             fs::write(restored.join(CHECKPOINT), &persisted.bytes).unwrap();
             fs::write(restored.join(SIGNATURE), &persisted.signature).unwrap();
-            for (slot, bytes) in (PREFIX + 1..=COMPLETE).zip(suffix(&db).unwrap()) {
+            let records = suffix(&db).unwrap();
+            #[cfg(feature = "pulsehash-study")]
+            let records = match hybrid::History::for_index(index) {
+                Some(case) => {
+                    let recovered = case.recover(&records);
+                    println!("PASS D8 hybrid frames {index} slots 17..32 spends 17 and 32");
+                    recovered
+                }
+                None => records,
+            };
+            for (slot, bytes) in (PREFIX + 1..=COMPLETE).zip(records) {
                 let key = format!("block-{slot}");
                 assert_eq!(bytes, fs::read(source.join(&key)).unwrap());
                 fs::write(restored.join(key), bytes).unwrap();

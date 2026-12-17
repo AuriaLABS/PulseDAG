@@ -2,7 +2,7 @@
 //! No DB writes or accepted-state token. Trusted binding, expected target and
 //! resource budget must come from local consensus configuration, never the frame.
 
-use super::{check_size, invalid, StrictEnvelope};
+use super::{check_size, invalid, StrictEnvelope, MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES};
 use pulsedag_core::{
     block_envelope_v3::{
         validate_dormant_native_hybrid_witness_envelope_v3, BlockEnvelopeV3,
@@ -13,7 +13,7 @@ use pulsedag_core::{
     tx_v3::{verify_transaction_authorization_v3, ChainBindingV3},
     types::Transaction,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "pulsehash-hybrid-envelope-v1";
 
@@ -23,6 +23,35 @@ struct StrictPulseHashFrame {
     schema: String,
     genesis_hash: [u8; 32],
     envelope: StrictEnvelope,
+}
+
+#[derive(Serialize)]
+struct WireFrame<'a> {
+    schema: &'static str,
+    genesis_hash: &'a [u8; 32],
+    envelope: &'a BlockEnvelopeV3,
+}
+
+// The hybrid budget counts binary records. JSON adds framing and hex expansion,
+// so enforce the separate restore byte cap during serialization as well.
+#[derive(Default)]
+struct FrameBuffer(Vec<u8>);
+
+impl std::io::Write for FrameBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES - self.0.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "PulseHash restore frame exceeds byte limit",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A verified proof/body frame, not an accepted block or monetary transition.
@@ -37,6 +66,35 @@ impl PulseHashHybridEnvelopeFrame {
         &self.envelope
     }
 
+    fn check_profile(profile: &CpuProfile, binding: &ChainBindingV3) -> Result<(), PulseError> {
+        if profile.chain_id() != binding.chain_id() {
+            return Err(invalid("PulseHash profile and transaction binding differ"));
+        }
+        Ok(())
+    }
+
+    /// Verify a local candidate before encoding it for offline recovery.
+    /// The binding and expected target must come from the trusted caller.
+    pub fn encode_verified(
+        envelope: &BlockEnvelopeV3,
+        profile: &CpuProfile,
+        binding: &ChainBindingV3,
+        expected_bits: u32,
+        budget: DormantNativeHybridBodyBudgetV3,
+    ) -> Result<Vec<u8>, PulseError> {
+        Self::check_profile(profile, binding)?;
+        Self::verify(envelope, profile, binding, expected_bits, budget)?;
+        let frame = WireFrame {
+            schema: SCHEMA,
+            genesis_hash: binding.genesis_hash(),
+            envelope,
+        };
+        let mut bytes = FrameBuffer::default();
+        serde_json::to_writer(&mut bytes, &frame)
+            .map_err(|error| invalid(format!("encode PulseHash frame: {error}")))?;
+        Ok(bytes.0)
+    }
+
     /// Check framing, identity, hybrid witness commitments, PulseHash and
     /// spend authorizations. Does not verify ownership against UTXOs, fees,
     /// rewards, state roots, ancestry or selected-parent derivation.
@@ -48,9 +106,7 @@ impl PulseHashHybridEnvelopeFrame {
         budget: DormantNativeHybridBodyBudgetV3,
     ) -> Result<Self, PulseError> {
         check_size(bytes)?;
-        if profile.chain_id() != binding.chain_id() {
-            return Err(invalid("PulseHash profile and transaction binding differ"));
-        }
+        Self::check_profile(profile, binding)?;
         let strict: StrictPulseHashFrame = serde_json::from_slice(bytes)
             .map_err(|error| invalid(format!("strict PulseHash frame: {error}")))?;
         if strict.schema != SCHEMA || &strict.genesis_hash != binding.genesis_hash() {
@@ -67,13 +123,24 @@ impl PulseHashHybridEnvelopeFrame {
                 .map(Transaction::from)
                 .collect(),
         };
+        Self::verify(&envelope, profile, binding, expected_bits, budget)?;
+        Ok(Self { envelope })
+    }
+
+    fn verify(
+        envelope: &BlockEnvelopeV3,
+        profile: &CpuProfile,
+        binding: &ChainBindingV3,
+        expected_bits: u32,
+        budget: DormantNativeHybridBodyBudgetV3,
+    ) -> Result<(), PulseError> {
         if envelope.header.height == 0 || envelope.header.state_root == "00".repeat(32) {
             return Err(invalid(
                 "PulseHash restore requires a sealed non-genesis frame",
             ));
         }
         // This validator enforces body budgets before witness encoding.
-        validate_dormant_native_hybrid_witness_envelope_v3(&envelope, binding, budget)?;
+        validate_dormant_native_hybrid_witness_envelope_v3(envelope, binding, budget)?;
         if !envelope
             .transactions
             .first()
@@ -88,7 +155,7 @@ impl PulseHashHybridEnvelopeFrame {
         for tx in envelope.transactions.iter().skip(1) {
             verify_transaction_authorization_v3(tx, binding)?;
         }
-        Ok(Self { envelope })
+        Ok(())
     }
 }
 
@@ -169,14 +236,30 @@ mod tests {
     }
 
     #[test]
+    fn pulsehash_frame_encoder_enforces_json_byte_limit() {
+        use std::io::Write;
+
+        let mut bytes = FrameBuffer::default();
+        let limit = MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES;
+        bytes.write_all(&vec![0; limit - 1]).unwrap();
+        assert!(bytes.write_all(&[1, 2]).is_err());
+        assert_eq!(bytes.0.len(), limit - 1);
+        bytes.write_all(&[1]).unwrap();
+        assert_eq!(bytes.0.len(), limit);
+        assert!(bytes.write_all(&[2]).is_err());
+    }
+
+    #[test]
     fn pulsehash_frame_checks_identity_commitments_and_bounds() {
         let (profile, binding, envelope) = fixture();
-        let raw = encoded(&envelope);
+        let encode = PulseHashHybridEnvelopeFrame::encode_verified;
+        let raw = encode(&envelope, &profile, &binding, BITS, budget()).unwrap();
         let frame =
             PulseHashHybridEnvelopeFrame::decode_verified(&raw, &profile, &binding, BITS, budget())
                 .unwrap();
         assert_eq!(frame.envelope().hash, envelope.hash);
         for bits in [0, 0x1f7f_ffff] {
+            assert!(encode(&envelope, &profile, &binding, bits, budget()).is_err());
             assert!(PulseHashHybridEnvelopeFrame::decode_verified(
                 &raw,
                 &profile,
@@ -195,7 +278,9 @@ mod tests {
             budget(),
         )
         .is_err());
+        assert!(encode(&envelope, &profile, &foreign, BITS, budget()).is_err());
         let other_profile = CpuProfile::new("other-frame-chain").unwrap();
+        assert!(encode(&envelope, &other_profile, &binding, BITS, budget()).is_err());
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
             &raw,
             &other_profile,
@@ -206,6 +291,7 @@ mod tests {
         .is_err());
         let mut limited = budget();
         limited.max_transactions = 0;
+        assert!(encode(&envelope, &profile, &binding, BITS, limited).is_err());
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
             &raw, &profile, &binding, BITS, limited,
         )
@@ -251,6 +337,8 @@ mod tests {
             })
             .unwrap();
         envelope.hash = compute_block_hash_v3(&envelope.header, CHAIN).unwrap();
+        let encode = PulseHashHybridEnvelopeFrame::encode_verified;
+        assert!(encode(&envelope, &profile, &binding, BITS, budget()).is_err());
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
             &encoded(&envelope),
             &profile,
@@ -260,6 +348,7 @@ mod tests {
         )
         .is_err());
     }
+
     #[test]
     fn pulsehash_frame_rejects_structural_but_unauthorized_spend() {
         use pulsedag_core::{
@@ -304,6 +393,8 @@ mod tests {
         envelope.hash = compute_block_hash_v3(&envelope.header, CHAIN).unwrap();
         validate_dormant_native_hybrid_witness_envelope_v3(&envelope, &binding, budget()).unwrap();
         profile.verify_header(&envelope.header, BITS).unwrap();
+        let encode = PulseHashHybridEnvelopeFrame::encode_verified;
+        assert!(encode(&envelope, &profile, &binding, BITS, budget()).is_err());
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
             &encoded(&envelope),
             &profile,
