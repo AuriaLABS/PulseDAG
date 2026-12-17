@@ -448,6 +448,10 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             // flood has saturated the victim's budget, so the response must
             // use the exemption for registered dependency requests.
             let answer_after = Instant::now() + Duration::from_secs(2);
+            // The negative control only means something while the flood
+            // still fills the victim's window; leave at least a full second
+            // of flood after it.
+            let stray_before = recovery_started + Duration::from_secs(flood_secs - 1);
             let mut held_request: Option<Option<String>> = None;
             let mut last_publish = Instant::now() - Duration::from_secs(1);
             let deadline = Instant::now() + Duration::from_secs(90);
@@ -472,13 +476,21 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .subsec_millis();
-                if Instant::now() >= answer_after && (400..800).contains(&subsec) {
+                let mid_second = (400..800).contains(&subsec);
+                // Negative control: a valid block nobody asked for, published
+                // unsolicited mid-second while the flood is still running.
+                // Sent on its own clock, so a late GetBlock for P cannot push
+                // it past the end of the flood.
+                if mid_second
+                    && Instant::now() >= answer_after
+                    && Instant::now() < stray_before
+                    && !stray_sent.load(Ordering::Relaxed)
+                    && holder.broadcast_block(&stray).is_ok()
+                {
+                    stray_sent.store(true, Ordering::Relaxed);
+                }
+                if Instant::now() >= answer_after && mid_second {
                     if let Some(request_id) = held_request.take() {
-                        // Negative control, same saturated window: a valid
-                        // block nobody asked for, published unsolicited.
-                        if holder.broadcast_block(&stray).is_ok() {
-                            stray_sent.store(true, Ordering::Relaxed);
-                        }
                         let _ = holder.send_block_data_with_request_id(
                             request_id.as_deref(),
                             Some(&parent.hash),
@@ -624,8 +636,8 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             "victim committed the recovered branch {:.1}s later",
             committing.elapsed().as_secs_f64()
         );
-        // The unsolicited block sent in the same saturated window as the
-        // registered response was shed: never received, never committed.
+        // The unsolicited block, sent mid-second while the flood still
+        // saturated the window, was shed: never received, never committed.
         assert!(
             stray_sent.load(Ordering::Relaxed),
             "negative control not sent"
