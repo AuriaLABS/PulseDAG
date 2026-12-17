@@ -22,8 +22,7 @@ const SCHEMA: &str = "pulsehash-hybrid-envelope-v1";
 struct StrictPulseHashFrame {
     schema: String,
     genesis_hash: [u8; 32],
-    envelope: StrictEnvelope,
-}
+    envelope: StrictEnvelope,}
 
 /// A verified proof/body frame, not an accepted block or monetary transition.
 /// No generic Deserialize or conversion to the historical KHeavyHash wrapper.
@@ -68,7 +67,9 @@ impl PulseHashHybridEnvelopeFrame {
                 .collect(),
         };
         if envelope.header.height == 0 || envelope.header.state_root == "00".repeat(32) {
-            return Err(invalid("PulseHash restore requires a sealed non-genesis frame"));
+            return Err(invalid(
+                "PulseHash restore requires a sealed non-genesis frame",
+            ));
         }
         // This validator enforces body budgets before witness encoding.
         validate_dormant_native_hybrid_witness_envelope_v3(&envelope, binding, budget)?;
@@ -77,7 +78,9 @@ impl PulseHashHybridEnvelopeFrame {
             .first()
             .is_some_and(|tx| tx.inputs.is_empty())
         {
-            return Err(invalid("PulseHash hybrid frame lacks a leading reward claim"));
+            return Err(invalid(
+                "PulseHash hybrid frame lacks a leading reward claim",
+            ));
         }
         // Cheap invalid work must not trigger hybrid signature verification.
         profile.verify_header(&envelope.header, expected_bits)?;
@@ -130,7 +133,9 @@ mod tests {
             difficulty: BITS,
             nonce: 0,
             merkle_root: inspect_dormant_native_hybrid_witness_root_v3(
-                &transactions, &binding, budget(),
+                &transactions,
+                &binding,
+                budget(),
             )
             .unwrap(),
             state_root: "33".repeat(32),
@@ -166,25 +171,36 @@ mod tests {
     fn pulsehash_frame_checks_identity_commitments_and_bounds() {
         let (profile, binding, envelope) = fixture();
         let raw = encoded(&envelope);
-        let frame = PulseHashHybridEnvelopeFrame::decode_verified(
-            &raw, &profile, &binding, BITS, budget(),
-        )
-        .unwrap();
+        let frame =
+            PulseHashHybridEnvelopeFrame::decode_verified(&raw, &profile, &binding, BITS, budget())
+                .unwrap();
         assert_eq!(frame.envelope().hash, envelope.hash);
         for bits in [0, 0x1f7f_ffff] {
             assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-                &raw, &profile, &binding, bits, budget(),
+                &raw,
+                &profile,
+                &binding,
+                bits,
+                budget(),
             )
             .is_err());
         }
         let foreign = ChainBindingV3::new(CHAIN, [0x44; 32]).unwrap();
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-            &raw, &profile, &foreign, BITS, budget(),
+            &raw,
+            &profile,
+            &foreign,
+            BITS,
+            budget(),
         )
         .is_err());
         let other_profile = CpuProfile::new("other-frame-chain").unwrap();
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-            &raw, &other_profile, &binding, BITS, budget(),
+            &raw,
+            &other_profile,
+            &binding,
+            BITS,
+            budget(),
         )
         .is_err());
         let mut limited = budget();
@@ -202,13 +218,20 @@ mod tests {
                 _ => value["envelope"]["transactions"][0]["nonce"] = serde_json::json!(99),
             }
             assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-                &serde_json::to_vec(&value).unwrap(), &profile, &binding, BITS, budget(),
+                &serde_json::to_vec(&value).unwrap(),
+                &profile,
+                &binding,
+                BITS,
+                budget(),
             )
             .is_err());
         }
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
             &vec![b' '; super::super::MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES + 1],
-            &profile, &binding, BITS, budget(),
+            &profile,
+            &binding,
+            BITS,
+            budget(),
         )
         .is_err());
     }
@@ -219,13 +242,20 @@ mod tests {
         envelope.header.nonce = (0..4096)
             .find(|nonce| {
                 envelope.header.nonce = *nonce;
-                evaluate_v3_header_pow(&envelope.header, CHAIN).unwrap().pow.accepted
+                evaluate_v3_header_pow(&envelope.header, CHAIN)
+                    .unwrap()
+                    .pow
+                    .accepted
                     && profile.verify_header(&envelope.header, BITS).is_err()
             })
             .unwrap();
         envelope.hash = compute_block_hash_v3(&envelope.header, CHAIN).unwrap();
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-            &encoded(&envelope), &profile, &binding, BITS, budget(),
+            &encoded(&envelope),
+            &profile,
+            &binding,
+            BITS,
+            budget(),
         )
         .is_err());
     }
@@ -259,7 +289,9 @@ mod tests {
         spend.txid = compute_txid_v3(&spend, &binding).unwrap();
         envelope.transactions.push(spend);
         envelope.header.merkle_root = inspect_dormant_native_hybrid_witness_root_v3(
-            &envelope.transactions, &binding, budget(),
+            &envelope.transactions,
+            &binding,
+            budget(),
         )
         .unwrap();
         envelope.header.nonce = (0..4096)
@@ -269,11 +301,14 @@ mod tests {
             })
             .unwrap();
         envelope.hash = compute_block_hash_v3(&envelope.header, CHAIN).unwrap();
-        validate_dormant_native_hybrid_witness_envelope_v3(&envelope, &binding, budget())
-            .unwrap();
+        validate_dormant_native_hybrid_witness_envelope_v3(&envelope, &binding, budget()).unwrap();
         profile.verify_header(&envelope.header, BITS).unwrap();
         assert!(PulseHashHybridEnvelopeFrame::decode_verified(
-            &encoded(&envelope), &profile, &binding, BITS, budget(),
+            &encoded(&envelope),
+            &profile,
+            &binding,
+            BITS,
+            budget(),
         )
         .is_err());
     }
