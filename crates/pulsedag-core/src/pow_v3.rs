@@ -94,6 +94,14 @@ pub mod pulsehash_cpu_study {
     use super::*;
     use crate::pow_pulsehash_v1::{PulseHashV1Chain, PulseHashV1Template};
 
+    /// Header proof result only; not monetary or DAG acceptance.
+    #[derive(Debug, Clone)]
+    pub struct PulseHashHeaderEvaluation {
+        pub block_hash: BlockId,
+        pub digest: [u8; 32],
+        pub accepted: bool,
+    }
+
     pub struct CpuProfile {
         chain_id: String,
         matrix: PulseHashV1Chain,
@@ -109,6 +117,38 @@ pub mod pulsehash_cpu_study {
                 chain_id: chain_id.to_owned(),
                 matrix,
             })
+        }
+
+        /// Evaluate the selected proof with a locally derived expected target.
+        /// This never falls back to the historical canonical engine.
+        pub fn evaluate_header(
+            &self,
+            header: &BlockHeaderV3,
+            expected_bits: u32,
+        ) -> Result<PulseHashHeaderEvaluation, PulseError> {
+            let job = self.prepare(header, expected_bits)?;
+            let digest = job.digest(header.nonce);
+            Ok(PulseHashHeaderEvaluation {
+                block_hash: compute_block_hash_v3(header, &self.chain_id)?,
+                digest,
+                accepted: compare_pow_hash_to_target(&digest, &job.target),
+            })
+        }
+
+        /// Verify only proof and header framing. Callers must also validate
+        /// identity, ancestry, retarget, monetary state and activation.
+        pub fn verify_header(
+            &self,
+            header: &BlockHeaderV3,
+            expected_bits: u32,
+        ) -> Result<PulseHashHeaderEvaluation, PulseError> {
+            let evaluation = self.evaluate_header(header, expected_bits)?;
+            if !evaluation.accepted {
+                return Err(PulseError::InvalidBlock(
+                    "PulseHash header proof exceeds the selected-parent target".into(),
+                ));
+            }
+            Ok(evaluation)
         }
 
         pub fn chain_id(&self) -> &str {
@@ -151,8 +191,12 @@ pub mod pulsehash_cpu_study {
             })
         }
 
+        fn digest(&self, nonce: u64) -> [u8; 32] {
+            self.template.hash_nonce(nonce)
+        }
+
         pub fn meets_target(&self, nonce: u64) -> bool {
-            compare_pow_hash_to_target(&self.template.hash_nonce(nonce), &self.target)
+            compare_pow_hash_to_target(&self.digest(nonce), &self.target)
         }
 
         pub fn matches_candidate(&self, chain_id: &str, header: &BlockHeaderV3) -> bool {
@@ -416,5 +460,82 @@ mod tests {
             }
         }
         assert!(invalid_pow_cases >= 2);
+    }
+    #[test]
+    fn pulsehash_selected_verifier_matches_independent_header_digests() {
+        use super::pulsehash_cpu_study::CpuProfile;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for row in fixture["vectors"].as_array().unwrap() {
+            let Some(digest) = row["digest"].as_str() else {
+                continue;
+            };
+            let chain = row["chain_id"].as_str().unwrap();
+            let header: BlockHeaderV3 = serde_json::from_value(row["header"].clone()).unwrap();
+            let profile = CpuProfile::new(chain).unwrap();
+            let evaluated = profile.evaluate_header(&header, header.difficulty).unwrap();
+            assert_eq!(hex::encode(evaluated.digest), digest);
+            assert_eq!(
+                evaluated.block_hash,
+                compute_block_hash_v3(&header, chain).unwrap()
+            );
+            // Some diagnostic rows use an arbitrary target. Admission must
+            // instead compare against the header's independently expected bits.
+            let expected =
+                compare_pow_hash_to_target(&evaluated.digest, &target_from_bits(header.difficulty));
+            assert_eq!(evaluated.accepted, expected);
+            assert_eq!(
+                profile.verify_header(&header, header.difficulty).is_ok(),
+                expected
+            );
+            assert_eq!(
+                profile
+                    .prepare(&header, header.difficulty)
+                    .unwrap()
+                    .meets_target(header.nonce),
+                expected
+            );
+            assert!(profile.evaluate_header(&header, 0x1f7f_ffff).is_err());
+            checked += 1;
+        }
+        assert!(checked >= 4);
+    }
+
+    #[test]
+    fn pulsehash_selected_verifier_never_falls_back_to_old_work() {
+        use super::pulsehash_cpu_study::CpuProfile;
+
+        let profile = CpuProfile::new(CHAIN).unwrap();
+        let mut candidate = header(BASE_NS);
+        let mut found = false;
+        for nonce in 0..4096 {
+            candidate.nonce = nonce;
+            let old = evaluate_v3_header_pow(&candidate, CHAIN).unwrap();
+            let selected = profile
+                .evaluate_header(&candidate, candidate.difficulty)
+                .unwrap();
+            if old.pow.accepted && !selected.accepted {
+                assert!(profile
+                    .verify_header(&candidate, candidate.difficulty)
+                    .is_err());
+                found = true;
+                break;
+            }
+        }
+        assert!(
+            found,
+            "fixture must exercise old-valid, selected-invalid work"
+        );
+        candidate.difficulty = 0;
+        assert!(profile.verify_header(&candidate, 0).is_err());
+        candidate = header(BASE_NS);
+        candidate.version = BLOCK_HEADER_VERSION_V2;
+        assert!(profile
+            .verify_header(&candidate, candidate.difficulty)
+            .is_err());
     }
 }
