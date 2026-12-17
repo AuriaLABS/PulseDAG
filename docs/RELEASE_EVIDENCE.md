@@ -18,6 +18,10 @@ Bind each acceptance record to the exact source/tree SHA, network identity, gene
 
 Apply the [T0/T1/M0 sequence](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md): minimum safe native implementation and local evidence before testnet GO; genuine public testnet validation after authorization; at least 30 consecutive meaningful monitored days and separate exact-candidate mainnet acceptance thereafter. No private live-network prerequisite. Bounded contract core READY is required before mainnet, but contracts remain INACTIVE throughout v3.0.0.
 
+## PulseHash and wallet evidence boundary
+
+The selected proof is PulseHash matrix v1.1 / Q64 / D=8. Algorithm, work rules, authenticated profile/identity, source/artifact digests and complete GD-08 state must agree; test-only verifier and writer results cannot establish public monetary acceptance. Keep the CPU mining gate and mandatory hybrid wallet authorization separate from physical GPU claims. Evidence for the 24-hour multi-node/miner drill is T1, not a separate private-network T0 gate. See the [release preparation packet](release/PUBLIC_TESTNET_RELEASE_PACKET.md).
+
 ## Artifact and decision rules
 
 - Node and external miner are separate assets. Verify the [packaging and checksum contract](release/ARTIFACTS.md) and [installation instructions](INSTALL_BINARIES.md).
