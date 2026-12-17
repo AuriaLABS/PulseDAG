@@ -21,6 +21,12 @@ PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-can
 - [ ] Record all incidents, restore/prune/snapshot and re-test results with exact SHA and UTC.
 - [ ] Collect at least 30 consecutive days of meaningful public-testnet operation, reset the period when evidence is invalidated.
 
+## T1 recommended interim observation checkpoints
+
+- [ ] Preserve the earlier three-node 24-hour basic-stability check (or stronger five-node continuity drill).
+- [ ] Record 72-hour stability across three to five nodes and a seven-day continuous intermediate observation as recommended checkpoints; neither replaces the mandatory 30 meaningful consecutive public-testnet days.
+- [ ] Record Windows/Linux binary distribution evidence for the approved release targets under T0/M0 package acceptance.
+
 ## Separate mainnet gate
 
 A T1 pass or 30 days of operation never authorizes mainnet or contracts. Meet every M0 gate, including distinct mainnet identity, final production security and bounded contract core READY but INACTIVE; contracts stay INACTIVE throughout v3.0.0. Separate GO_V3_MAINNET required.
