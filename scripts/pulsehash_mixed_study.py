@@ -129,7 +129,7 @@ def witness_root(ids):
                + inner.hex().encode()).hex()
 
 
-def order_digest(chain, ids, spine, parents, past, blue):
+def order_digest(chain, ids, spine, parents, past, blue, *, rows=None):
     # Infer sides from first inclusion in a spine ancestor set, independently
     # of the Rust bridge's per-merge role lists.
     remaining = set(past[spine[-1]])
@@ -145,6 +145,8 @@ def order_digest(chain, ids, spine, parents, past, blue):
         j = min(ready, key=slots.get)
         anchor, role, name = slots[j]
         stream.update(le(len(name)) + name.encode() + le(anchor) + bytes([role]))
+        if rows is not None and j != 0:
+            rows.append((j, name, ("MergeBlue", "MergeRed", "Selected")[role]))
         remaining.remove(j)
     return stream.hexdigest()
 
@@ -166,7 +168,7 @@ def layout(i):
     return front[i-1] if i <= len(front) else ([i-1], 2*(i-4))
 
 
-def run(control, p, keys=None, pins=None, conflict=False, divisor=2):
+def run(control, p, keys=None, pins=None, conflict=False, divisor=2, *, orders=None):
     if keys:
         public, _ = keys[0]
         owner = hashlib.sha3_256(b"PulseDAG:pq-address:v1" + lp(public[0]) + lp(public[1])).digest()
@@ -269,8 +271,14 @@ def run(control, p, keys=None, pins=None, conflict=False, divisor=2):
             blocks.append(dict(chain_id=chain, hash=ids[i], header=h, transactions=txs))
     if blues[32] != set(range(33)) - {7, 8} or headers[32]["blue_score"] != 30:
         raise ValueError("wrong blue past")
-    prefix = order_digest(chain, ids, paths[16], parent_sets, ancestors, blues[16])
-    order = order_digest(chain, ids, paths[32], parent_sets, ancestors, blues[32])
+    # The optional accounting diagnostic consumes the exact non-genesis rows
+    # used by the two pinned digests, in canonical order rather than file order.
+    if orders is not None:
+        orders[16], orders[32] = [], []
+    prefix = order_digest(chain, ids, paths[16], parent_sets, ancestors, blues[16],
+                          rows=None if orders is None else orders[16])
+    order = order_digest(chain, ids, paths[32], parent_sets, ancestors, blues[32],
+                         rows=None if orders is None else orders[32])
     if keys:
         data = json.dumps(blocks[:16], separators=(",", ":")).encode()
         snapshot = sha(data).hex()

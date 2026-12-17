@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pulsehash_rocksdb_accounting import check_restored
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +63,7 @@ def main():
                     proof = f"PASS interrupted writer {index} before write and after sync"
                     if result.stdout.count(proof) != 1:
                         raise RuntimeError(f"missing or duplicate interruption proof for {index}")
+        check_restored(work / "restored")
         print("PASS PulseHash RocksDB exchange")
 
 
