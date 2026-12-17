@@ -6,6 +6,12 @@ The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two
 
 The current owner decision supersedes historical selection-pending wording in the dated research protocol below. It authorizes replacement implementation, not runtime activation or a claim that outstanding technical review is complete.
 
+## Current migration checkpoint — 2026-12-17
+
+[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. Post-merge CI is separate. This does not switch legacy consensus callers or authorize monetary acceptance.
+
+Next implement authenticated proof selection and complete hybrid GD-08 evaluation, accepted-state decoding and serialized committing writer, then live RPC/miner validation and migration of remaining consumers. Keep #1628/#1466 open and all launch guards unchanged. See the [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+
 ## Coordination
 
 Claude is already working on algorithm design. Proposed division: Claude — candidate reference, cryptographic rationale and benchmarks; ChatGPT — dependency inventory, independent validation, integration and CI. Agree exact input/output, versioned algorithm identity, byte order, domain separation and genesis binding before canonical changes. Do not start a competing engine. Record all candidate PRs in #1628.
