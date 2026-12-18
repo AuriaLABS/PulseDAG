@@ -406,4 +406,41 @@ mod tests {
             "c8c98c448a17e9385b3da445b0aea5207cfcfd615f01ef707ff699124d43312f",
         ),
     ];
+
+    #[test]
+    fn golden_hybrid_addresses_and_paths() {
+        let seed = vector_seed(None);
+        for (index, path, address) in GOLDEN_ADDRESSES {
+            let key = derive_wallet_hybrid_key_from_seed(
+                &seed,
+                &vector_network(),
+                0,
+                WalletDerivationBranch::Receive,
+                index,
+            )
+            .unwrap();
+            assert_eq!(key.derivation_path(), path, "path, index {index}");
+            assert_eq!(key.address(), address, "address, index {index}");
+        }
+    }
+
+    // (index, derivation path, pulseq1 address); reproduced independently by
+    // scripts/wallet_hybrid_derivation_oracle.py.
+    const GOLDEN_ADDRESSES: [(u32, &str, &str); 3] = [
+        (
+            0,
+            "m/1347767379'/2'/56585194'/1219474023'/1691419686'/1310995213'/0'/0'/0'",
+            "pulseq1q6fh8lywwwdh07ywqp6szdr5lm720a2j0ed60vhdn5hh0zljl7mtqd5r8u5",
+        ),
+        (
+            1,
+            "m/1347767379'/2'/56585194'/1219474023'/1691419686'/1310995213'/0'/0'/1'",
+            "pulseq1qzn3yad45aqjehz0qu9aucfwd5vwskgve52fhfucw0g0pfjg0dw4szl45su",
+        ),
+        (
+            2,
+            "m/1347767379'/2'/56585194'/1219474023'/1691419686'/1310995213'/0'/0'/2'",
+            "pulseq1qzcj009w2m2qrlj4v7hmvch0aqkn3sqgpk9ax8ffa3pj7h56h44aqkk2mak",
+        ),
+    ];
 }
