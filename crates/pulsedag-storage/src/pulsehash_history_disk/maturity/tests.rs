@@ -10,6 +10,110 @@ use serde_json::Value;
 use std::thread;
 
 #[test]
+#[ignore = "requires the Python K=32 settlement exchange"]
+fn k32_settlement_survives_atomic_reopen() {
+    let source = std::env::var("PULSEDAG_K32_EXCHANGE").unwrap();
+    let path = Path::new(&source).with_extension("rocks");
+    let blocks: Vec<BlockEnvelopeV3> = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+    assert_eq!(blocks.len(), 7207);
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"
+    ))
+    .unwrap();
+    let chain = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN;
+    let ns = pins["start"].as_u64().unwrap();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
+    assert_eq!(pins["genesis"], genesis.hash);
+    let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
+    let binding = ChainBindingV3::new(chain, hash).unwrap();
+    let mut fork = BTreeMap::from([(genesis.hash.clone(), genesis)]);
+    for block in &blocks[..41] {
+        assert!(fork.insert(block.hash.clone(), block.clone()).is_none());
+    }
+    let check = |edge: &Boundary, index: usize| {
+        let expected = &pins["edges"][index];
+        assert_eq!(expected["tip"], edge.tip);
+        assert_eq!(expected["root"], edge.root);
+        assert_eq!(expected["height"], edge.height);
+        assert_eq!(expected["score"], edge.score);
+        assert_eq!(expected["issued"], edge.issued);
+        assert_eq!(expected["reserved"], edge.reserved);
+        assert_eq!(expected["fees"], edge.fees);
+        assert_eq!(expected["balance"], edge.balance);
+        assert_eq!(edge.balance + edge.reserved, edge.issued);
+    };
+    let (prefix, suffix) = blocks.split_at(7205);
+    let replay = || {
+        let mut view = start_first_maturity_study(
+            &binding,
+            ns,
+            &prefix[40].hash,
+            &fork,
+            DormantGd08OrdinaryHypothesisV3::EligibleOnly,
+        )
+        .unwrap();
+        for block in &prefix[41..] {
+            view.append(block).unwrap();
+        }
+        check(view.boundary(), 0);
+        view
+    };
+    let journal = PulseHashMaturityJournal::create(&path, replay()).unwrap();
+    let base = journal.boundary().unwrap();
+    let release = journal.submit(&base, &suffix[0]).unwrap();
+    check(&release, 1);
+    drop(journal);
+
+    // Rebuild the opening from genesis before authorizing the spend.
+    let journal = PulseHashMaturityJournal::recover(&path, replay(), &suffix[..1]).unwrap();
+    assert_eq!(journal.boundary().unwrap(), release);
+    assert!(journal
+        .submit(&base, &suffix[1])
+        .unwrap_err()
+        .contains("stale"));
+    let mut forged = suffix[1].clone();
+    forged.transactions[1].fee += 1;
+    assert!(journal.submit(&release, &forged).is_err());
+    assert_eq!(journal.boundary().unwrap(), release);
+    let receipt = thread::scope(|scope| {
+        let a = scope.spawn(|| journal.submit(&release, &suffix[1]));
+        let b = scope.spawn(|| journal.submit(&release, &suffix[1]));
+        match (a.join().unwrap(), b.join().unwrap()) {
+            (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => {
+                assert!(error.contains("stale"));
+                edge
+            }
+            other => panic!("expected exactly one receipt, got {other:?}"),
+        }
+    });
+    check(&receipt, 2);
+    drop(journal);
+
+    assert!(PulseHashMaturityJournal::recover(&path, replay(), &suffix[..1]).is_err());
+    let journal = PulseHashMaturityJournal::recover(&path, replay(), suffix).unwrap();
+    assert_eq!(journal.boundary().unwrap(), receipt);
+    assert_eq!(
+        journal
+            .state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .view
+            .coins()
+            .len(),
+        2
+    );
+    journal
+        .db
+        .delete(format!("member/{}", receipt.tip))
+        .unwrap();
+    drop(journal);
+    assert!(PulseHashMaturityJournal::recover(&path, replay(), suffix).is_err());
+    fs::remove_dir_all(&path).unwrap();
+}
+
+#[test]
 #[ignore = "requires the Python D=8 maturity exchange"]
 fn first_mature_spend_survives_atomic_reopen() {
     let source = std::env::var("PULSEDAG_MATURITY_EXCHANGE").unwrap();

@@ -75,6 +75,8 @@ on:
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
       - "scripts/pulsehash_d8_maturity.py"
+      - "scripts/pulsehash_k32_settlement.py"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
@@ -186,6 +188,25 @@ jobs:
           cargo test --locked -p pulsedag-core --lib pow_v3::tests::pulsehash_selected_ \
             2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
           grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
+
+      - name: K=32 eligible settlement and legacy work rejection
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_K32_EXCHANGE="$scratch/settlement.json"
+          log=ci-evidence/pulsehash/k32-settlement.txt
+          reject=pow_v3::tests::k32_settlement_rejects_legacy_work_even_with_a_valid_old_digest
+          cargo test --locked -p pulsedag-core --lib "$reject" -- --exact 2>&1 | tee "$log"
+          grep -Fxq "test $reject ... ok" "$log"
+          python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
+          sha256sum "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
+          check=native_gd08_hybrid_ordinary_trial_v3::pulsehash::settlement_tests::k32_zero_issuance_through_signed_spend
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$check" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $check ... ok" "$log"
+          disk=pulsehash_history_disk::maturity::tests::k32_settlement_survives_atomic_reopen
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$disk" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $disk ... ok" "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |
@@ -309,6 +330,7 @@ jobs:
           grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
           for score in 7201 7202; do
             grep -Exq "PASS D8 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
+            grep -Exq "PASS D8 K=32 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
           done
 
       - name: Release benchmark (informational)
