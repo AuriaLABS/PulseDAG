@@ -349,7 +349,7 @@ fn trial_slots(
 
 // Only the bounded PulseHash study supplies its own proof-checked graph.
 // The public trial entry still derives its own GHOSTDAG metadata.
-#[cfg(test)]
+#[cfg(any(test, feature = "pulsehash-study"))]
 pub(crate) fn order_replayed_study(
     chain_id: &str,
     genesis: &str,

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::{
     block_envelope_v3::{validate_dormant_native_v3_monetary_body_preflight, BlockEnvelopeV3},
@@ -93,8 +93,11 @@ pub(crate) fn verify_full_signed_spend(
             .try_into()
             .map_err(|_| PulseError::InvalidSignature)?;
         let verifier = VerifyingKey::from_bytes(&key).map_err(|_| PulseError::InvalidSignature)?;
+        // `verify_strict`, as in the hybrid verifier (PQ-04 D6): plain `verify`
+        // accepts a signature under a small-order public key for every message,
+        // so an output paying such a key's address would be spendable by anyone.
         verifier
-            .verify(&message, &Signature::from_bytes(&sig))
+            .verify_strict(&message, &Signature::from_bytes(&sig))
             .map_err(|_| PulseError::InvalidSignature)?;
         input_sum = input_sum
             .checked_add(u128::from(referenced.amount))
@@ -797,6 +800,62 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn small_order_key_forgery_is_rejected_for_every_message() {
+        // Compressed Edwards identity as public key, with R = identity and S = 0:
+        // cofactorless `verify` accepts this pair for EVERY message, so without
+        // the strict check anyone could spend an output paying this address.
+        let mut identity = [0_u8; 32];
+        identity[0] = 1;
+        let public_key = hex::encode(identity);
+        let mut forged_sig = [0_u8; 64];
+        forged_sig[0] = 1;
+        let key = VerifyingKey::from_bytes(&identity).unwrap();
+        use ed25519_dalek::Verifier as _;
+        assert!(
+            key.verify(b"any message", &Signature::from_bytes(&forged_sig))
+                .is_ok(),
+            "precondition: plain verify accepts the small-order forgery"
+        );
+        let coin = Utxo {
+            outpoint: OutPoint {
+                txid: "aa".repeat(32),
+                index: 0,
+            },
+            address: address_from_public_key(&public_key),
+            amount: 1000,
+            coinbase: false,
+            height: 1,
+        };
+        let mut tx = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V2,
+            inputs: vec![TxInput {
+                previous_output: coin.outpoint.clone(),
+                public_key,
+                signature: hex::encode(forged_sig),
+            }],
+            outputs: vec![TxOutput {
+                address: "pulse1thief".into(),
+                amount: 999,
+            }],
+            fee: 1,
+            nonce: 7,
+        };
+        tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
+        let view = BTreeMap::from([(coin.outpoint.clone(), coin)]);
+        assert!(matches!(
+            verify_full_signed_spend(&tx, CHAIN, &view),
+            Err(PulseError::InvalidSignature)
+        ));
+
+        // An honest prime-order key still spends under the strict check.
+        let (opening, key, source) = initial();
+        let honest = spend(&key, &source, 9, 1, 1);
+        let view: BTreeMap<_, _> = opening.utxos.clone().into_iter().collect();
+        assert!(verify_full_signed_spend(&honest, CHAIN, &view).is_ok());
     }
 
     #[test]

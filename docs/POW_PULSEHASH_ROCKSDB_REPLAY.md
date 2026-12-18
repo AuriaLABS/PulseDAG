@@ -55,10 +55,22 @@ Regenerate the additional pins with OpenSSL 3.5 using
 After Rust has verified the recovered bytes and signatures, the runner feeds
 the ordinary spends from the recovered checkpoint and suffix to the
 [GD-08 accounting oracle](../scripts/native_v3_gd08_utxo_accounting_oracle.py).
+The test-only Rust bridge also runs the hybrid GD-08 accounting code from
+[#1765](https://github.com/AuriaLABS/PulseDAG/pull/1765) on those same bodies.
+It reconstructs the bound genesis, verifies the hybrid commitments and derives
+the GHOSTDAG graph using only the matrix Q64 D=8 verifier. It requires the
+same result when the bodies arrive in reverse order. A missing tip, duplicate
+block or modified spend must fail. The original provisional PoW fixture in
+#1765 is separate and cannot be selected by this bridge.
+
 The Python mixed study supplies the exact non-genesis roles and block IDs
 used to reproduce the pinned order digests at slots 16 and 32. The accounting
 check compares the accepted IDs, skipped IDs and reasons, fee per block,
-balances, final outpoint and UTXO root for both hypotheses.
+balances, final outpoint and UTXO root for both hypotheses. The report must
+match Rust on every field, including block roles, heights and the order
+digest. Both architecture logs retain the four compact Rust reports under
+`GD08_D8_REPORT`. The comparison must reject changes to the report's order,
+digest, fee attribution or red exclusion reason.
 
 | Recovered view | Accepted slots (regular / competing) | Fees | Balance |
 | --- | --- | --- | --- |
@@ -70,6 +82,44 @@ output. Its reason changes from an unavailable input under `all_envelopes`
 to a red exclusion under `eligible_only`. Both yield the same root in this
 fixture. The check cannot choose a red policy. It assumes one mature test
 output and excludes all reward claims and issuance.
+
+## Pending rewards before the first maturity
+
+The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
+locally pinned binding and genesis time, the tip, complete bodies and an
+explicit hypothesis. It reconstructs the frozen genesis and accepts no
+opening UTXOs. Up to 32 blocks at 500 ms cannot mature any reward. Every
+branch must therefore commit the empty spendable root. A five-sibling
+test at trial K=3 checks a join with one red, a re-mined branch with a
+false root, a foreign genesis time and a signed spend of a fictitious coin.
+
+Only the test exchange uses the fixture's synthetic opening of 100 atoms.
+It runs the same reward calculation on each recovered ordinary report.
+The two hypotheses couple ordinary eligibility and monetary time for this
+comparison. Under `eligible_only`, each red claim still has to validate but
+receives no score, subsidy, fees, maturity time or settlement outpoint.
+All eligible reserves remain pending. A fee moves value from a spendable
+output to a reserve without increasing issuance.
+
+| View | Hypothesis | Score | Issued atoms | Reserved atoms | Spendable fixture atoms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 16 | All | 16 | 5,860,750,356 | 5,860,750,357 | 99 |
+| 16 | Selected and blue | 14 | 5,128,156,562 | 5,128,156,563 | 99 |
+| 32 | All | 32 | 11,721,500,713 | 11,721,500,716 | 97 |
+| 32 | Selected and blue | 30 | 10,988,906,919 | 10,988,906,922 | 97 |
+
+The table gives the expected results for both histories. Python reconstructs
+each amountless claim from its fixture slot and binding, derives its block-bound
+outpoint and interpolates the first six-hour emission quantum in integers.
+The comparison covers 192 positions across two histories, two views and two
+hypotheses. Each log retains the positions under `GD08_D8_CLAIM`.
+Run `python3 scripts/test_pulsehash_rocksdb.py` for the exchange and
+`cargo test --locked -p pulsedag-core --features pulsehash-study --lib pulsehash_d8_pre_maturity`
+for zero-genesis replay.
+
+These projections cannot select the red policy, validate finality, spend a
+mature reward or authorize a write to accepted storage. No live RPC, mining
+or launch gate changes.
 
 ## Restart and replay
 
