@@ -114,6 +114,35 @@ Both implementations compare the SHA-256 digest of the concatenated raw
 suffix block IDs and all six boundary reports. The height difference
 depends on the red rule. Neither alternative is approved for deployment.
 
+### Durable first spend in the selected-and-blue study
+
+The feature-gated `PulseHashMaturityJournal` starts with a verified
+`FirstMaturity` at 7,200. The journal stores the next two bodies, membership
+keys and a complete closing view for each economic position in a separate
+directory. Each synchronous batch includes all live UTXOs, the reserve,
+supply, cumulative fees, root, tip and generation. A mutex serializes
+comparison of the full prior boundary, audit, validation and publication.
+An uncertain write leaves the writer unavailable until audited recovery.
+
+The exchange uses the eligible-only example and a public test signature
+generated with `python3 scripts/pulsehash_d8_maturity.py --emit-spend`.
+A fresh temporary directory is required. From the repository root run
+
+```sh
+scratch=$(mktemp -d)
+export PULSEDAG_MATURITY_EXCHANGE="$scratch/mature.json"
+python3 scripts/pulsehash_d8_maturity.py --exchange "$PULSEDAG_MATURITY_EXCHANGE"
+cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \
+  first_mature_spend_survives_atomic_reopen -- --ignored
+```
+
+Recovery replays the opening from genesis and requires an independent
+suffix. It compares all keys, including prior journal entries. The database
+cannot serve as a checkpoint by itself. This experiment covers a duplicate
+signed submission, a bad fee, a stale base, an incomplete expected suffix
+and a missing journal key. It has no production identity, general fork
+rollback, live route or authority over accepted storage.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the

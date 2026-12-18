@@ -6,6 +6,8 @@ use pulsedag_core::header_v3::BlockHeaderV3;
 use rocksdb::{Options, DB};
 use serde::Deserialize;
 
+pub mod maturity;
+
 const RECORD_KEY: &str = "pulsehash-study-history-v1";
 const MAX_RECORD_BYTES: usize = 128 * 1024;
 const MAX_HEADERS: usize = 32;
