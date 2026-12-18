@@ -487,6 +487,29 @@ mod tests {
     }
 
     #[test]
+    fn v3_tag_is_rejected_before_mixed_launch() {
+        let mut h = header(1);
+        h.version = pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3;
+        let launcher = Arc::new(FakeMixedLauncher {
+            hashes: BTreeMap::new(),
+            calls: Mutex::new(Vec::new()),
+            batch_size: 1,
+        });
+        let backend = HeterogeneousMiningBackend::with_launcher(
+            vec![
+                AcceleratorDeviceKey::cuda(1),
+                AcceleratorDeviceKey::opencl(4),
+            ],
+            launcher.clone(),
+        )
+        .unwrap();
+        let expected = build_protocol_pow_work(&h, 1, None).unwrap_err();
+        let err = backend.mine_header(h, 2, 1, 1).unwrap_err();
+        assert_eq!(err.to_string(), expected.to_string());
+        assert!(launcher.calls().is_empty());
+    }
+
+    #[test]
     fn mixed_schedule_covers_nonce_domain_once_across_cuda_and_opencl() {
         let target_bits = 0x0300_0001;
         let header = header(target_bits);

@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     header_v3::compute_block_hash_v3,
+    pow_v3::K32_SETTLEMENT_CHAIN,
     retarget_v3::{
         expected_difficulty_for_pulsehash_d8_window_ns, expected_difficulty_for_v3_window_ns,
         V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
@@ -10,6 +11,9 @@ use crate::{
 };
 
 pub(super) const PULSEHASH_STUDY_K: usize = 3;
+const SETTLEMENT_GENESIS: &str = "a23871576a3e922830805726c4acaa68b19c90aeddefe4f45cda3d21f92b4a2f";
+const SETTLEMENT_K: usize = 32;
+const MAX_SETTLEMENT_PARENTS: usize = 8;
 
 // floor(2^320 / (T+1)). Starting at remainder 1, each step emits one
 // quotient bit. T >= 1, so at most 320 bits are needed before accumulation.
@@ -73,7 +77,29 @@ pub(super) fn replay(
     if computed != frozen_genesis_hash || genesis_header.height != 0 {
         return Err("untrusted root");
     }
-    if input.is_empty() || input.len() > 32 {
+    // Only the pinned integration chain may use the larger K and history.
+    // The historical comparison profiles retain their original bounds.
+    let k = if chain_id == K32_SETTLEMENT_CHAIN {
+        if frozen_genesis_hash != SETTLEMENT_GENESIS || precision != 64 || divisor != 8 {
+            return Err("wrong settlement profile");
+        }
+        if input.len() >= MAX_DORMANT_V3_DAG_HEADERS {
+            return Err("budget");
+        }
+        if input
+            .iter()
+            .any(|h| h.parents.len() > MAX_SETTLEMENT_PARENTS)
+        {
+            return Err("settlement parent limit");
+        }
+        SETTLEMENT_K
+    } else {
+        if input.len() > 32 {
+            return Err("budget");
+        }
+        PULSEHASH_STUDY_K
+    };
+    if input.is_empty() {
         return Err("budget");
     }
     let genesis_id = frozen_genesis_hash.to_owned();
@@ -101,14 +127,8 @@ pub(super) fn replay(
     };
     // Provisional metadata only. Check every selected history, including
     // both sides of the fork, before returning verified metadata.
-    let trial = score_ordered(
-        frozen_genesis_hash,
-        &headers,
-        ordered,
-        PULSEHASH_STUDY_K,
-        credit,
-    )
-    .map_err(|_| "score")?;
+    let trial =
+        score_ordered(frozen_genesis_hash, &headers, ordered, k, credit).map_err(|_| "score")?;
     for (id, meta) in &trial.blocks {
         if id == frozen_genesis_hash {
             continue;
@@ -184,6 +204,13 @@ pub fn preview_pulsehash_d8_template_study(
 
     let chain = profile.chain_id();
     validate_block_header_v3_shape(candidate, chain)?;
+    // Reserve room for genesis and the proposed child in the same graph.
+    if chain == K32_SETTLEMENT_CHAIN
+        && (candidate.parents.len() > MAX_SETTLEMENT_PARENTS
+            || input.len() >= MAX_DORMANT_V3_DAG_HEADERS - 1)
+    {
+        return Err(invalid("settlement template budget"));
+    }
     let history = derive_pulsehash_d8_ghostdag_study(profile, genesis, genesis_header, input)?;
     let genesis = genesis.to_owned();
     let mut headers = BTreeMap::from([(genesis.clone(), genesis_header.clone())]);
@@ -203,7 +230,7 @@ pub fn preview_pulsehash_d8_template_study(
         &genesis,
         &headers,
         ordered,
-        PULSEHASH_STUDY_K,
+        history.k_trial,
         scaled_work,
         Some(&preview),
     )?;

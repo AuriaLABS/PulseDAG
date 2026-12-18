@@ -92,11 +92,22 @@ async fn serve_and_recover() {
     assert!(index < 2);
     let bytes = fs::read("exchange.json").unwrap();
     let blocks: Vec<BlockEnvelopeV3> = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(blocks.len(), 7203);
-    let pins: Value = serde_json::from_str(include_str!(
-        "../../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"
-    ))
-    .unwrap();
+    let (fixture, join, count) = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+        "k3" => (
+            include_str!("../../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
+            5,
+            7203,
+        ),
+        "k32" => (
+            include_str!("../../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+            40,
+            7207,
+        ),
+        _ => panic!("unknown maturity fixture"),
+    };
+    assert_eq!(blocks.len(), count);
+    let (prefix, suffix) = blocks.split_at(count - 2);
+    let pins: Value = serde_json::from_str(fixture).unwrap();
     let chain = pins["chain"].as_str().unwrap();
     let ns = pins["start"].as_u64().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
@@ -106,27 +117,26 @@ async fn serve_and_recover() {
     let hash = bytes32(&genesis.hash);
     let binding = BINDING.get_or_init(|| ChainBindingV3::new(chain, hash).unwrap());
     let mut fork = BTreeMap::from([(genesis.hash.clone(), genesis)]);
-    for block in &blocks[..6] {
+    for block in &prefix[..=join] {
         assert!(fork.insert(block.hash.clone(), block.clone()).is_none());
     }
-    let edges = &pins["eligible_only"]["edges"];
+    let edges = &pins.get("eligible_only").unwrap_or(&pins)["edges"];
     let replay = || {
         let mut view = start_first_maturity_study(
             binding,
             ns,
-            &blocks[5].hash,
+            &prefix[join].hash,
             &fork,
             DormantGd08OrdinaryHypothesisV3::EligibleOnly,
         )
         .unwrap();
-        for block in &blocks[6..7201] {
+        for block in &prefix[join + 1..] {
             view.append(block).unwrap();
         }
         assert_eq!(edges[0]["tip"], view.boundary().tip);
         view
     };
     let path = Path::new("maturity-db");
-    let suffix = &blocks[7201..];
     let journal = if index == 0 {
         PulseHashMaturityJournal::create(path, replay()).unwrap()
     } else {

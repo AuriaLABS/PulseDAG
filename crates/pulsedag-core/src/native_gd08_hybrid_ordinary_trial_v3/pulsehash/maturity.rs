@@ -1,12 +1,12 @@
 //! Offline, forward-only D=8 replay through the first two maturities.
 //! The caller fixes the authenticated fork and one explicit hypothesis.
-//! There is no fork choice, finality signal, persistence or reorg support.
+//! Only verified pairs above a shared 7,200 tip can be compared here.
 
 use super::*;
 use crate::retarget_v3::{
     expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 const LAST_SCORE: u64 = 7_202;
 
@@ -23,15 +23,19 @@ pub struct Boundary {
     pub fees: u64,
 }
 
+/// Fork a verified parent without accepting caller-supplied coins or history.
+/// Only the immutable chain profile is shared between the two views.
+#[derive(Clone)]
 pub struct FirstMaturity<'a> {
     binding: &'a ChainBindingV3,
-    profile: CpuProfile,
+    profile: Arc<CpuProfile>,
     samples: Vec<V3RetargetSample>,
     blue_score: u64,
     seen: BTreeSet<String>,
     pending: VecDeque<(u64, Utxo)>,
     live: BTreeMap<OutPoint, Utxo>,
     current: Boundary,
+    pair_base: Option<BlockId>,
 }
 
 fn sample(header: &BlockHeaderV3) -> V3RetargetSample {
@@ -88,12 +92,13 @@ impl<'a> FirstMaturity<'a> {
         let header = &blocks[tip].header;
         Ok(Self {
             binding,
-            profile: CpuProfile::new(binding.chain_id())?,
+            profile: Arc::new(CpuProfile::new(binding.chain_id())?),
             samples,
             blue_score: header.blue_score,
             seen,
             pending,
             live: BTreeMap::new(),
+            pair_base: None,
             current: Boundary {
                 score: rewards.economic_score,
                 height: header.height,
@@ -113,6 +118,26 @@ impl<'a> FirstMaturity<'a> {
 
     pub fn coins(&self) -> &BTreeMap<OutPoint, Utxo> {
         &self.live
+    }
+
+    /// Compare two completed, equally long selected branches of this study.
+    /// Both views must have independently verified the same opening tip.
+    pub fn wins_maturity_pair(&self, incumbent: &Self) -> Result<bool, PulseError> {
+        if self.current.score != LAST_SCORE
+            || incumbent.current.score != LAST_SCORE
+            || self.pair_base.is_none()
+            || self.pair_base != incumbent.pair_base
+            || self.binding != incumbent.binding
+            || self.blue_score != incumbent.blue_score
+            || self.current.height != incumbent.current.height
+        {
+            return Err(reject("expected complete pairs from one opening"));
+        }
+        let targets = |v: &Self| [v.samples[1].bits, v.samples[0].bits];
+        let work = compare_d8_pair_work(targets(self), targets(incumbent))?;
+        Ok(work
+            .then_with(|| incumbent.current.tip.cmp(&self.current.tip))
+            .is_gt())
     }
 
     /// One selected child only. Check every proof, spend and state commitment
@@ -191,6 +216,9 @@ impl<'a> FirstMaturity<'a> {
             balance,
             fees: add(prior.fees, fee)?,
         };
+        if score == LAST_SCORE - 1 {
+            self.pair_base = Some(prior.tip.clone());
+        }
         self.pending.drain(..released);
         self.seen.insert(settlement.txid);
         if let Some(tx) = spend {

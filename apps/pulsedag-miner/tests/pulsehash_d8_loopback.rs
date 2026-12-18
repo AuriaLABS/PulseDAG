@@ -114,11 +114,21 @@ async fn mine_maturity() {
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let work: Work = response.json().await.unwrap();
-    let pins: Value = serde_json::from_str(include_str!(
-        "../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"
-    ))
-    .unwrap();
-    let edges = &pins["eligible_only"]["edges"];
+    let (fixture, rejected_nonce) = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+        "k3" => (
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
+            0,
+        ),
+        // Both K=32 templates have a valid nonce zero. Send work that
+        // succeeds under KHeavyHash only, cross-checked in the core test.
+        "k32" => (
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+            [3, 5][index],
+        ),
+        _ => panic!("unknown maturity fixture"),
+    };
+    let pins: Value = serde_json::from_str(fixture).unwrap();
+    let edges = &pins.get("eligible_only").unwrap_or(&pins)["edges"];
     let next = &edges[index + 1];
     assert_eq!(pins["chain"], work.chain_id);
     assert_eq!(work.header.nonce, 0);
@@ -135,8 +145,8 @@ async fn mine_maturity() {
     }
     let profile = CpuProfile::new(&work.chain_id).unwrap();
     let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
-    assert!(!job.meets_target(0));
-    let bad = json!({"job_id": work.job_id, "nonce": 0});
+    assert!(!job.meets_target(rejected_nonce));
+    let bad = json!({"job_id": work.job_id, "nonce": rejected_nonce});
     let rejected = send(&client, &url, &bad).await;
     assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let partition = ProtocolNoncePartition::new(0, 1, 4096).unwrap();

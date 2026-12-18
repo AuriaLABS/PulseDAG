@@ -143,6 +143,16 @@ signed submission, a bad fee, a stale base, an incomplete expected suffix
 and a missing journal key. It has no production identity, general fork
 rollback, live route or authority over accepted storage.
 
+The same test opens a second store for four child-process exits. For each
+of the release at 7,201 and the signed spend at 7,202, the child stops
+after validation just before persistence (86), then a fresh child retries
+and stops after synchronous write success but before publication (87).
+The parent replays from genesis on every open. It must reject the opposite
+suffix, match every expected key, verify the pinned tip and root, and
+reject a stale retry after the acknowledged write. The hooks exist only
+in the storage unit-test binary. An exit at these two boundaries leaves
+mid-write failure, power loss and device durability untested.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
@@ -180,6 +190,78 @@ for zero-genesis replay.
 These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
+
+## Competing children at the first spend
+
+The first-maturity storage test above also reopens the release at 7,201
+and its first child at 7,202. One explicit `replace_terminal` call can
+replace that child with a preferred sibling. The writer retains the
+verified parent and evaluates the new body from that parent. Both children
+must have the same parent, expected target, height and blue score. Their
+Q64 work is equal, so the smaller verified block ID wins the study tie.
+Regular submissions cannot request this switch.
+
+| Winning body at 7,202 | Spendable atoms | Reserved atoms | Fee included in reserve |
+| --- | ---: | ---: | ---: |
+| Claim and signed spend | 732,593,793 | 2,637,337,660,650 | 1 |
+| Claim only | 732,593,794 | 2,637,337,660,649 | 0 |
+
+Both outcomes conserve 2,638,070,254,443 atoms. Each switch advances the
+local generation from 3 to 4 at the same economic position. One synchronous
+batch removes the displaced body and membership, records the displaced ID
+and replaces the head, UTXOs and journal entry. Reopening requires a fresh
+replay through 7,200 followed by the release, displaced child and winner in
+commit order. Supplying only the final chain or a different displaced ID
+fails the audit.
+
+The [sibling vectors](fixtures/pulsehash_v1_1_maturity_siblings_d8.json)
+are checked during `--exchange`. Regenerate them with
+`python3 scripts/pulsehash_d8_maturity.py --emit-siblings`. The two
+claim-only IDs straddle the signed ID. A third child wins the ID comparison
+and has valid work but commits the wrong UTXO root. The test checks both
+directions of the switch, competing retries and an extra membership key.
+This bounded study cannot select among arbitrary branches, establish
+finality, roll back a checkpoint or write production state.
+
+## Replacing the release and the spend
+
+The offline `replace_pair` test starts from a common verified opening at
+7,200. Each branch has its own release at 7,201 and child at 7,202. The
+writer verifies each body, derives the target from its own selected
+history and compares the sum of the two Q64 work values. The shared prefix
+cancels. Equal work uses the smaller tip ID. Both stronger tips in this
+fixture have **larger** IDs than the weaker tips.
+
+| Release interval | Child bits | Q64 work for both blocks |
+| --- | --- | ---: |
+| 500 ms | `0x207fffff` | 73,786,985,090,932,277,248 |
+| 50 ms | `0x207e5c90` | 74,265,348,547,247,645,134 |
+
+Both outcomes match the balances in the table above. One batch replaces
+both journal entries, removes the two old bodies and memberships, records
+both displaced IDs and publishes generation 4. Recovery requires the old
+release and child followed by the new release and child. An exit before
+the batch leaves generation 3. An exit after sync leaves generation 4.
+Two concurrent callers using the same base receive one success and one
+stale result. A second switch, an incorrect child target, a bad state root
+or an incomplete audit trail must fail.
+
+Use the fresh exchange from the first-spend example above. The existing
+cross-architecture job runs this case with the K=3 fixture. The generator
+also recognizes the separate K=32 transcript from #1792 when used with
+its matching replay implementation.
+
+```sh
+export PULSEDAG_PAIR_SOURCE="$PULSEDAG_MATURITY_EXCHANGE"
+export PULSEDAG_PAIR_CASES="$scratch/pairs.json"
+python3 -O scripts/pulsehash_d8_pair.py "$PULSEDAG_PAIR_SOURCE" "$PULSEDAG_PAIR_CASES"
+cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \
+  pulsehash_history_disk::maturity::tests::two_position_replacement -- --ignored --exact
+```
+
+The writer retains just two rollback points and consumes both on either
+kind of switch. This study has no live admission route, arbitrary-depth
+reorganization, production writer or public network activation.
 
 ## Competing solutions from the same generation
 

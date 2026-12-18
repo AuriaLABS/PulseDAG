@@ -459,6 +459,18 @@ fn score_ordered_inner(
     })
 }
 
+/// Only compare suffixes whose common prefix, proofs and targets the
+/// maturity replay has already checked. The common work cancels out.
+#[cfg(feature = "pulsehash-study")]
+pub(crate) fn compare_d8_pair_work(
+    left: [u32; 2],
+    right: [u32; 2],
+) -> Result<Ordering, PulseError> {
+    use pulsehash_replay::scaled_work;
+    let total = |[a, b]: [u32; 2]| scaled_work(a)?.checked_add(scaled_work(b)?);
+    Ok(total(left)?.compare(&total(right)?))
+}
+
 #[cfg(test)]
 mod pow_pulsehash_v1_fork_study;
 
