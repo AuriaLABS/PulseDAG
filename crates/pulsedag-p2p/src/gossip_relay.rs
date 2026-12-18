@@ -14,7 +14,28 @@
 //! Unrequested BlockData cannot use this path: without a matching transit
 //! request it is withheld like any other dropped message.
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque},
+};
+
+thread_local! {
+    /// Set when the dispatch running on this thread drops what it handles.
+    static DISPATCH_DROPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Mark the message being dispatched on this thread as dropped.
+pub(crate) fn note_dispatch_drop() {
+    DISPATCH_DROPPED.with(|dropped| dropped.set(true));
+}
+
+pub(crate) fn reset_dispatch_drop() {
+    DISPATCH_DROPPED.with(|dropped| dropped.set(false));
+}
+
+pub(crate) fn take_dispatch_drop() -> bool {
+    DISPATCH_DROPPED.with(|dropped| dropped.replace(false))
+}
 
 /// Transit requests remembered at once. Request IDs are sender-chosen, so the
 /// set is bounded and the oldest entry is evicted first.
