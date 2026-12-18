@@ -1,0 +1,63 @@
+name: "Hybrid signing domain separation (#1601 audit)"
+
+# Every message family a hybrid key signs (D9 transaction input, wallet domain
+# message, hybrid and classical checkpoint, PulseHash startup pin) must start
+# with a fixed header that is not a prefix of any other, so a signature for one
+# purpose can never verify for another. Headers come from the real builders.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
+      - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
+      - "crates/pulsedag-crypto/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq-hybrid-domain-separation.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
+      - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
+      - "crates/pulsedag-crypto/**"
+      - "Cargo.lock"
+      - ".github/workflows/pq-hybrid-domain-separation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  domain-separation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Default families and with the PulseHash startup study
+        run: |
+          set -euo pipefail
+          for features in "" "--features pulsehash-study"; do
+            out=$(cargo test --locked -p pulsedag-crypto $features --test hybrid_domain_separation 2>&1)
+            echo "$out"
+            echo "$out" | grep -q "test result: ok. 4 passed; 0 failed" \
+              || { echo "::error::domain separation failed ($features)"; exit 1; }
+            cargo clippy --locked -p pulsedag-crypto $features --tests -- -D warnings
+          done
