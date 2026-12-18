@@ -16,6 +16,7 @@ on:
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
+      - "scripts/pulsehash_d8_red_clocks.py"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
@@ -194,6 +195,19 @@ jobs:
           log=ci-evidence/pulsehash/zero-genesis.txt
           cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
           grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+
+      - name: D=8 red eligibility at matched target work
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_RED_CLOCK_EXCHANGE="$scratch/clocks.json"
+          log=ci-evidence/pulsehash/red-clocks.txt
+          python3 scripts/pulsehash_d8_red_clocks.py "$PULSEDAG_RED_CLOCK_EXCHANGE" | tee "$log"
+          case_name=native_gd08_hybrid_ordinary_trial_v3::pulsehash::matched_work_red_clocks
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$case_name" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
 
       - name: D=8 zero-issuance fork through the first mature spend
         run: |
