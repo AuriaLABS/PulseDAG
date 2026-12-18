@@ -223,3 +223,114 @@ pub(super) fn project(
         },
     })
 }
+
+/// Compare independently mined Python graphs with the native selector and
+/// both GD-08 hypotheses. No opening coins or role assignments enter replay.
+#[cfg(test)]
+#[test]
+#[ignore = "requires the Python D=8 red-clock exchange"]
+fn matched_work_red_clocks() {
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        blocks: Vec<BlockEnvelopeV3>,
+        order: String,
+        red: Vec<BlockId>,
+        score: u64,
+        issued: [u64; 2],
+        blue_work: String,
+    }
+
+    let path = std::env::var("PULSEDAG_RED_CLOCK_EXCHANGE").unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    // Pin every proof and expected result, including the two distinct
+    // topologies that happen to yield the same score and issuance.
+    assert_eq!(
+        hex::encode(Sha256::digest(&bytes)),
+        "7dc1cef2b3a3fbb9715314277e68ef6f810cd341cb07ed832bab26aa507defda"
+    );
+    let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(cases.len(), 35);
+    let pins: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"
+    ))
+    .unwrap();
+    let chain = pins["chain"].as_str().unwrap();
+    let ns = pins["genesis"]["timestamp_ns"].as_u64().unwrap();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
+    assert_eq!(pins["root"], genesis.hash);
+    let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
+    let binding = ChainBindingV3::new(chain, hash).unwrap();
+    let profile = CpuProfile::new(chain).unwrap();
+    let mut schedule = None;
+    for (index, case) in cases.into_iter().enumerate() {
+        let tip = case.blocks.last().unwrap().hash.clone();
+        let mut headers: Vec<_> = case.blocks.iter().map(|b| b.header.clone()).collect();
+        if index < 31 {
+            assert_eq!(headers.len(), index + 2);
+            assert_eq!(case.red.len(), (index + 1).saturating_sub(4));
+        } else {
+            assert_eq!(headers.len(), 32);
+            assert_eq!(case.score, [32, 28, 28, 26][index - 31]);
+            let times_and_bits: Vec<_> = headers
+                .iter()
+                .map(|h| (h.timestamp_ns, h.difficulty))
+                .collect();
+            assert_ne!(times_and_bits[0].1, times_and_bits[31].1);
+            assert_eq!(
+                schedule.get_or_insert_with(|| times_and_bits.clone()),
+                &times_and_bits
+            );
+        }
+        let derive = |input: &[BlockHeaderV3]| {
+            derive_pulsehash_d8_ghostdag_study(&profile, &genesis.hash, &genesis.header, input)
+                .unwrap()
+        };
+        let trial = derive(&headers);
+        headers.reverse();
+        assert_eq!(derive(&headers), trial);
+        assert_eq!(trial.blocks[&tip].blue_work.decimal(), case.blue_work);
+        assert_eq!(trial.blocks[&tip].blue_score, case.score);
+        let mut blocks = BTreeMap::from([(genesis.hash.clone(), genesis.clone())]);
+        for block in case.blocks {
+            assert!(blocks.insert(block.hash.clone(), block).is_none());
+        }
+        use DormantGd08OrdinaryHypothesisV3::{AllEnvelopes, EligibleOnly};
+        for (policy, issued) in [AllEnvelopes, EligibleOnly].into_iter().zip(case.issued) {
+            let view =
+                inspect_pulsehash_d8_from_genesis(&binding, ns, &tip, &blocks, policy).unwrap();
+            assert_eq!(view.ordinary.order_digest, case.order);
+            assert_eq!(view.ordinary.ordered.len(), headers.len());
+            assert_eq!(view.rewards.positions.len(), headers.len());
+            assert_eq!(view.ordinary.total_fee, 0);
+            assert!(view.ordinary.final_rows.is_empty());
+            let mut reds = Vec::new();
+            for (slot, reward) in view.ordinary.ordered.iter().zip(&view.rewards.positions) {
+                let red = slot.role == DormantGd08Role::MergeRed;
+                if red {
+                    reds.push(slot.block_hash.clone());
+                }
+                let excluded = red && policy == EligibleOnly;
+                assert_eq!(reward.block, slot.block_hash);
+                assert_eq!(reward.fees, 0);
+                assert_eq!(reward.subsidy, reward.reserve);
+                assert_eq!(reward.score.is_none(), excluded);
+                assert_eq!(reward.settlement_txid.is_none(), excluded);
+                assert_eq!(reward.economic_maturity_ns.is_none(), excluded);
+                assert_eq!(reward.reserve == 0, excluded);
+            }
+            assert_eq!(reds, case.red);
+            let count = if policy == EligibleOnly {
+                case.score
+            } else {
+                headers.len() as u64
+            };
+            assert_eq!(view.rewards.economic_score, count);
+            assert_eq!(view.rewards.issued_atoms, issued);
+            assert_eq!(view.rewards.reserved_atoms, issued);
+        }
+    }
+}
