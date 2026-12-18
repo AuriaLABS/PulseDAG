@@ -31,7 +31,10 @@ const BUDGET: DormantNativeHybridBodyBudgetV3 =
     DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
 type Rows = BTreeMap<String, Vec<u8>>;
 
-#[derive(Deserialize)]
+#[path = "pulsehash_atomic_d8/loopback.rs"]
+mod loopback;
+
+#[derive(Clone, Deserialize)]
 struct Fixture {
     chain: String,
     root: String,
@@ -186,17 +189,17 @@ impl Fixture {
 
 // A single-generation fixture. The only possible inputs are the two
 // independently pinned solutions. A submitter cannot supply a row map.
-struct Writer<'a> {
+struct Writer {
     db: DB,
-    fixture: &'a Fixture,
+    fixture: Fixture,
     base: Rows,
     history: PulseHashD8RpcHistory,
     job: PulseHashD8SnapshotJob,
     published: Mutex<Option<Rows>>,
 }
 
-impl<'a> Writer<'a> {
-    fn seed(fixture: &'a Fixture, path: &Path) -> Self {
+impl Writer {
+    fn seed(fixture: &Fixture, path: &Path) -> Self {
         fs::create_dir(path).unwrap();
         let base = fixture.image(&fixture.base, 0);
         let mut options = Options::default();
@@ -214,7 +217,7 @@ impl<'a> Writer<'a> {
         }
         Self {
             db: DB::open(&Options::default(), path).unwrap(),
-            fixture,
+            fixture: fixture.clone(),
             published: Mutex::new(Some(base.clone())),
             base,
             history,
