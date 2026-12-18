@@ -1,0 +1,101 @@
+#![cfg(feature = "pulsehash-study")]
+//! Isolated CPU worker paired with the disposable daemon test process.
+use std::time::Duration;
+
+use pulsedag_core::{
+    header_v3::{compute_block_hash_v3, BlockHeaderV3},
+    pow_v3::pulsehash_cpu_study::CpuProfile,
+};
+use pulsedag_miner::protocol_backend::{mine_pulsehash_study_job, ProtocolNoncePartition};
+use reqwest::{redirect::Policy, Client, Response, StatusCode};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Work {
+    chain_id: String,
+    job_id: String,
+    header: BlockHeaderV3,
+}
+
+async fn send(client: &Client, url: &str, body: &Value) -> Response {
+    client.post(url).json(body).send().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "paired with a disposable daemon by scripts/test_pulsehash_d8_loopback.py"]
+async fn mine_and_submit() {
+    let token = std::env::var("PULSEDAG_D8_TEST_TOKEN").unwrap();
+    assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let port: u16 = std::env::var("PULSEDAG_D8_TEST_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let url = format!("http://127.0.0.1:{port}/{token}/work");
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let work: Work = response.json().await.unwrap();
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"
+    ))
+    .unwrap();
+    assert_eq!(pins["chain"], work.chain_id);
+    let mut expected = pins["successors"][0]["header"].clone();
+    expected["nonce"] = json!(0);
+    assert_eq!(expected, json!(work.header));
+    assert_eq!(work.job_id, std::env::var("PULSEDAG_D8_TEST_JOB").unwrap());
+    let profile = CpuProfile::new(&work.chain_id).unwrap();
+    let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
+    let mut submissions = Vec::new();
+    let mut ids = Vec::new();
+    for (index, lane) in [1, 0].into_iter().enumerate() {
+        let partition = ProtocolNoncePartition::new(lane, 3, 16).unwrap();
+        let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+        let mut solved = work.header.clone();
+        solved.nonce = nonce;
+        let id = compute_block_hash_v3(&solved, &work.chain_id).unwrap();
+        assert_eq!(pins["successors"][index]["hash"], id);
+        ids.push(id);
+        submissions.push(json!({"job_id": work.job_id, "nonce": nonce}));
+    }
+    assert_ne!(ids[0], ids[1]);
+    let mut wrong = submissions[0].clone();
+    wrong["job_id"] = json!("00".repeat(32));
+    let stale = send(&client, &url, &wrong).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let mut injected = submissions[0].clone();
+    injected["header"] = expected;
+    let extra = send(&client, &url, &injected).await;
+    assert_eq!(extra.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let invalid = json!({"job_id": work.job_id, "nonce": 0});
+    assert!(!job.meets_target(0));
+    let bad = send(&client, &url, &invalid).await;
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (a, b) = tokio::join!(
+        send(&client, &url, &submissions[0]),
+        send(&client, &url, &submissions[1])
+    );
+    let (winner, index) = match (a.status(), b.status()) {
+        (StatusCode::CREATED, StatusCode::CONFLICT) => (a, 0),
+        (StatusCode::CONFLICT, StatusCode::CREATED) => (b, 1),
+        pair => panic!("expected exactly one durable acknowledgement, got {pair:?}"),
+    };
+    let receipt = winner.text().await.unwrap();
+    assert_eq!(receipt, ids[index]);
+    for solution in &submissions {
+        let retry = send(&client, &url, solution).await;
+        assert_eq!(retry.status(), StatusCode::CONFLICT);
+    }
+    let retired = client.get(&url).send().await.unwrap();
+    assert_eq!(retired.status(), StatusCode::GONE);
+    println!("D8_ACK {receipt}");
+}

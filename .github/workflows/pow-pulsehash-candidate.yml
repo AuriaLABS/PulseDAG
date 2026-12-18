@@ -11,6 +11,9 @@ on:
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/loopback.rs"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
+      - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
@@ -276,6 +279,13 @@ jobs:
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study \
             2>&1 | tee ci-evidence/pulsehash/rpc-study.txt
           grep -Fxq 'test pulsehash_d8_two_miner_lanes_match_the_atomic_fixture ... ok' ci-evidence/pulsehash/rpc-study.txt
+
+      - name: Loopback D=8 CPU miner to synchronous RocksDB recovery
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/loopback-d8.txt
+          python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
+          grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
 
       - name: Release benchmark (informational)
         run: |
