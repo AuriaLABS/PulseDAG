@@ -11,6 +11,7 @@ on:
       - "Cargo.lock"
       - "scripts/native_v3_kheavyhash_oracle.py"
       - "docs/fixtures/native_v3_kheavyhash_vectors.json"
+      - "docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
       - ".github/workflows/v3-dormant-kheavyhash-oracle.yml"
   push:
     branches:
@@ -24,6 +25,7 @@ on:
       - "Cargo.lock"
       - "scripts/native_v3_kheavyhash_oracle.py"
       - "docs/fixtures/native_v3_kheavyhash_vectors.json"
+      - "docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
       - ".github/workflows/v3-dormant-kheavyhash-oracle.yml"
 
 permissions:
@@ -45,6 +47,27 @@ jobs:
           # Fail closed under PYTHONOPTIMIZE too: no dropped cryptographic
           # stage-vector checks or missing-adversarial-fixture assertions.
           python3 -O scripts/native_v3_kheavyhash_oracle.py --self-test docs/fixtures/native_v3_kheavyhash_vectors.json
+      - name: Verify the historical proof of the PulseHash rejection vector
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from native_v3_kheavyhash_oracle import canonical_header, kheavy_stages
+
+          path = Path("docs/fixtures/pulsehash_v1_1_consensus_vectors.json")
+          cases = json.loads(path.read_text(encoding="utf-8"))["vectors"]
+          case, = [c for c in cases if c["name"] == "old-kheavyhash-work"]
+          header = case["header"]
+          pre = canonical_header(header, case["chain_id"], False)
+          old = kheavy_stages(pre, header["nonce"])["kheavyhash"]
+          if not (header["nonce"] == 52 and pre.hex() == case["pre_pow_hex"]
+                  and old == "00c1425c9fb893b6253dfe980b26269dcd26a6b18e89ef5c54a53a9f3b102eb2"
+                  and int(old, 16) <= int(case["target"], 16) < int(case["digest"], 16)
+                  and case["expect"] == "reject"):
+              raise ValueError("the historical proof no longer distinguishes the two engines")
+          print("PASS legacy-valid PulseHash rejection pin")
+          PY
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check dormant native Rust output against independently derived digests

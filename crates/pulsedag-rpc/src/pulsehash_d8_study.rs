@@ -37,6 +37,26 @@ struct SnapshotPin {
 pub struct PulseHashD8SnapshotJob {
     pin: SnapshotPin,
     header: BlockHeaderV3,
+    id: String,
+}
+
+impl PulseHashD8SnapshotJob {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn template(&self) -> &BlockHeaderV3 {
+        &self.header
+    }
+}
+
+/// A worker identifies retained work and supplies a nonce. The service owns
+/// the chain, history, block body and all remaining header fields.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PulseHashD8NonceSubmission {
+    pub job_id: String,
+    pub nonce: u64,
 }
 
 impl PulseHashD8RpcHistory {
@@ -72,7 +92,9 @@ impl PulseHashD8RpcHistory {
         Ok(history)
     }
 
-    fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
+    /// Compute the offline header commitment for an already verified history.
+    /// This does not pin the history or confer monetary acceptance.
+    pub fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
         let chain = self.profile.chain_id();
         let mut hashes = self
             .headers
@@ -181,11 +203,37 @@ impl PulseHashD8RpcHistory {
         let pin = self
             .snapshot_pin
             .ok_or_else(|| "PulseHash snapshot job requires pinned history".to_owned())?;
-        self.prepare_job(header)?;
+        let mut template = header.clone();
+        template.nonce = 0;
+        self.prepare_job(&template)?;
+        let block = compute_block_hash_v3(&template, self.profile.chain_id())
+            .map_err(|error| error.to_string())?;
+        let mut digest = Sha3_256::new();
+        digest.update(b"PulseDAG/PulseHash-D8/nonce-job-study/v1\0");
+        digest.update(pin.generation.to_le_bytes());
+        digest.update(pin.commitment);
+        digest.update(block.as_bytes());
         Ok(PulseHashD8SnapshotJob {
             pin,
-            header: header.clone(),
+            header: template,
+            id: hex::encode(digest.finalize()),
         })
+    }
+
+    /// Reconstruct header work locally. The job ID is a correlation key.
+    /// The writer must still recheck the job and base before any commit.
+    pub fn resolve_snapshot_nonce(
+        &self,
+        job: &PulseHashD8SnapshotJob,
+        submission: &PulseHashD8NonceSubmission,
+    ) -> Result<Option<BlockHeaderV3>, String> {
+        if submission.job_id != job.id {
+            return Ok(None);
+        }
+        let mut header = job.header.clone();
+        header.nonce = submission.nonce;
+        let valid = self.accepts_snapshot_submission(job, self.profile.chain_id(), &header)?;
+        Ok(valid.then_some(header))
     }
 
     /// Check a retained job against the caller's current pinned history.

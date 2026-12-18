@@ -181,6 +181,76 @@ These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
 
+## Competing solutions from the same generation
+
+The [independent vector](fixtures/pulsehash_v1_1_atomic_d8.json) starts at
+zero issuance. Five siblings and their join form generation 1. In this
+test only, the selected-and-blue hypothesis counts five positions. The
+first two valid nonces for its successor are 1 and 9. Two CPU lanes find
+those same block IDs through the in-process HTTP template and share check.
+
+The daemon integration test consumes the same vector in a separate process.
+It revalidates the complete bodies and both solutions against one pinned
+RPC job. A substituted durable history must prevent either write. After
+restoring the fixture, two threads compete under one lock. A synchronous
+batch persists the winning body, membership, journal, header history,
+tip, generation, order digest, UTXO root, reserve rows and supply before
+the in-memory view changes. The test reopens RocksDB, compares every key,
+decodes the stored frames and checks full replay against Python's pins.
+Both old shares must then fail and a new job must be possible.
+
+A second test launches two child processes against fresh directories. Each
+uses the same writer and the first valid solution. Exit 86 occurs with the
+batch ready, before submission. The parent must recover generation 1 and
+still accept the original work. Exit 87 occurs after synchronous acknowledgement
+but before publication. The parent must recover generation 2 and reject the
+old parent. Both exits skip Rust destructors. Recovery opens RocksDB with
+write access for WAL replay and checks the whole keyspace and decoded frames.
+This leaves interruption inside the write and physical power loss untested.
+
+Run `python3 scripts/pulsehash_d8_atomic.py` to check the vector. The two
+Rust commands are
+`cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study`
+and `cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8`.
+These tests share vectors. There is no live submission endpoint, mature
+spend, production database writer or crash-durability claim.
+
+## Two-process HTTP and durable receipt
+
+Run `python3 scripts/test_pulsehash_d8_loopback.py` from the repository root.
+This compiles two opt-in Rust tests. The daemon test binds an ephemeral port
+on 127.0.0.1. A separate miner test connects directly with redirects and
+proxies disabled. Only this test process registers the one-generation route.
+The regular node, public RPC, network configuration and mining flags stay
+unchanged.
+
+The server retains the sealed job and body. For this study the job ID is
+SHA3-256 over the following sequence.
+
+1. ASCII `PulseDAG/PulseHash-D8/nonce-job-study/v1` and one zero byte.
+2. The generation as eight little-endian bytes.
+3. The 32 raw bytes of the verified history commitment.
+4. The 64 lowercase ASCII hex bytes of the chain-bound block ID after
+   setting the template nonce to zero.
+
+Python recomputes the ID from the pinned base. The miner checks that ID and
+every template field. A submission carries only `job_id` and `nonce`. The ID
+identifies work and confers no authority. The server verifies the proof on
+the retained template before matching one of the two allowed fixture bodies.
+The writer rechecks the job and complete base under the same lock as the
+synchronous batch.
+
+The client tests a wrong ID, an injected header and an invalid nonce before
+racing two valid CPU solutions. Exactly one request must return HTTP 201 and
+its block ID. The competitor and both retries must return 409. The template
+then returns 410. After shutdown the daemon reopens the database, checks all
+rows and replays the frames. The harness requires the HTTP receipt and the
+recovered tip to match the same independently pinned successor.
+
+This checks a bounded, claim-only D=8 fixture before maturity. A public
+endpoint, a continuous job publisher, authenticated production parameters,
+mature spends and unrestricted candidate admission remain outside the test.
+
 ## Restart and replay
 
 1. The core test exports the exact hybrid-signed 16-envelope snapshot and the
