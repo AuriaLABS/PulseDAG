@@ -12,6 +12,7 @@ on:
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/legacy_boundaries.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/loopback.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
@@ -204,7 +205,7 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           export PULSEDAG_K32_EXCHANGE="$scratch/settlement.json"
           log=ci-evidence/pulsehash/k32-settlement.txt
-          reject=pow_v3::tests::k32_settlement_rejects_legacy_work_even_with_a_valid_old_digest
+          reject=pow_v3::tests::dedicated_d8_studies_reject_legacy_work_even_when_both_digests_pass
           cargo test --locked -p pulsedag-core --lib "$reject" -- --exact 2>&1 | tee "$log"
           grep -Fxq "test $reject ... ok" "$log"
           python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
@@ -319,6 +320,7 @@ jobs:
           cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
           grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"
           grep -Fxq 'test pulsehash_d8_recovery_across_sync ... ok' "$log"
+          grep -Fxq 'test legacy_boundaries::dedicated_d8_identities_exclude_legacy_work_at_nine_boundaries ... ok' "$log"
 
       - name: Accepted-generation snapshot consistency
         run: |
