@@ -37,7 +37,7 @@ Existing mandatory hybrid authorization and monetary/persistence work continue. 
 
 ## Current engineering evidence — 2026-12-18
 
-Technical evidence baseline: `main@bc68c86e4379298c578da2c95f5ad1d3430a162b`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
+Technical evidence baseline: `main@b54c3f6aa14ce1fbfc92a5596e2e139bab09482e`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
 
 | Front | Verified status and scope | Remaining acceptance |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ The active conditional delivery target remains **2027-03-31** (April contingency
 
 **Integrated experiment on 18 December.** [#1770](https://github.com/AuriaLABS/PulseDAG/pull/1770) merged after 39/39 PR workflows. The bounded replay compares two pre-maturity reward schedules. At position 32 the signed study histories differ by 732,593,794 issued atoms between policies despite matching spendable balances. [#1410](https://github.com/AuriaLABS/PulseDAG/issues/1410) records the economic choice still to be made.
 
-**Offline validation (candidate PRs, not yet integrated at this revision).** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) passed the two-solution race and process exits on both sides of synchronous persistence on x86-64 and ARM64. Its HTTP test uses the same work in a separate process. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) removes a Python oracle dependency. The [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash) still require migration. The studies do not establish live admission or change [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
+**Offline validation (mixed integration status).** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) remains an unmerged candidate with 9/9 PR workflows passed; it covers the two-solution race and process exits on both sides of synchronous persistence on x86-64 and ARM64. Its HTTP test uses the same work in a separate process. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) merged with 14/14 PR and 7/7 push workflows passed; it removes the offline Python oracle dependency, while retaining the historical negative control. The [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash) still require migration. The studies do not establish live admission or change [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
 
 ## Parallel engineering objectives — 2026-12-05
 
