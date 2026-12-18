@@ -86,7 +86,7 @@ def exchange(server, miner, root, job, *, step=None, previous=None, profile=None
     receipt = marker(result.stdout, "D8_ACK")
     if receipt != marker(output, "D8_RECOVERED"):
         raise RuntimeError("acknowledged block differs from the reopened generation")
-    return receipt, result.stdout
+    return receipt, result.stdout + "\n" + output
 
 
 def run_pair(server, miner, pins):
@@ -98,14 +98,65 @@ def run_pair(server, miner, pins):
         print(f"PASS D8 loopback receipt matches durable tip {receipt}")
 
 
+def replay_commitments(blocks, pins, generation, k):
+    """Rebuild the fork order from parent edges, then append the selected suffix."""
+    chain, genesis = pins["chain"], pins["genesis"]
+    depth, width = {3: (1, 5), 32: (5, 8)}[k]
+    join = width * depth + 1
+    ids = [genesis] + [b["hash"] for b in blocks]
+    if ids[join] != pins["join"] or len(set(ids)) != len(ids):
+        raise RuntimeError("unexpected maturity fork")
+    parents, past = [[]], [{0}]
+    for i, body in enumerate(blocks[:join], 1):
+        group = [ids.index(p, 0, i) for p in body["header"]["parents"]]
+        parents.append(group)
+        past.append({i}.union(*(past[p] for p in group)))
+    arms = [list(range(i, i + depth)) for i in range(1, join, depth)]
+    selected = min(arms, key=lambda a: ids[a[-1]])
+    others = sorted((a for a in arms if a != selected), key=lambda a: ids[a[0]])
+    blue = set(selected).union(*others[:k // depth])
+    spine = [0, *selected, join]
+    rows = []
+    prefix = study.order_digest(chain, ids, spine, parents, past, blue, rows=rows)
+    if len(rows) != join or ("order" in pins and prefix != pins["order"]):
+        raise RuntimeError("unexpected maturity prefix order")
+    order = hashlib.sha256(b"PulseDAG:UNAPPROVED:GD08:authenticated-order-kernel:v1")
+    order.update(study.le(len(chain)) + chain.encode() + study.le(len(spine) + len(blocks) - join))
+    anchor = 0
+    rows.insert(0, (0, genesis, "Selected"))
+    for i in range(join + 1, len(ids)):
+        if blocks[i - 1]["header"]["parents"] != [ids[i - 1]]:
+            raise RuntimeError("non-linear maturity suffix")
+        rows.append((i, ids[i], "Selected"))
+    for _, name, role in rows:
+        tag = ("MergeBlue", "MergeRed", "Selected").index(role)
+        order.update(study.le(len(name)) + name.encode() + study.le(anchor) + bytes([tag]))
+        anchor += role == "Selected"
+    history = hashlib.sha3_256(b"PulseDAG/PulseHash-D8/history-study/v1\0")
+    history.update(len(chain).to_bytes(4, "little") + chain.encode() + genesis.encode())
+    history.update(study.le(generation) + ids[-1].encode() + len(blocks).to_bytes(4, "little"))
+    history.update("".join(sorted(ids[1:])).encode())
+    return dict(chain=chain, genesis=genesis, generation=generation, eligible_only=True,
+                history=history.hexdigest(), order=order.hexdigest())
+
+
 def maturity_jobs(blocks, pins, count):
     edges = pins.get("eligible_only", pins)["edges"]
     if len(blocks) != count or [b["hash"] for b in blocks[-3:]] != [e["tip"] for e in edges]:
         raise RuntimeError("unexpected maturity exchange")
+    k = {7203: 3, 7207: 32}[count]
+    views = [replay_commitments(blocks[:count-2+i], pins, i+1, k) for i in range(3)]
     for step, block in enumerate(blocks[-2:]):
         draft = dict(block["header"], nonce=0)
         digest = hashlib.sha256(study.canonical_header(draft, pins["chain"], True)).hexdigest()
-        yield f'maturity-v1/{edges[step]["score"]}/{digest}', block
+        view, edge = views[step], edges[step]
+        job = hashlib.sha3_256(b"PulseDAG/PulseHash-D8/maturity-job/v2\0")
+        job.update(study.le(view["generation"]))
+        for value in (view["history"], view["order"], edge["root"], digest):
+            job.update(value.encode())
+        for field in ("score", "balance", "reserved", "issued", "fees"):
+            job.update(study.le(edge[field]))
+        yield job.hexdigest(), block, view, views[step + 1]
 
 
 def run_maturity(server, miner, profile):
@@ -120,14 +171,20 @@ def run_maturity(server, miner, profile):
         generator = ROOT / "scripts" / script
         subprocess.run([sys.executable, generator, "--exchange", path], check=True)
         previous = None
-        for step, (job, block) in enumerate(maturity_jobs(json.loads(path.read_text()), pins, count)):
+        jobs = maturity_jobs(json.loads(path.read_text()), pins, count)
+        for step, (job, block, before, after) in enumerate(jobs):
             receipt, stdout = exchange(server, miner, root, job, step=step, previous=previous, profile=profile)
+            for name, view in (("BASE", before), ("DURABLE", after)):
+                found = re.findall(rf"\bD8_{name} (\{{[^\n]*\}})", stdout)
+                if len(found) != 1 or json.loads(found[0]) != view:
+                    raise RuntimeError(f"maturity {name} differs from independent replay")
             answers = re.findall(r"D8_SOLUTION (\{[^\n]*\})", stdout)
             if len(answers) != 1 or receipt != block["hash"]:
                 raise RuntimeError("missing or unexpected maturity receipt")
             if json.loads(answers[0]) != {"job_id": job, "nonce": block["header"]["nonce"]}:
                 raise RuntimeError("CPU solution differs from independently mined block")
             previous = answers[0]
+            print(f"PASS D8 journal job {profile} {7201 + step} history and order {job}")
             print(f"PASS {label} maturity loopback {7201 + step} durable tip {receipt}")
 
 

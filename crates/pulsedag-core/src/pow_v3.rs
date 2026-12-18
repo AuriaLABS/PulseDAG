@@ -166,6 +166,31 @@ pub mod pulsehash_cpu_study {
             &self.chain_id
         }
 
+        /// Encode the offline RPC history pin. The caller must independently
+        /// verify the complete set of non-genesis IDs, tip and genesis.
+        pub fn history_commitment(
+            &self,
+            genesis: &str,
+            generation: u64,
+            tip: &str,
+            mut hashes: Vec<&str>,
+        ) -> [u8; 32] {
+            use sha3::{Digest, Sha3_256};
+            hashes.sort_unstable();
+            let mut hasher = Sha3_256::new();
+            hasher.update(b"PulseDAG/PulseHash-D8/history-study/v1\0");
+            hasher.update((self.chain_id.len() as u32).to_le_bytes());
+            hasher.update(self.chain_id.as_bytes());
+            hasher.update(genesis.as_bytes());
+            hasher.update(generation.to_le_bytes());
+            hasher.update(tip.as_bytes());
+            hasher.update((hashes.len() as u32).to_le_bytes());
+            for hash in hashes {
+                hasher.update(hash.as_bytes());
+            }
+            hasher.finalize().into()
+        }
+
         pub fn prepare(
             &self,
             header: &BlockHeaderV3,

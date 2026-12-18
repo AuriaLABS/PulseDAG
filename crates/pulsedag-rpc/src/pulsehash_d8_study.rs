@@ -96,28 +96,18 @@ impl PulseHashD8RpcHistory {
     /// This does not pin the history or confer monetary acceptance.
     pub fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
         let chain = self.profile.chain_id();
-        let mut hashes = self
+        let hashes = self
             .headers
             .iter()
             .map(|header| compute_block_hash_v3(header, chain))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        hashes.sort_unstable();
-
-        // The domain versions the D=8 study and this commitment format. The
-        // genesis, tip and header IDs are fixed-width lowercase ASCII hex.
-        let mut hasher = Sha3_256::new();
-        hasher.update(b"PulseDAG/PulseHash-D8/history-study/v1\0");
-        hasher.update((chain.len() as u32).to_le_bytes());
-        hasher.update(chain.as_bytes());
-        hasher.update(self.genesis.as_bytes());
-        hasher.update(generation.to_le_bytes());
-        hasher.update(self.tip.as_bytes());
-        hasher.update((hashes.len() as u32).to_le_bytes());
-        for hash in hashes {
-            hasher.update(hash.as_bytes());
-        }
-        Ok(hasher.finalize().into())
+        Ok(self.profile.history_commitment(
+            &self.genesis,
+            generation,
+            &self.tip,
+            hashes.iter().map(String::as_str).collect(),
+        ))
     }
 
     pub fn from_headers(

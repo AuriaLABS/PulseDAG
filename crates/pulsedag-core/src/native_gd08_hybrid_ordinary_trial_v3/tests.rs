@@ -865,6 +865,11 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
     assert_eq!(pins["join"], tip);
     blocks.insert(tip.clone(), join);
     assert!(start(&binding, ns + 1, &tip, &blocks, ALL).is_err());
+    let unsolved = |mut block: BlockEnvelopeV3| {
+        block.header.nonce = 0;
+        block.hash.clear();
+        block
+    };
     for (policy, name, initial) in [(ALL, "all_envelopes", 6), (ELIGIBLE, "eligible_only", 5)] {
         let mut study = start(&binding, ns, &tip, &blocks, policy).unwrap();
         assert_eq!(study.boundary().score, initial);
@@ -881,6 +886,7 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                 let early = make(root.clone(), Some(tx.clone()));
                 let error = study.append(&early).unwrap_err();
                 assert!(error.to_string().contains("missing or ineligible UTXO"));
+                assert!(study.prepare_job_id(1, &unsolved(early)).is_err());
                 let wrong = make(empty.clone(), None);
                 let error = study.append(&wrong).unwrap_err();
                 assert!(error.to_string().contains("root mismatch"));
@@ -894,11 +900,32 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                 for fault in [Tamper::Ed25519Component, Tamper::MlDsaComponent] {
                     let forged = make(root.clone(), Some(signed(fault)));
                     assert!(study.append(&forged).is_err());
+                    assert!(study.prepare_job_id(2, &unsolved(forged)).is_err());
                     assert_eq!(study.boundary(), &prior);
                     assert!(study.coins().contains_key(&coin.outpoint));
                 }
             }
             let block = make(root, (score == 7202).then(|| tx.clone()));
+            if score >= 7201 {
+                let draft = unsolved(block.clone());
+                let generation = score - 7200;
+                let before = study.commitments(generation);
+                assert!(study.prepare_job_id(0, &draft).is_err());
+                let job = study.prepare_job_id(generation, &draft);
+                if policy == ELIGIBLE {
+                    let job = job.unwrap();
+                    assert_ne!(job, study.prepare_job_id(generation + 1, &draft).unwrap());
+                    let mut different = draft.clone();
+                    different.header.timestamp_ns += 1;
+                    assert_ne!(job, study.prepare_job_id(generation, &different).unwrap());
+                    different.header.nonce = 1;
+                    assert!(study.prepare_job_id(generation, &different).is_err());
+                } else {
+                    assert!(job.is_err());
+                }
+                assert_eq!(study.boundary(), &prior);
+                assert_eq!(study.commitments(generation), before);
+            }
             study.append(&block).unwrap();
             transcript.update(hex::decode(&block.hash).unwrap());
             if score >= 7200 {

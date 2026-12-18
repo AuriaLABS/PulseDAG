@@ -206,18 +206,13 @@ fn order_reachable(
     {
         return Err(reject("selected genesis/tip order mismatch"));
     }
-    let mut hasher = Sha256::new();
-    hasher.update(DIGEST_DOMAIN);
-    hasher.update((chain_id.len() as u64).to_le_bytes());
-    hasher.update(chain_id.as_bytes());
-    hasher.update((selected_spine.len() as u64).to_le_bytes());
-    for hash in &ordered {
-        let slot = assignments[hash];
-        hasher.update((hash.len() as u64).to_le_bytes());
-        hasher.update(hash.as_bytes());
-        hasher.update((slot.anchor as u64).to_le_bytes());
-        hasher.update([slot.role as u8]);
-    }
+    let digest = authenticated_order_digest(
+        chain_id,
+        selected_spine.len(),
+        ordered
+            .iter()
+            .map(|hash| (hash.as_str(), assignments[hash])),
+    );
     Ok(DormantGd08OrderPreview {
         blue_count: assignments
             .values()
@@ -230,8 +225,29 @@ fn order_reachable(
         ordered,
         slots: assignments.clone(),
         selected_spine: selected_spine.to_vec(),
-        digest: hex::encode(hasher.finalize()),
+        digest,
     })
+}
+
+// Shared encoding for the authenticated fork and its verified continuation.
+// The length precedes all entries, so extending a digest requires the order.
+pub(crate) fn authenticated_order_digest<'a>(
+    chain_id: &str,
+    spine_len: usize,
+    ordered: impl IntoIterator<Item = (&'a str, DormantGd08AnchorSlot)>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(DIGEST_DOMAIN);
+    hasher.update((chain_id.len() as u64).to_le_bytes());
+    hasher.update(chain_id.as_bytes());
+    hasher.update((spine_len as u64).to_le_bytes());
+    for (hash, slot) in ordered {
+        hasher.update((hash.len() as u64).to_le_bytes());
+        hasher.update(hash.as_bytes());
+        hasher.update((slot.anchor as u64).to_le_bytes());
+        hasher.update([slot.role as u8]);
+    }
+    hex::encode(hasher.finalize())
 }
 
 /// Reconstruct the GD-08 diagnostic roles from authenticated GHOSTDAG trial

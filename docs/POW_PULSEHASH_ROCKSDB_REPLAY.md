@@ -119,8 +119,11 @@ depends on the red rule. Neither alternative is approved for deployment.
 The feature-gated `PulseHashMaturityJournal` starts with a verified
 `FirstMaturity` at 7,200. The journal stores the next two bodies, membership
 keys and a complete closing view for each economic position in a separate
-directory. Each synchronous batch includes all live UTXOs, the reserve,
-supply, cumulative fees, root, tip and generation. A mutex serializes
+directory. The disposable v2 store requires a fresh replay. It cannot
+open or upgrade a v1 journal. Each synchronous batch includes all live
+UTXOs, the reserve, supply, cumulative fees, root, tip, generation, chain,
+genesis, eligibility rule, header history digest and GD-08 order digest.
+A mutex serializes
 comparison of the full prior boundary, audit, validation and publication.
 An uncertain write leaves the writer unavailable until audited recovery.
 
@@ -333,25 +336,46 @@ This first pair checks a bounded, claim-only D=8 fixture before maturity.
 
 ### First signed spend across two loopback sessions
 
-The same runner then starts two new daemon and CPU worker pairs in sequence.
+For each K=3 and K=32 example the runner starts two new daemon and CPU
+worker pairs in sequence.
 The first daemon replays the eligible-only example to 7,200 and creates a
 private journal. Its successor must recover the release at 7,201 from that
 directory and a separate genesis replay. Only then can it offer the signed
-spend at 7,202. Each daemon preflights the entire proposed block against an
-independent replay. These are pinned, already solved example bodies.
+spend at 7,202. Fixed example bodies supply the drafts. The journal
+preflights the nonce-zero body on a disposable copy, including the target,
+hybrid witness, spend, supply and state root. It retains the full draft.
+The worker receives only the chain, job ID and nonce-zero header.
 
-The miner receives a zero-nonce header. The correlation key for this
-separate fixture is `maturity-v1/<prior-score>/<zero-nonce-block-id>`.
-The block ID commits to the chain, parent, target and both roots. Python
-computes the key independently. The server retains the body and validates
-the proof, the expected block ID and the journal transition before sending
-the receipt. Only the fixture solution at each position is admissible.
+The job ID is lowercase SHA3-256 over these concatenated fields in order.
+Integers use unsigned 64-bit little-endian encoding and digests use 64
+lowercase ASCII hex digits.
 
-Each worker searches from zero. The first valid nonces are 5 and 2.
+1. The ASCII domain `PulseDAG/PulseHash-D8/maturity-job/v2` and one zero byte.
+2. The publication generation, starting at one for the opening.
+3. The RPC history digest over chain, genesis, generation, tip and sorted
+   non-genesis header IDs, including reds.
+4. The authenticated GD-08 order digest, including genesis, anchor indices
+   and roles for the entire verified fork and selected continuation.
+5. The prior UTXO root and canonical nonce-zero block ID.
+6. Prior economic score, spendable atoms, reserve, issuance and cumulative fees.
+
+Under the writer lock the journal audits the database, recomputes the job
+ID and rebuilds the proposed block from the retained draft and submitted
+nonce. It checks the actual D=8 proof and monetary transition before a
+synchronous write. The expected tip is checked by the harness after
+acceptance. Python reconstructs the job ID and compares both history and
+order before work and after reopening. This bounded replay keeps all IDs
+in memory and rehashes them at publication and work boundaries.
+
+Workers search from zero. The first valid nonces are 5 and 2 for K=3 and
+zero at both positions for K=32.
 Injected transactions and invalid work must fail. Concurrent identical
 submissions must yield one 201 and one 409, and a retry must return 409.
 The second daemon must also reject the first worker's original submission.
 Each reopened tip must equal the HTTP receipt and the Python block ID.
+The K=32 storage test also races two distinct valid nonces for one signed
+draft. Only the winner may leave a body or membership key. Recovery must
+reject an altered order even if the head and journal agree on the forgery.
 No public endpoint, continuous publisher, authenticated production
 parameters or general monetary admission are enabled by this test.
 
