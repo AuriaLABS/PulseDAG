@@ -6,11 +6,21 @@ The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two
 
 The current owner decision supersedes historical selection-pending wording in the dated research protocol below. It authorizes replacement implementation, not runtime activation or a claim that outstanding technical review is complete.
 
-## Current migration checkpoint — 2026-12-17
+## Current migration checkpoint — 2026-12-18
 
-[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. Post-merge CI is separate. This does not switch legacy consensus callers or authorize monetary acceptance.
+[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. All 32 post-merge workflows subsequently passed. This does not switch legacy consensus callers or authorize monetary acceptance.
 
-Next implement authenticated proof selection and complete hybrid GD-08 evaluation, accepted-state decoding and serialized committing writer, then live RPC/miner validation and migration of remaining consumers. Keep #1628/#1466 open and all launch guards unchanged. See the [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+Integrated through `c32f6e1f39f71dd0103e1eb7cce3d75e22428ec4`, #1759 checks hybrid frames and #1764 recovers the signed D=8 suffix byte for byte after a process restart. #1766 and #1769 compare ordinary-spend accounting with the independent #1699 oracle and the Rust GD-08 replay at positions 16 and 32. #1770 derives pending reserves before the first maturity. See [the scoped evidence table](POW_PULSEHASH_SELECTION_REVIEW.md#hybrid-frame-decoding-and-signed-recovery-evidence--2026-12-18). Production red eligibility, mature settlement, the authoritative state root and power-loss durability remain open.
+
+Next integrate authenticated production proof/profile selection, complete hybrid GD-08 economic evaluation and verified-frame consumption within the serialized authoritative writer, then live RPC/miner validation and migration of remaining consumers. Keep #1628/#1466 open and all launch guards unchanged. See the [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+
+## Where the mining protocol still uses KHeavyHash
+
+At [the #1769 merge](https://github.com/AuriaLABS/PulseDAG/commit/91b7e930379c0938a201b0baa29873caedb4e0e9), the external mining API v3 and native `BlockHeaderV3` have different entry points. The active [template handler](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/crates/pulsedag-rpc/src/handlers/mining_template_v3.rs#L222) and [submission handler](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/crates/pulsedag-rpc/src/handlers/mining_submit_v3.rs#L617) delegate to older protocol paths. The [identity resolver](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/crates/pulsedag-core/src/pow_protocol.rs#L36) admits legacy v1 and activated v2 tuples. The [native verifier](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/crates/pulsedag-core/src/pow_v3.rs#L57) also delegates to the existing canonical engine.
+
+The [CPU worker](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/apps/pulsedag-miner/src/protocol_backend.rs#L224) prepares KHeavyHash. The [PulseHash worker](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/apps/pulsedag-miner/src/protocol_backend.rs#L309) requires the study feature. [CUDA](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/apps/pulsedag-miner/src/cuda_backend.rs#L145) and [OpenCL](https://github.com/AuriaLABS/PulseDAG/blob/91b7e930379c0938a201b0baa29873caedb4e0e9/apps/pulsedag-miner/src/opencl_backend.rs#L53) still invoke KHeavyHash kernels. Retire or replace those paths for the new protocol. CPU evidence alone cannot establish GPU equivalence.
+
+The live handoff requires a locally authenticated profile, an accepted generation and a server-retained job. Revalidate that job against the same base as the monetary transition under the writer lock. Publish the new job only after durable commit. The full dependency inventory remains open in [#1628](https://github.com/AuriaLABS/PulseDAG/issues/1628).
 
 ## Coordination
 

@@ -3,7 +3,7 @@
 Status: **ACTIVE v3.0.0 CANDIDATE ROADMAP**
 
 Original date: 2026-09-15 UTC  
-Last status reconciliation: 2026-12-17 UTC
+Last status reconciliation: 2026-12-18 (Europe/Madrid)
 
 This document is the active product/protocol roadmap for the `v3.0.0` candidate line.
 
@@ -35,21 +35,25 @@ See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
 Existing mandatory hybrid authorization and monetary/persistence work continue. Necessary P2P/security and fuzz work continues in parallel (#1621–#1624); discretionary refactoring and CI consolidation yield capacity to POW-01 under the 2026-12-13 priority override. Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No launch or activation authorized.
 
-## Current engineering evidence — 2026-12-17
+## Current engineering evidence — 2026-12-18
 
-Evidence baseline: `main@529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
+Technical evidence baseline: `main@bc68c86e4379298c578da2c95f5ad1d3430a162b`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
 
 | Front | Verified status and scope | Remaining acceptance |
 | --- | --- | --- |
-| POW-01 / #1628 | Owner-selected matrix v1.1 / Q64 / D=8; offline study consolidated in [#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrates explicit opt-in header evaluation/verification, shared CPU-job digest, expected-bits and cross-algorithm rejection. | Switch canonical validator/miner, accepted storage, RPC/P2P and fixtures to one authenticated proof; retire legacy active paths; finish internal review. |
-| GD-08 / #1466 | [#1748](https://github.com/AuriaLABS/PulseDAG/pull/1748) pins study jobs and native reads to generation/history; [#1749](https://github.com/AuriaLABS/PulseDAG/pull/1749) and [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750) integrate test-only writer serialization, errors and unwind recovery. | Authoritative hybrid multiparent evaluation and atomic writer; stale-job race, process-termination recovery and no partial publication. |
+| POW-01 / #1628 | Owner-selected matrix v1.1 / Q64 / D=8; offline study consolidated in [#1745](https://github.com/AuriaLABS/PulseDAG/pull/1745). [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrates explicit opt-in header evaluation/verification, shared CPU-job digest, expected-bits and cross-algorithm rejection; [#1759](https://github.com/AuriaLABS/PulseDAG/pull/1759) adds bounded hybrid-frame verification and [#1764](https://github.com/AuriaLABS/PulseDAG/pull/1764) verifies two signed D=8 histories after offline RocksDB restart. | Bind production identity, switch canonical validator/miner, accepted storage, RPC/P2P and remaining fixtures to one authenticated proof; retire legacy active paths; finish internal review. |
+| GD-08 / #1466 | [#1748](https://github.com/AuriaLABS/PulseDAG/pull/1748) pins study jobs and native reads to generation/history; [#1749](https://github.com/AuriaLABS/PulseDAG/pull/1749) and [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750) integrate test-only writer serialization, errors and unwind recovery; [#1766](https://github.com/AuriaLABS/PulseDAG/pull/1766) independently cross-checks restored ordinary-spend conflict, fee, balance and root results. [#1765](https://github.com/AuriaLABS/PulseDAG/pull/1765) integrated the historical proof corpus. [#1769](https://github.com/AuriaLABS/PulseDAG/pull/1769) matched four D=8 Rust/Python replay reports on x86-64 and ARM64. | Approve economic policy, implement authoritative hybrid multiparent evaluation (including reward/maturity/issuance) and atomic writer; stale-job race, production crash recovery and no partial publication. |
 | P2P / #1684 | [#1754](https://github.com/AuriaLABS/PulseDAG/pull/1754) adds repeated real-daemon controlled-saturation CI; [#1756](https://github.com/AuriaLABS/PulseDAG/pull/1756) corrects the negative control's flood timing. | Verify updated exact-head artifacts, remaining convergence/lifecycle findings and native monetary response/admission binding; tracker remains open. |
 | Hybrid PQC / #1601 | [#1746](https://github.com/AuriaLABS/PulseDAG/pull/1746) integrates fips204 0.5.1 security update. Hybrid authorization remains mandatory from genesis. | Full approved-proof economic admission, final exact-candidate review and PQ-specific acceptance; no quantum/ASIC-resistance or energy-efficiency claim. |
 | Identity and operations / #1049 #781 | Study identity and offline startup binding only; no authorized public monetary network. | Freeze testnet-only genesis/config/signing/storage identity, reviewed activation boundary, clean release, operator/incident/reset controls and exact-candidate GO. |
 
-[#1752 candidate CI](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012): 44/44 observed pull-request workflows at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including both CPU architectures and RocksDB. Post-merge validation is separate and was still running when inspected. The next critical implementation is approved-proof GD-08 evaluation and the [serialized accepted-state boundary](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+[#1752 candidate CI](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012): 44/44 observed pull-request workflows at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including both CPU architectures and RocksDB. All 32 post-merge workflows passed. The subsequent #1759/#1764/#1766 PR workflows passed 32/32, 6/6 and 5/5 respectively; their offline results do not prove monetary admission. The next critical implementation is approved-proof GD-08 evaluation and the [serialized accepted-state boundary](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
 
 The active conditional delivery target remains **2027-03-31** (April contingency); [#1468](https://github.com/AuriaLABS/PulseDAG/issues/1468) tracks execution, and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains the sole GO record. **TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.**
+
+**Integrated experiment on 18 December.** [#1770](https://github.com/AuriaLABS/PulseDAG/pull/1770) merged after 39/39 PR workflows. The bounded replay compares two pre-maturity reward schedules. At position 32 the signed study histories differ by 732,593,794 issued atoms between policies despite matching spendable balances. [#1410](https://github.com/AuriaLABS/PulseDAG/issues/1410) records the economic choice still to be made.
+
+**Offline validation (candidate PRs, not yet integrated at this revision).** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) passed the two-solution race and process exits on both sides of synchronous persistence on x86-64 and ARM64. Its HTTP test uses the same work in a separate process. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) removes a Python oracle dependency. The [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash) still require migration. The studies do not establish live admission or change [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
 
 ## Parallel engineering objectives — 2026-12-05
 

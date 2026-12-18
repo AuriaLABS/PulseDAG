@@ -1,8 +1,8 @@
 # PulseDAG — technical whitepaper draft
 
-**Revision 0.1 · 2026-12-17 · Draft for project review, not a released protocol specification**
+**Revision 0.2 · 2026-12-18 · Draft for project review, not a released protocol specification**
 
-Evidence baseline: `main@529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. This document describes the intended first public network of the v3.0.0 software candidate. PulseDAG has never deployed a public network. There is no predecessor ledger or migration of balances. Public testnet and mainnet are **NO-GO**; monetary mining is OFF and smart contracts are INACTIVE. The normative source documents and exact candidate evidence take precedence over this overview.
+Technical evidence baseline: `main@c32f6e1f39f71dd0103e1eb7cce3d75e22428ec4`. This document describes the intended first public network of the v3.0.0 software candidate. PulseDAG has never deployed a public network. There is no predecessor ledger or migration of balances. Public testnet and mainnet are **NO-GO**; monetary mining is OFF and smart contracts are INACTIVE. The normative source documents and exact candidate evidence take precedence over this overview.
 
 ## Abstract
 
@@ -15,7 +15,7 @@ PulseDAG is a proof-of-work cryptocurrency under development using a directed ac
 | `pulsedagd` | Peer networking, validation, ordering, storage and RPC | Integrated development components; authoritative native monetary runtime not active |
 | External CPU miner | Local search for a valid nonce against node-issued work | PulseHash offline/opt-in route integrated; canonical migration pending |
 | Wallet | Construct and sign transactions outside the node | Hybrid codecs, address and signing foundations in tree; public economic integration pending |
-| Native storage | Accepted membership, journal, checkpoint/replay and state | Snapshot reads, bounded fixtures and test-only writer safety integrated; authoritative writer pending |
+| Native storage | Accepted membership, journal, checkpoint/replay and state | Snapshot reads, gated hybrid-frame verification, signed offline recovery and test-only writer safety integrated; authoritative writer pending |
 
 The network must reject invalid or incompatible work before it can modify accepted monetary state. A peer can announce candidates but cannot select the verifier, target, trusted ancestry, reward policy or accepted-state root. All consensus-relevant values must be derived from authenticated local state and the versioned network profile.
 
@@ -75,7 +75,7 @@ The cap and economic fingerprints are policy inputs, not evidence that native GD
 
 The accepted-state boundary must exclusively own durable mutation. Evaluation binds an authenticated profile, exact prior generation/history, candidate, deterministic order, UTXO changes and monetary commitment. Before committing, the single serialized writer rechecks the previous accepted state and job freshness. Body, membership, consensus journal, state and supply are committed atomically before memory publication or broadcast. Uncertain persistence disables writes until durable recovery and independent replay.
 
-Integrated snapshot/generation and test-only error/unwind experiments (#1748–#1750) do not establish production crash/power-loss safety. The opt-in CPU verifier (#1752) is another dependency, not a production writer. Public attack-surface controls, bounded message decoding and admission, honest-peer recovery under saturation, checkpoint authentication and pruning must be validated against the appropriate exact candidate.
+Integrated snapshot/generation and test-only error/unwind experiments (#1748–#1750) do not establish production crash/power-loss safety. The opt-in CPU verifier (#1752), bounded hybrid frame validation (#1759), signed offline RocksDB recovery (#1764) and independent ordinary-spend accounting (#1766) extend the evidence without introducing a production writer. Recovered signed D=8 bodies also match four independent accounting reports (#1769). The bounded 32-position experiment (#1770) validates prospective claims, scheduled issuance and pre-maturity reserve conservation under both proposed red-block policies, without settling or spending rewards. Public attack-surface controls, bounded message decoding and admission, honest-peer recovery under saturation, checkpoint authentication and pruning must be validated against the appropriate exact candidate.
 
 ## 7. Launch and governance of protocol changes
 
@@ -87,6 +87,8 @@ Mainnet requires its own identity, a separate `GO_V3_MAINNET`, at least 30 conse
 
 - [PulseHash verifier #1752](https://github.com/AuriaLABS/PulseDAG/pull/1752): 44/44 observed PR workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; x86-64/ARM64 verifier and RocksDB tests passed. Post-merge CI is separate.
 - [#1748](https://github.com/AuriaLABS/PulseDAG/pull/1748), [#1749](https://github.com/AuriaLABS/PulseDAG/pull/1749), [#1750](https://github.com/AuriaLABS/PulseDAG/pull/1750): offline job/reader pinning and test-only serialized writer failure/unwind regressions.
+- [#1759](https://github.com/AuriaLABS/PulseDAG/pull/1759), [#1764](https://github.com/AuriaLABS/PulseDAG/pull/1764), [#1766](https://github.com/AuriaLABS/PulseDAG/pull/1766): bounded selected-proof hybrid frames, two signed D=8 histories recovered byte-for-byte, and independent ordinary-spend accounting. Both architectures agreed; synthetic balances and conflict results are not issuance, reward or policy approval. See [detailed scope](POW_PULSEHASH_SELECTION_REVIEW.md#hybrid-frame-decoding-and-signed-recovery-evidence--2026-12-18).
+- [#1765](https://github.com/AuriaLABS/PulseDAG/pull/1765), [#1769](https://github.com/AuriaLABS/PulseDAG/pull/1769), [#1770](https://github.com/AuriaLABS/PulseDAG/pull/1770): historical K=1 spend corpus (separate legacy-proof fixture), four matching D=8 recovery/accounting reports, and 192 claim positions plus eight pre-maturity reserve summaries matching on x86-64 and ARM64. The D=8 reserve study covers at most 16 economic seconds; the candidate maturity delay is 3,600 seconds. Neither policy is approved, and mature settlement, finality and live monetary admission remain unvalidated.
 - [#1754](https://github.com/AuriaLABS/PulseDAG/pull/1754), [#1756](https://github.com/AuriaLABS/PulseDAG/pull/1756): controlled saturation evidence workflow and negative-control timing fix; the [#1684 tracker](https://github.com/AuriaLABS/PulseDAG/issues/1684) remains open at this revision.
 - [Delivery board #1468](https://github.com/AuriaLABS/PulseDAG/issues/1468), [PoW #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628), [monetary authority #1466](https://github.com/AuriaLABS/PulseDAG/issues/1466), [PQC #1601](https://github.com/AuriaLABS/PulseDAG/issues/1601) contain the remaining acceptance criteria.
 

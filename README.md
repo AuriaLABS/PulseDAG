@@ -11,7 +11,7 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - Candidate decision: `PENDING_EXACT_CANDIDATE_EVIDENCE`.
 - Active CI/readiness target: v3.0.0 only.
 - Core protocol target: native-v3 GHOSTDAG, PulseHash matrix v1.1 with Q64 work and D=8 retarget damping, and deterministic hybrid-authorized UTXO monetary admission.
-- PulseHash is owner-selected for canonical replacement (2026-12-16); opt-in CPU/header verification is integrated, but legacy KHeavyHash consumers are not yet fully replaced. No public dual-algorithm admission or fallback.
+- PulseHash is owner-selected for canonical replacement (2026-12-16); opt-in CPU/header and hybrid-frame verification, offline signed RocksDB recovery and ordinary-spend cross-checks are integrated; legacy KHeavyHash consumers are not yet fully replaced, and authoritative monetary admission remains pending. No public dual-algorithm admission or fallback.
 - Public testnet target: 2027-03-31, conditional on exact-candidate evidence and explicit GO in [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Mainnet requires a separate GO.
 - Fresh v3 chain/genesis identity is required before launch; the final identity is not frozen.
 - External standalone miner remains separate from `pulsedagd`.
@@ -30,7 +30,11 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - [Native PoW replacement plan](docs/NATIVE_POW_REPLACEMENT_PLAN.md)
 - [Version matrix](docs/VERSION_MATRIX.md)
 - [Documentation index](docs/README.md)
-- [Operator runbook](docs/RUNBOOK.md)
+- [Technical whitepaper draft](docs/WHITEPAPER_DRAFT.md)
+- [Developer guide](docs/DEVELOPER_GUIDE_V3.md)
+- [Native operator quickstart](docs/runbooks/V3_OPERATOR_QUICKSTART.md)
+- [Native wallet guide](docs/WALLET_GUIDE_V3.md)
+- [Release preparation packet](docs/release/PUBLIC_TESTNET_RELEASE_PACKET.md)
 - [Release evidence policy](docs/RELEASE_EVIDENCE.md)
 - [Public-testnet burn-in gate](docs/BURN_IN_GATE.md)
 - [First-network policy](docs/runbooks/V3_FIRST_NETWORK_NATIVE_ONLY.md)
