@@ -1,328 +1,45 @@
 name: Mining / GPU software contracts (Task 38)
+run-name: 'ENG-03 isolated negative probe · expected failures · do not merge'
 
-# These are the union of the software triggers. The plan applies the original
-# path and branch filters inside that union, including PR-only contracts.
+# Branch-only test instrument. No PR, main, tag, dispatch or scheduled trigger.
 on:
-  pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "apps/pulsedag-miner/**"
-      - "crates/pulsedag-core/**"
-      - "fixtures/pow/v2_2_10_official_vectors.json"
-      - "docs/task38-cuda-watchdog-phase22-scope.md"
-      - "docs/task38-physical-gpu-equivalence-phase21-scope.md"
-      - ".github/workflows/task38-gpu-contracts.yml"
-      - ".github/actions/task38-setup/action.yml"
-      - "scripts/task38_ci.py"
-      - "scripts/tests/test_task38_ci.py"
   push:
-    branches:
-      - main
-      - codex/issue-1038-amd-opencl-wiring-phase11
-      - codex/issue-1038-reconnect-foundation-phase15
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "apps/pulsedag-miner/**"
-      - "crates/pulsedag-core/**"
-      - "fixtures/pow/v2_2_10_official_vectors.json"
-      - "docs/task38-cuda-watchdog-phase22-scope.md"
-      - "docs/task38-physical-gpu-equivalence-phase21-scope.md"
-      - ".github/workflows/task38-gpu-contracts.yml"
-      - ".github/actions/task38-setup/action.yml"
-      - "scripts/task38_ci.py"
-      - "scripts/tests/test_task38_ci.py"
+    branches: [ci/eng03-task38-negative-probe-69aba695]
 
 permissions:
   contents: read
 
-concurrency:
-  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
-
 env:
-  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-  TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
+  CANDIDATE_SHA: 69aba695449630fe5059ab87f927a074f394d157
+  BASE_SHA: c32f6e1f39f71dd0103e1eb7cce3d75e22428ec4
+  TARGET_BRANCH: main
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  plan:
-    name: GPU contract selection
+  legacy:
+    name: 'legacy OpenCL · expected invalid vector failure'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
-      scopes: ${{ steps.select.outputs.scopes }}
-      jobs: ${{ steps.select.outputs.jobs }}
+      valid: ${{ steps.positive.outputs.valid }}
+      rejected: ${{ steps.negative.outputs.rejected }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Test GPU routing and failure handling
-        run: python3 -B scripts/tests/test_task38_ci.py
-      - name: Select affected software contracts
-        id: select
-        run: python3 -B scripts/task38_ci.py plan
-
-  accelerator-probes:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'accelerator-probes')
-    name: Scheduler and telemetry (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Accelerator scheduler unit contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'scheduler')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe
-      - name: Deterministic scheduler self-test
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'scheduler')
-        run: cargo run --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe -- --self-test
-      - name: Canonical nonce partition regression
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'scheduler')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner nonce_partitions_are_deterministic_disjoint_and_cover_domain
-      - name: Accelerator scheduler clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'scheduler')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe -- -D warnings
-      - name: Record software-only scheduler scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'scheduler')
+      - name: Confirm both immutable inputs
         run: |
-          echo "accelerator_scheduler_contract=PASS"
-          echo "canonical_nonce_partition_reuse=PASS"
-          echo "deterministic_worker_assignment=PASS"
-          echo "failed_worker_lane_redistribution=PASS"
-          echo "job_refresh_contract=PASS"
-          echo "physical_gpu_execution=NOT_CLAIMED"
-          echo "single_multi_gpu_correctness=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-      - name: Accelerator telemetry unit contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'telemetry')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-accelerator-telemetry-probe
-      - name: Deterministic telemetry self-test
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'telemetry')
-        run: cargo run --locked -p pulsedag-miner --bin pulsedag-accelerator-telemetry-probe -- --self-test
-      - name: Accelerator telemetry clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'telemetry')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-accelerator-telemetry-probe -- -D warnings
-      - name: Record software-only telemetry scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'telemetry')
-        run: |
-          echo "accelerator_telemetry_contract=PASS"
-          echo "canonical_device_order=PASS"
-          echo "per_device_accounting=PASS"
-          echo "aggregate_accounting=PASS"
-          echo "health_transition_accounting=PASS"
-          echo "overflow_fail_closed=PASS"
-          echo "physical_hashrate=NOT_CLAIMED"
-          echo "vendor_sensor_telemetry=NOT_CLAIMED"
-          echo "physical_gpu_execution=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  opencl-contracts:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'opencl-contracts')
-    name: OpenCL software contracts (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: OpenCL discovery unit contracts
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-discovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --lib opencl::tests
-      - name: CLI canonical OpenCL description contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-discovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --bin pulsedag-miner usage_describes_canonical_opencl_and_explicit_cuda_backends
-      - name: Preserve OpenCL driver software contract
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --test opencl_driver_launch_contract
-      - name: Strict Clippy for GPU feature
-        if: >-
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-devices') ||
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-discovery') ||
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-recovery') ||
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-wiring')
-        run: cargo clippy --locked -p pulsedag-miner --features gpu --all-targets -- -D warnings
-      - name: Audit discovery ABI and fail-closed semantics
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-discovery')
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          lib = Path("apps/pulsedag-miner/src/lib.rs").read_text()
-          start = lib.index('#[cfg(feature = "gpu")]\nmod opencl {')
-          end = lib.index('\npub fn miner_pow_preimage_bytes', start)
-          module = lib[start:end]
-
-          main = Path("apps/pulsedag-miner/src/main.rs").read_text()
-          usage_start = main.index("fn usage() -> &'static str {")
-          usage_end = main.index("\n}\n\nfn mining_backend", usage_start) + 2
-          usage = main[usage_start:usage_end]
-
-          required = [
-              'type ClBitfield = u64;',
-              'type ClDeviceType = ClBitfield;',
-              'unsafe extern "system" fn',
-              'opencl_driver_launch::OPENCL_LIBRARY_ENV',
-              'CL_DEVICE_NOT_FOUND',
-              'device_count_status_is_available(status)?',
-              'ensure_opencl_success(status, "clGetDeviceIDs(count)")?',
-          ]
-          for needle in required:
-              if needle not in module:
-                  raise SystemExit(f"missing discovery contract: {needle}")
-
-          if 'c_ulong' in module:
-              raise SystemExit('OpenCL discovery must not use platform-width c_ulong for cl_device_type')
-          if 'unsafe extern "C" fn' in module:
-              raise SystemExit('OpenCL discovery must use extern system ABI')
-          if 'OpenCL scaffold' in usage or 'not implemented yet' in usage:
-              raise SystemExit('CLI usage still contains stale OpenCL scaffold/not-implemented language')
-          if 'canonical OpenCL kHeavyHash backend' not in usage:
-              raise SystemExit('CLI usage does not describe canonical OpenCL backend')
-          PY
-          echo "amd_opencl_discovery_software_contract=PASS"
-          echo "amd_opencl_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-      - name: OpenCL multi-device unit contracts
-        if: >-
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-devices') ||
-          contains(fromJSON(needs.plan.outputs.scopes), 'opencl-recovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --lib opencl_backend::tests
-      - name: OpenCL device-list parser contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-devices')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --lib gpu_device_list_tests
-      - name: Audit multi-device fail-closed scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-devices')
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          lib = Path("apps/pulsedag-miner/src/lib.rs").read_text()
-          backend = Path("apps/pulsedag-miner/src/opencl_backend.rs").read_text()
-
-          required = [
-              (lib, 'PULSEDAG_MINER_GPU_DEVICES'),
-              (lib, 'selected_devices: Vec<OpenClDeviceSelection>'),
-              (lib, 'pub fn selected_devices(&self)'),
-              (backend, 'AcceleratorSchedule::build'),
-              (backend, 'partition.nonce_at'),
-              (backend, 'device_indices'),
-              (backend, 'reverify_accelerator_hash'),
-              (backend, 'duplicate device index'),
-          ]
-          for haystack, needle in required:
-              if needle not in haystack:
-                  raise SystemExit(f"missing Phase 13 software contract: {needle}")
-
-          if 'GPU_MINING_AMD_PASS=true' in lib or 'GPU_MINING_AMD_PASS=true' in backend:
-              raise SystemExit('Phase 13 must not claim AMD physical pass')
-          if 'GPU_MINING_NVIDIA_PASS=true' in lib or 'GPU_MINING_NVIDIA_PASS=true' in backend:
-              raise SystemExit('Phase 13 must not claim NVIDIA physical pass')
-          PY
-          echo "amd_opencl_homogeneous_multidevice_software=PASS"
-          echo "amd_opencl_multigpu_hardware=NOT_CLAIMED"
-          echo "mixed_vendor_runtime=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-      - name: Strict Clippy for OpenCL driver contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-runtime')
-        run: cargo clippy --locked -p pulsedag-miner --features gpu --test opencl_driver_launch_contract -- -D warnings
-      - name: Record software-only scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-runtime')
-        run: |
-          echo "amd_opencl_runtime_contract=PASS"
-          echo "amd_opencl_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-      - name: OpenCL software wiring unit tests
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-wiring')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu opencl_backend::tests
-      - name: Protocol nonce and target boundary contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-wiring')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --test protocol_nonce_target_boundaries
-      - name: Audit mandatory accelerator reverification
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-wiring')
-        run: |
-          set -euo pipefail
-          grep -q "reverify_accelerator_hash" apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q "compare_pow_hash_to_target" apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q "AcceleratorSchedule::build" apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q "partition.nonce_at" apps/pulsedag-miner/src/opencl_backend.rs
-          if grep -q "GPU_MINING_AMD_PASS=true" apps/pulsedag-miner/src/opencl_backend.rs; then
-            echo "::error::software-only wiring must not claim physical AMD PASS"
-            exit 1
-          fi
-          echo "amd_opencl_software_wiring=PASS"
-          echo "amd_opencl_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-      - name: Verify scheduler regression contracts
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-recovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --lib accelerator_scheduler_runtime::tests
-      - name: Audit OpenCL worker isolation and non-claims
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'opencl-recovery')
-        run: |
-          set -euo pipefail
-          grep -q 'AcceleratorSchedule::build' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'redistribute_failed_device' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'recover_unavailable_workers' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'mark_unavailable' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'failed_worker_is_isolated_replays_batch_and_recovers_next_job' apps/pulsedag-miner/src/opencl_backend.rs
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/opencl_backend.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/opencl_backend.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo 'opencl_worker_isolation_software=PASS'
-          echo 'opencl_worker_recovery_software=PASS'
-          echo 'physical_device_recovery=NOT_CLAIMED'
-          echo 'long_duration_soak=NOT_CLAIMED'
-          echo 'GPU_MINING_AMD_PASS=NOT_CLAIMED'
-          echo 'GPU_MINING_NVIDIA_PASS=NOT_CLAIMED'
-
-  amd-opencl-compile:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'amd-opencl-compile')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Bind OpenCL self-test vectors to canonical fixture
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "task38_candidate_sha=$CANDIDATE_SHA"
+      - name: Execute the original binding, compilation and host vector commands
+        id: positive
         run: |
           python3 - <<'PY'
           import json
@@ -358,15 +75,11 @@ jobs:
               )
           print(f"amd_opencl_fixture_binding={len(actual)}/{len(expected)} PASS")
           PY
-      - name: Compile OpenCL kernel source
-        run: |
           set -euo pipefail
           clang --version
           clang -x cl -cl-std=CL1.2 -Werror -fsyntax-only \
             apps/pulsedag-miner/opencl/kheavyhash.cl
           echo "amd_opencl_kernel_compile=PASS"
-      - name: Execute shared-math golden vectors without GPU hardware
-        run: |
           set -euo pipefail
           cc -std=c11 -O2 -Wall -Wextra -Werror \
             apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c \
@@ -374,956 +87,297 @@ jobs:
           /tmp/pulsedag-opencl-kheavyhash-selftest
           echo "amd_opencl_hardware_execution=NOT_CLAIMED"
           echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
+          echo 'valid=true' >> "$GITHUB_OUTPUT"
+      - name: Reject a single changed nonce in an isolated copy
+        id: negative
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/fixtures/pow" "$tmp/apps/pulsedag-miner/opencl"
+          cp fixtures/pow/v2_2_10_official_vectors.json "$tmp/fixtures/pow/"
+          cp apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c "$tmp/apps/pulsedag-miner/opencl/"
+          cd "$tmp"
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          f = Path("fixtures/pow/v2_2_10_official_vectors.json")
+          doc = json.loads(f.read_text())
+          doc["vectors"][0]["header"]["nonce"] ^= 1
+          f.write_text(json.dumps(doc))
+          PY
+          status=0
+          {
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import re
 
-  canonical-opencl-source:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'canonical-opencl-source')
-    name: canonical OpenCL source compile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+          fixture = json.loads(
+              Path("fixtures/pow/v2_2_10_official_vectors.json").read_text(encoding="utf-8")
+          )
+          source = Path(
+              "apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c"
+          ).read_text(encoding="utf-8")
+          matches = re.findall(
+              r'pd_check_vector\(\s*"([^"]+)"\s*,\s*"([0-9a-f]{64})"\s*,'
+              r'\s*PD_U64_C\((\d+)\)\s*,\s*"([0-9a-f]{64})"\s*\)',
+              source,
+              re.DOTALL,
+          )
+          actual = [(name, pre, int(nonce), final) for name, pre, nonce, final in matches]
+          expected = [
+              (
+                  vector["id"],
+                  vector["pre_pow_hash"],
+                  int(vector["header"]["nonce"]),
+                  vector["pow_hash"],
+              )
+              for vector in fixture["vectors"]
+          ]
+          if actual != expected:
+              raise SystemExit(
+                  f"OpenCL self-test vectors drifted from canonical fixture: "
+                  f"actual={actual!r} expected={expected!r}"
+              )
+          print(f"amd_opencl_fixture_binding={len(actual)}/{len(expected)} PASS")
+          PY
+          } > rejection.txt 2>&1 || status=$?
+          test "$status" -eq 1
+          grep -q '^OpenCL self-test vectors drifted from canonical fixture:' rejection.txt
+          echo 'rejected=true' >> "$GITHUB_OUTPUT"
+          echo 'ENG-03 negative fixture rejected exactly as expected'
+          exit "$status"
+
+  candidate:
+    name: 'candidate OpenCL · expected invalid vector failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      valid: ${{ steps.positive.outputs.valid }}
+      rejected: ${{ steps.negative.outputs.rejected }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
           persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Build exact runtime-concatenated OpenCL source
+      - name: Confirm both immutable inputs
         run: |
-          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "task38_candidate_sha=$CANDIDATE_SHA"
+      - name: Execute the original binding, compilation and host vector commands
+        id: positive
+        run: |
           python3 - <<'PY'
+          import json
           from pathlib import Path
+          import re
 
-          root = Path("apps/pulsedag-miner/opencl")
-          shared = (root / "kheavyhash_shared.h").read_text(encoding="utf-8")
-          matrix = (root / "kheavyhash_matrix.cl").read_text(encoding="utf-8")
-          hashing = (root / "kheavyhash.cl").read_text(encoding="utf-8")
-
-          def strip_shared_include(source: str) -> str:
-              return "\n".join(
-                  line for line in source.splitlines()
-                  if line.strip() != '#include "kheavyhash_shared.h"'
-              )
-
-          program = (
-              "#define PULSEDAG_OPENCL_EMBEDDED_SHARED 1\n"
-              + shared + "\n"
-              + strip_shared_include(matrix) + "\n"
-              + strip_shared_include(hashing) + "\n"
+          fixture = json.loads(
+              Path("fixtures/pow/v2_2_10_official_vectors.json").read_text(encoding="utf-8")
           )
-          Path("/tmp/pulsedag-task38-opencl-runtime.cl").write_text(program, encoding="utf-8")
+          source = Path(
+              "apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c"
+          ).read_text(encoding="utf-8")
+          matches = re.findall(
+              r'pd_check_vector\(\s*"([^"]+)"\s*,\s*"([0-9a-f]{64})"\s*,'
+              r'\s*PD_U64_C\((\d+)\)\s*,\s*"([0-9a-f]{64})"\s*\)',
+              source,
+              re.DOTALL,
+          )
+          actual = [(name, pre, int(nonce), final) for name, pre, nonce, final in matches]
+          expected = [
+              (
+                  vector["id"],
+                  vector["pre_pow_hash"],
+                  int(vector["header"]["nonce"]),
+                  vector["pow_hash"],
+              )
+              for vector in fixture["vectors"]
+          ]
+          if actual != expected:
+              raise SystemExit(
+                  f"OpenCL self-test vectors drifted from canonical fixture: "
+                  f"actual={actual!r} expected={expected!r}"
+              )
+          print(f"amd_opencl_fixture_binding={len(actual)}/{len(expected)} PASS")
           PY
-
-          grep -q "pulsedag_generate_matrix_kernel" /tmp/pulsedag-task38-opencl-runtime.cl
-          grep -q "pulsedag_kheavyhash_kernel" /tmp/pulsedag-task38-opencl-runtime.cl
-          if grep -q '#include "kheavyhash_shared.h"' /tmp/pulsedag-task38-opencl-runtime.cl; then
-            echo "::error::runtime-concatenated source still contains unresolved shared include"
-            exit 1
-          fi
-      - name: Compile exact OpenCL 1.2 program
-        run: |
           set -euo pipefail
           clang --version
-          clang -x cl -cl-std=CL1.2 -Dcl_khr_fp64=1 -Werror -fsyntax-only \
-            /tmp/pulsedag-task38-opencl-runtime.cl
-          echo "amd_opencl_runtime_program_compile=PASS"
-          echo "amd_opencl_fp64_rank_contract=PASS"
-          echo "amd_opencl_hardware_execution=NOT_CLAIMED"
-      - name: Preserve canonical matrix vector
-        run: |
-          set -euo pipefail
-          cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unknown-pragmas \
-            apps/pulsedag-miner/opencl/kheavyhash_matrix_host_self_test.c \
-            -lm -o /tmp/pulsedag-opencl-matrix-selftest
-          /tmp/pulsedag-opencl-matrix-selftest
-      - name: Preserve canonical shared-math vectors
-        run: |
+          clang -x cl -cl-std=CL1.2 -Werror -fsyntax-only \
+            apps/pulsedag-miner/opencl/kheavyhash.cl
+          echo "amd_opencl_kernel_compile=PASS"
           set -euo pipefail
           cc -std=c11 -O2 -Wall -Wextra -Werror \
             apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c \
             -lm -o /tmp/pulsedag-opencl-kheavyhash-selftest
           /tmp/pulsedag-opencl-kheavyhash-selftest
+          echo "amd_opencl_hardware_execution=NOT_CLAIMED"
           echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  canonical-vector-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'canonical-vector-contract')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Canonical pre-PoW and kHeavyHash vectors
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-core --test pow_v2_2_10_vectors
-
-  software-wiring-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'software-wiring-contract')
-    name: software-wiring-contract (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Standalone miner default compatibility
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-miner
-      - name: Standalone miner OpenCL scaffold compatibility
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --bin pulsedag-miner
-      - name: Explicit CUDA backend wiring and fake-launcher regressions
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-miner
-      - name: Legacy-v1 and activated-v2 canonical protocol mining regressions
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner protocol_backend::tests
-      - name: Canonical accelerator re-verification regressions
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner protocol_pow::tests
-      - name: Standalone miner default Clippy
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-miner -- -D warnings
-      - name: Standalone miner OpenCL scaffold Clippy
-        run: cargo clippy --locked -p pulsedag-miner --features gpu --bin pulsedag-miner -- -D warnings
-      - name: Standalone miner CUDA wiring Clippy
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --bin pulsedag-miner -- -D warnings
-      - name: Record software-only scope
+          echo 'valid=true' >> "$GITHUB_OUTPUT"
+      - name: Reject a single changed nonce in an isolated copy
+        id: negative
         run: |
-          echo "cuda_backend_cli_wiring=PASS"
-          echo "cuda_backend_device_selection_contract=PASS"
-          echo "cuda_backend_homogeneous_multidevice_software=PASS"
-          echo "cuda_backend_fail_closed_no_cpu_fallback=PASS"
-          echo "cuda_backend_canonical_reverification=PASS"
-          echo "legacy_v1_protocol_path=PASS"
-          echo "activated_v2_protocol_path=PASS"
-          echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-          echo "amd_gpu_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  cuda-workers:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cuda-workers')
-    name: CUDA multi-device and recovery (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 70
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: CUDA backend multi-device contracts
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-miner cuda_backend::tests
-      - name: Accelerator scheduler mixed-inventory foundation
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-devices')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe
-      - name: Preserve canonical protocol partition regressions
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-devices')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner protocol_backend::tests
-      - name: Strict CUDA Clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-devices')
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --bin pulsedag-miner -- -D warnings
-      - name: Audit Phase 18 scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-devices')
-        run: |
-          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/fixtures/pow" "$tmp/apps/pulsedag-miner/opencl"
+          cp fixtures/pow/v2_2_10_official_vectors.json "$tmp/fixtures/pow/"
+          cp apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c "$tmp/apps/pulsedag-miner/opencl/"
+          cd "$tmp"
           python3 - <<'PY'
           from pathlib import Path
-
-          main = Path("apps/pulsedag-miner/src/main.rs").read_text()
-          cuda = Path("apps/pulsedag-miner/src/cuda_backend.rs").read_text()
-
-          required = [
-              (main, "PULSEDAG_MINER_CUDA_DEVICES"),
-              (main, "CudaBackendConfig::for_devices"),
-              (cuda, "device_indices: Vec<usize>"),
-              (cuda, "AcceleratorSchedule::build"),
-              (cuda, "partition.nonce_at"),
-              (cuda, "lane.owner.device_index"),
-              (cuda, "reverify_accelerator_hash"),
-              (cuda, "duplicate indices"),
-          ]
-          for haystack, needle in required:
-              if needle not in haystack:
-                  raise SystemExit(f"missing Phase 18 software contract: {needle}")
-
-          if "GPU_MINING_NVIDIA_PASS=true" in main or "GPU_MINING_NVIDIA_PASS=true" in cuda:
-              raise SystemExit("Phase 18 must not claim NVIDIA physical pass")
-          if "GPU_MINING_AMD_PASS=true" in main or "GPU_MINING_AMD_PASS=true" in cuda:
-              raise SystemExit("Phase 18 must not claim AMD physical pass")
+          import json
+          f = Path("fixtures/pow/v2_2_10_official_vectors.json")
+          doc = json.loads(f.read_text())
+          doc["vectors"][0]["header"]["nonce"] ^= 1
+          f.write_text(json.dumps(doc))
           PY
-          echo "cuda_homogeneous_multidevice_software=PASS"
-          echo "canonical_nonce_partition_reuse=PASS"
-          echo "cuda_multigpu_hardware_correctness=NOT_CLAIMED"
-          echo "cuda_worker_recovery=NOT_CLAIMED"
-          echo "mixed_vendor_runtime=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-      - name: Preserve scheduler regression contracts
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-miner accelerator_scheduler::tests
-      - name: Build deterministic CUDA Driver API shim
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery') && runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          g++ -std=c++17 -O2 -fPIC -shared \
-            apps/pulsedag-miner/tests/support/mock_cuda_driver.cpp \
-            -o /tmp/libcuda-pulsedag-mock.so
-          test -s /tmp/libcuda-pulsedag-mock.so
-      - name: Preserve CUDA driver contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery') && runner.os == 'Linux'
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract
-      - name: Preserve CUDA driver host contract on Windows
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery') && runner.os == 'Windows'
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe
-      - name: Preserve mixed CUDA+OpenCL runtime
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner heterogeneous_backend::tests
-      - name: Strict CUDA Clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery')
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --all-targets -- -D warnings
-      - name: Strict mixed-feature Clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery')
-        run: cargo clippy --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner -- -D warnings
-      - name: Audit CUDA worker isolation and non-claims
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-recovery')
-        run: |
-          set -euo pipefail
-          grep -q 'CudaWorkerHealth' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'recover_unavailable_workers' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'CUDA_RECOVERY_PROBE_PRE_POW_HASH' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'probe(module_image, device_index, block_size)' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'redistribute_failed_device' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'mark_unavailable' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'failed_cuda_worker_is_isolated_replays_batch_and_recovers_next_job' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'unavailable_cuda_worker_stays_isolated_when_probe_still_fails' apps/pulsedag-miner/src/cuda_backend.rs
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/cuda_backend.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/cuda_backend.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo 'cuda_worker_isolation_software=PASS'
-          echo 'cuda_worker_recovery_software=PASS'
-          echo 'canonical_nonce_partition_preserved=PASS'
-          echo 'physical_cuda_device_recovery=NOT_CLAIMED'
-          echo 'watchdog_timeout_enforcement=NOT_CLAIMED'
-          echo 'long_duration_soak=NOT_CLAIMED'
-          echo 'GPU_MINING_NVIDIA_PASS=NOT_CLAIMED'
-          echo 'GPU_MINING_AMD_PASS=NOT_CLAIMED'
-
-  cuda-watchdog-software-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cuda-watchdog-software-contract')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Build deterministic CUDA Driver shim
-        run: |
-          set -euo pipefail
-          g++ -std=c++17 -O2 -fPIC -shared \
-            apps/pulsedag-miner/tests/support/mock_cuda_driver.cpp \
-            -o /tmp/libcuda-pulsedag-mock.so
-          test -s /tmp/libcuda-pulsedag-mock.so
-      - name: Watchdog expires on persistent NOT_READY
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_EVENT_ALWAYS_NOT_READY: "1"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract cuda_driver_watchdog_times_out_on_persistently_not_ready_event
-      - name: Failed timeout teardown retains CUDA Driver library
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_EVENT_ALWAYS_NOT_READY: "1"
-          PULSEDAG_TEST_CUDA_FAIL_CTX_DESTROY: "1"
-          PULSEDAG_TEST_CUDA_UNLOAD_MARKER: "/tmp/pulsedag-cuda-driver-unloaded"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract cuda_driver_watchdog_reports_context_teardown_failure
-      - name: Post-submit event failure uses context teardown path
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_FAIL_EVENT_RECORD: "1"
-          PULSEDAG_TEST_CUDA_FAIL_CTX_DESTROY: "1"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract cuda_driver_post_submit_event_failure_uses_context_teardown_path
-      - name: Preserve worker isolation and deterministic replay
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-miner failed_cuda_worker_is_isolated_replays_batch_and_recovers_next_job
-      - name: OpenCL watchdog poll contracts
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib watchdog_tests
-      - name: OpenCL recovery requires launch capability
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib failed_worker_is_isolated_replays_batch_and_recovers_next_job
-      - name: OpenCL persistent recovery failure stays quarantined
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib failed_opencl_worker_stays_quarantined_when_capability_probe_fails
-      - name: Mixed-vendor failed batch replay
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner mixed_runtime_replays_failed_device_batch_on_survivor_without_nonce_loss
-      - name: Mixed-vendor no-survivor fail-closed regression
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner mixed_runtime_fails_closed_when_no_healthy_device_remains
-      - name: Mixed-vendor replacement batch-size regression
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner mixed_runtime_rebatches_failed_range_for_smaller_replacement_device
-      - name: Mixed-vendor persistent quarantine and recovery probe
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner mixed_runtime_failed_device
-      - name: Strict CUDA and mixed Clippy
-        run: cargo clippy --locked -p pulsedag-miner --features gpu,cuda --lib --bin pulsedag-miner --test cuda_driver_launch_contract -- -D warnings
-      - name: Audit watchdog structure
-        run: |
-          set -euo pipefail
-          grep -q 'cuEventQuery' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'CUDA_ERROR_NOT_READY' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'launch_kheavyhash_batch_with_timeout' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'PULSEDAG_MINER_CUDA_WATCHDOG_MS' apps/pulsedag-miner/src/main.rs
-          grep -q 'PULSEDAG_MINER_OPENCL_WATCHDOG_MS' apps/pulsedag-miner/src/main.rs
-          grep -q 'clGetEventInfo' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'CL_EVENT_COMMAND_EXECUTION_STATUS' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'clFlush' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'retain_library_for_process_lifetime' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'opencl_runtime_must_outlive_call' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'OPENCL_RECOVERY_PROBE_PRE_POW_HASH' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'failed_opencl_worker_stays_quarantined_when_capability_probe_fails' apps/pulsedag-miner/src/opencl_backend.rs
-          grep -q 'clEnqueueNDRangeKernel(kheavyhash) returned a null completion event' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          grep -q 'CL_TRUE' apps/pulsedag-miner/src/opencl_driver_launch.rs
-          if grep -q 'cl_finish' apps/pulsedag-miner/src/opencl_driver_launch.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          grep -q 'LaunchExecution::TimedOut' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'LaunchExecution::FailedAfterSubmission' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'retain_library_for_process_lifetime' apps/pulsedag-miner/src/cuda_driver_launch.rs
-          grep -q 'PULSEDAG_TEST_CUDA_UNLOAD_MARKER' apps/pulsedag-miner/tests/support/mock_cuda_driver.cpp
-          if grep -q 'cu_ctx_synchronize' apps/pulsedag-miner/src/cuda_driver_launch.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo "cuda_watchdog_deadline_detection_software=PASS"
-          echo "opencl_watchdog_deadline_detection_software=PASS"
-          echo "cuda_timeout_context_teardown_path=PASS"
-          echo "cuda_failed_teardown_library_lifetime=PASS"
-          echo "cuda_homogeneous_failure_quarantine_replay_regression=PASS"
-          grep -q 'redistribute_failed_device' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          grep -q 'mixed_runtime_replays_failed_device_batch_on_survivor_without_nonce_loss' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          grep -q 'mixed_runtime_fails_closed_when_no_healthy_device_remains' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          grep -q 'mixed_runtime_rebatches_failed_range_for_smaller_replacement_device' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          grep -q 'probe_mixed_runtime_device' apps/pulsedag-miner/src/cuda_backend.rs
-          grep -q 'mixed_runtime_failed_device_requires_probe_before_next_job_recovery' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          grep -q 'mixed_runtime_failed_device_stays_quarantined_when_probe_fails' apps/pulsedag-miner/src/heterogeneous_backend.rs
-          echo "mixed_vendor_in_job_failure_redistribution=PASS"
-          echo "mixed_vendor_persistent_quarantine_recovery_software=PASS"
-          echo "hard_context_teardown_deadline=NOT_CLAIMED"
-          echo "physical_hung_kernel_reset=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  cross-platform-watchdog-build:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cross-platform-watchdog-build')
-    name: accelerator watchdog build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          format: "false"
-      - name: Compile accelerator watchdog surfaces
-        run: cargo check --locked -p pulsedag-miner --features gpu,cuda --lib --bin pulsedag-miner --test cuda_driver_launch_contract
-      - name: OpenCL hardware-free watchdog polling
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib watchdog_tests
-      - name: CUDA timeout validation is hardware-free
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib zero_watchdog_timeout_fails_before_loading_cuda
-
-  task38-gpu-nonce-partition:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'task38-gpu-nonce-partition')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Miner tests default backend
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner
-      - name: Miner tests GPU feature
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu
-      - name: Miner clippy default backend
-        run: cargo clippy --locked -p pulsedag-miner --all-targets -- -D warnings -A clippy::uninlined-format-args
-      - name: Miner clippy GPU feature
-        run: cargo clippy --locked -p pulsedag-miner --all-targets --features gpu -- -D warnings -A clippy::uninlined-format-args
-
-  loopback-transport:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'loopback-transport')
-    name: loopback transport / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          cache: "false"
-      - name: Phase 17 loopback transport acceptance default
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner tests::phase17_loopback_template_disconnect_recovery_has_exact_reconnect_semantics -- --exact
-      - name: Phase 17 loopback transport acceptance OpenCL feature
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu tests::phase17_loopback_template_disconnect_recovery_has_exact_reconnect_semantics -- --exact
-      - name: Phase 17 loopback transport acceptance CUDA feature
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda tests::phase17_loopback_template_disconnect_recovery_has_exact_reconnect_semantics -- --exact
-      - name: Existing stale/finality fresh-work regressions
-        run: |
-          set -euo pipefail
-          python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner tests::accelerator_loop_stale_and_finality_outcomes_do_not_fake_reconnect -- --exact
-          python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner tests::task29_unresolved_finality_refreshes_work_without_resubmit -- --exact
-          python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner tests::stale_loop_mode_refreshes_work_after_stale -- --exact
-      - name: Strict Clippy default
-        run: cargo clippy --locked -p pulsedag-miner --all-targets -- -D warnings
-      - name: Strict Clippy OpenCL
-        run: cargo clippy --locked -p pulsedag-miner --all-targets --features gpu -- -D warnings
-      - name: Strict Clippy CUDA
-        run: cargo clippy --locked -p pulsedag-miner --all-targets --features cuda -- -D warnings
-      - name: Audit Phase 17 claim boundary
-        run: |
-          set -euo pipefail
-          grep -q 'POST /mining/template ' apps/pulsedag-miner/src/main.rs
-          grep -q 'TemplateLoopbackStep::Disconnect' apps/pulsedag-miner/src/main.rs
-          grep -q 'TemplateLoopbackStep::HttpStatus(503)' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::Reconnect' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::JobRefresh' apps/pulsedag-miner/src/main.rs
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/main.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/main.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-
-  mixed-vendor-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'mixed-vendor-contract')
-    name: Mixed CUDA+OpenCL software contract / ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-24.04
-          - name: windows-x86_64
-            os: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Mixed-vendor deterministic scheduler contract
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner heterogeneous_backend::tests
-      - name: Preserve CUDA backend contracts
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner cuda_backend::tests
-      - name: Preserve OpenCL runtime contracts
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --lib opencl_backend::tests
-      - name: Preserve accelerator scheduler contract
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe
-      - name: Strict mixed-feature Clippy
-        run: cargo clippy --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner -- -D warnings
-      - name: Audit Phase 19 scope
-        run: |
-          set -euo pipefail
+          status=0
+          {
           python3 - <<'PY'
+          import json
           from pathlib import Path
+          import re
 
-          main = Path("apps/pulsedag-miner/src/main.rs").read_text()
-          mixed = Path("apps/pulsedag-miner/src/heterogeneous_backend.rs").read_text()
-
-          required = [
-              (main, 'BackendKind::Mixed'),
-              (main, 'mixed_mining_backend'),
-              (main, 'PULSEDAG_MINER_CUDA_DEVICES'),
-              (main, 'PULSEDAG_MINER_GPU_DEVICES'),
-              (mixed, 'AcceleratorSchedule::build'),
-              (mixed, 'AcceleratorBackendKind::Cuda'),
-              (mixed, 'AcceleratorBackendKind::OpenCl'),
-              (mixed, 'partition.nonce_at'),
-              (mixed, 'reverify_accelerator_hash'),
+          fixture = json.loads(
+              Path("fixtures/pow/v2_2_10_official_vectors.json").read_text(encoding="utf-8")
+          )
+          source = Path(
+              "apps/pulsedag-miner/opencl/kheavyhash_host_self_test.c"
+          ).read_text(encoding="utf-8")
+          matches = re.findall(
+              r'pd_check_vector\(\s*"([^"]+)"\s*,\s*"([0-9a-f]{64})"\s*,'
+              r'\s*PD_U64_C\((\d+)\)\s*,\s*"([0-9a-f]{64})"\s*\)',
+              source,
+              re.DOTALL,
+          )
+          actual = [(name, pre, int(nonce), final) for name, pre, nonce, final in matches]
+          expected = [
+              (
+                  vector["id"],
+                  vector["pre_pow_hash"],
+                  int(vector["header"]["nonce"]),
+                  vector["pow_hash"],
+              )
+              for vector in fixture["vectors"]
           ]
-          for haystack, needle in required:
-              if needle not in haystack:
-                  raise SystemExit(f"missing Phase 19 software contract: {needle}")
-
-          if "GPU_MINING_NVIDIA_PASS=true" in main or "GPU_MINING_NVIDIA_PASS=true" in mixed:
-              raise SystemExit("Phase 19 must not claim NVIDIA physical pass")
-          if "GPU_MINING_AMD_PASS=true" in main or "GPU_MINING_AMD_PASS=true" in mixed:
-              raise SystemExit("Phase 19 must not claim AMD physical pass")
+          if actual != expected:
+              raise SystemExit(
+                  f"OpenCL self-test vectors drifted from canonical fixture: "
+                  f"actual={actual!r} expected={expected!r}"
+              )
+          print(f"amd_opencl_fixture_binding={len(actual)}/{len(expected)} PASS")
           PY
-          echo "mixed_cuda_opencl_software_runtime=PASS"
-          echo "heterogeneous_schedule=PASS"
-          echo "canonical_nonce_partition_reuse=PASS"
-          echo "mixed_vendor_hardware_execution=NOT_CLAIMED"
-          echo "per_device_recovery_watchdog=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
+          } > rejection.txt 2>&1 || status=$?
+          test "$status" -eq 1
+          grep -q '^OpenCL self-test vectors drifted from canonical fixture:' rejection.txt
+          echo 'rejected=true' >> "$GITHUB_OUTPUT"
+          echo 'ENG-03 negative fixture rejected exactly as expected'
+          exit "$status"
 
-  nonce-target-boundary-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'nonce-target-boundary-contract')
-    name: nonce-target-boundary-contract (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Core nonce and target boundaries
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-core --test pow_nonce_target_boundaries
-      - name: Miner protocol nonce and target boundaries
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --test protocol_nonce_target_boundaries
-      - name: Core boundary test clippy
-        run: cargo clippy --locked -p pulsedag-core --test pow_nonce_target_boundaries -- -D warnings
-      - name: Miner boundary test clippy
-        run: cargo clippy --locked -p pulsedag-miner --test protocol_nonce_target_boundaries -- -D warnings
-      - name: Record software-only boundary scope
-        run: |
-          echo "nonce_target_boundary_contract=PASS"
-          echo "canonical_target_inclusive_comparison=PASS"
-          echo "compact_target_extremes=PASS"
-          echo "nonce_u64_edges=PASS"
-          echo "protocol_boundary_parity=PASS"
-          echo "accelerator_result_reverification=PASS"
-          echo "physical_gpu_execution=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  cuda-driver-launch-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cuda-driver-launch-contract')
+  peerA:
+    name: Probe cancellation A
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 2
+    concurrency:
+      group: task38-private-probe-${{ github.run_id }}-${{ github.run_attempt }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: All-zero Xoshiro seed fails before CUDA runtime loading
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/definitely/not-present/libcuda-pulsedag.so"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --lib all_zero_pre_pow_hash_fails_before_loading_cuda
-      - name: Build deterministic CUDA Driver API shim
-        run: |
-          set -euo pipefail
-          g++ -std=c++17 -O2 -fPIC -shared \
-            apps/pulsedag-miner/tests/support/mock_cuda_driver.cpp \
-            -o /tmp/libcuda-pulsedag-mock.so
-          test -s /tmp/libcuda-pulsedag-mock.so
-      - name: CUDA diagnostic allocation cleanup failure is fail-closed
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_FAIL_MEM_FREE: "1"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe smoke_mem_free_failure_is_reported
-      - name: CUDA diagnostic module cleanup failure is fail-closed
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_FAIL_MODULE_UNLOAD: "1"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe smoke_module_unload_failure_is_reported
-      - name: CUDA diagnostic context cleanup failure remains fail-closed
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-          PULSEDAG_TEST_CUDA_FAIL_CTX_DESTROY: "1"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe smoke_context_destroy_failure_is_reported
-      - name: CUDA Driver launch matches canonical legacy and v2 PoW
-        env:
-          PULSEDAG_CUDA_DRIVER_LIBRARY: "/tmp/libcuda-pulsedag-mock.so"
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract
-      - name: Canonical accelerator re-verification regression
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner accelerator_hash_requires_exact_canonical_match
-      - name: CUDA launch contract clippy
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --test cuda_driver_launch_contract -- -D warnings
-      - name: Miner library clippy
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --lib -- -D warnings
-      - name: Record software launch contract scope
-        run: |
-          echo "cuda_driver_api_host_orchestration=PASS"
-          echo "cuda_driver_matrix_launch_contract=PASS"
-          echo "cuda_driver_hash_launch_contract=PASS"
-          echo "cuda_driver_legacy_v1_canonical_reverification=PASS"
-          echo "cuda_driver_activated_v2_canonical_reverification=PASS"
-          echo "cuda_diagnostic_cleanup_fail_closed=PASS"
-          echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
+      - name: Hold only the dedicated test slot briefly
+        run: sleep 8
 
-  cuda-ptx-contracts:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cuda-ptx-contracts')
+  peerB:
+    name: Probe cancellation B
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 2
+    concurrency:
+      group: task38-private-probe-${{ github.run_id }}-${{ github.run_attempt }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Compile launch wrapper, compare matrix generators, and emit PTX
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${PWD}:/work" \
-            -w /work \
-            nvidia/cuda:12.9.2-devel-ubuntu24.04 \
-            bash -lc '
-              set -euo pipefail
-              nvcc --version
-              nvcc -std=c++17 -O2 -arch=sm_60 \
-                -DPULSEDAG_CUDA_LAUNCH_SELF_TEST \
-                apps/pulsedag-miner/cuda/kheavyhash_launch.cu \
-                -o /tmp/pulsedag-kheavyhash-launch-selftest
-              /tmp/pulsedag-kheavyhash-launch-selftest
-              nvcc -std=c++17 -O2 -arch=sm_60 --ptx \
-                apps/pulsedag-miner/cuda/kheavyhash_launch.cu \
-                -o /tmp/pulsedag-kheavyhash-launch.ptx
-              test -s /tmp/pulsedag-kheavyhash-launch.ptx
-              grep -q "pulsedag_generate_matrix_kernel" /tmp/pulsedag-kheavyhash-launch.ptx
-              grep -q "pulsedag_kheavyhash_kernel" /tmp/pulsedag-kheavyhash-launch.ptx
-              echo "nvidia_cuda_launch_wrapper_compile=PASS"
-              echo "nvidia_cuda_matrix_generator_equivalence=PASS"
-              echo "nvidia_cuda_launch_ptx_symbols=PASS"
-              echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-            '
-      - name: Compile smoke kernel to PTX and verify exported entry
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${PWD}:/work" \
-            -w /work \
-            nvidia/cuda:12.9.2-devel-ubuntu24.04 \
-            bash -lc '
-              set -euo pipefail
-              nvcc --version
-              nvcc -std=c++17 -O2 -ptx -arch=sm_60 \
-                apps/pulsedag-miner/cuda/runtime_smoke.cu \
-                -o /tmp/pulsedag-cuda-runtime-smoke.ptx
-              test -s /tmp/pulsedag-cuda-runtime-smoke.ptx
-              grep -q "pulsedag_cuda_runtime_smoke_kernel" \
-                /tmp/pulsedag-cuda-runtime-smoke.ptx
-              echo "cuda_smoke_ptx_module=PASS"
-              echo "cuda_driver_kernel_launch=NOT_EXECUTED_NO_GPU_RUNNER"
-              echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-            '
+      - name: Hold only the dedicated test slot briefly
+        run: sleep 8
 
-  cuda-runtime-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'cuda-runtime-contract')
-    name: CUDA runtime and launch (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: CUDA Driver launch contract unit tests
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe
-      - name: CUDA Driver launch deterministic self-test
-        run: cargo run --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe -- --self-test
-      - name: CUDA Driver launch contract clippy
-        run: cargo clippy --locked -p pulsedag-miner --features cuda --bin pulsedag-cuda-probe -- -D warnings
-      - name: Record software-only launch scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-driver')
-        run: |
-          echo "cuda_driver_context_module_memory_launch_path=COMPILES"
-          echo "cuda_driver_h2d_d2h_contract=COMPILES"
-          echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-          echo "nvidia_cuda_kheavyhash_equivalence=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-      - name: Record phase-3 scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'cuda-runtime')
-        run: |
-          echo "nvidia_cuda_runtime_discovery_contract=PASS"
-          echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-          echo "nvidia_cuda_mining_equivalence=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-
-  nvidia-cuda-compile:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'nvidia-cuda-compile')
+  omitted:
+    name: Deliberately skipped test dependency
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Compile CUDA kernel and execute shared-math golden vectors
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${PWD}:/work" \
-            -w /work \
-            nvidia/cuda:12.9.2-devel-ubuntu24.04 \
-            bash -lc '
-              set -euo pipefail
-              nvcc --version
-              nvcc -std=c++17 -O2 \
-                -DPULSEDAG_CUDA_HOST_SELF_TEST \
-                apps/pulsedag-miner/cuda/kheavyhash.cu \
-                -o /tmp/pulsedag-kheavyhash-selftest
-              /tmp/pulsedag-kheavyhash-selftest
-              nvcc -std=c++17 -O2 -arch=sm_60 \
-                -c apps/pulsedag-miner/cuda/kheavyhash.cu \
-                -o /tmp/pulsedag-kheavyhash.o
-              test -s /tmp/pulsedag-kheavyhash.o
-              echo "nvidia_cuda_kernel_compile=PASS"
-              echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-            '
+      - run: exit 1
 
-  canonical-protocol-search-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'canonical-protocol-search-contract')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: CUDA protocol partition and canonical re-verification tests
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --test cuda_protocol_contract
-      - name: CUDA protocol contract clippy
-        run: cargo clippy --locked -p pulsedag-miner --test cuda_protocol_contract -- -D warnings
-      - name: Record software-contract scope
-        run: |
-          echo "cuda_protocol_nonce_partition_contract=PASS"
-          echo "cuda_protocol_target_search_contract=PASS"
-          echo "cuda_candidate_canonical_reverification=PASS"
-          echo "cuda_runtime_kernel_launch=NOT_CLAIMED"
-          echo "nvidia_cuda_hardware_execution=NOT_CLAIMED"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-
-  physical-equivalence-probe-software-contract:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'physical-equivalence-probe-software-contract')
-    name: physical equivalence probe software contract (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Probe unit contracts
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-gpu-equivalence-probe
-      - name: Probe CLI help is hardware-free
-        run: cargo run --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-gpu-equivalence-probe -- --help
-      - name: Strict probe Clippy
-        run: cargo clippy --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-gpu-equivalence-probe -- -D warnings
-      - name: Preserve existing mixed runtime regressions
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu,cuda --bin pulsedag-miner heterogeneous_backend::tests
-      - name: Audit physical-evidence guardrails
-        run: |
-          set -euo pipefail
-          grep -q 'PULSEDAG_CUDA_DRIVER_LIBRARY' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'PULSEDAG_OPENCL_LIBRARY' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'require-amd-opencl' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'describe_opencl_gpu' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'legacy_v1' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'activated_v2' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'u64::MAX' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'reverify_accelerator_hash' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          grep -q 'physical_gpu_equivalence_probe=PASS.*GPU_MINING_NVIDIA_PASS=NOT_CLAIMED.*GPU_MINING_AMD_PASS=NOT_CLAIMED' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs
-          if grep -q 'physical_gpu_equivalence_probe=PASS.*GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'physical_gpu_equivalence_probe=PASS.*GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/bin/pulsedag_gpu_equivalence_probe.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo "physical_probe_software_contract=PASS"
-          echo "physical_gpu_execution=NOT_RUN_IN_CI"
-          echo "GPU_MINING_NVIDIA_PASS=NOT_CLAIMED"
-          echo "GPU_MINING_AMD_PASS=NOT_CLAIMED"
-
-  reconnect-contracts:
-    needs: plan
-    if: contains(fromJSON(needs.plan.outputs.jobs), 'reconnect-contracts')
-    name: Accelerator reconnect (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-      - name: Reconnect controller unit contract
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-foundation')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-accelerator-reconnect-probe
-      - name: Reconnect controller deterministic self-test
-        run: cargo run --locked -p pulsedag-miner --bin pulsedag-accelerator-reconnect-probe -- --self-test
-      - name: Existing scheduler regression contract
-        run: cargo run --locked -p pulsedag-miner --bin pulsedag-accelerator-scheduler-probe -- --self-test
-      - name: Canonical nonce partition regression
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-foundation')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner nonce_partitions_are_deterministic_disjoint_and_cover_domain
-      - name: Reconnect controller strict Clippy
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-foundation')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-accelerator-reconnect-probe -- -D warnings
-      - name: Audit software-only scope
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-foundation')
-        run: |
-          set -euo pipefail
-          grep -q 'AcceleratorControlTransition::Reconnect' apps/pulsedag-miner/src/accelerator_reconnect.rs
-          grep -q 'AcceleratorControlTransition::JobRefresh' apps/pulsedag-miner/src/accelerator_reconnect.rs
-          grep -q 'redistribute_failed_device' apps/pulsedag-miner/src/accelerator_reconnect.rs
-          grep -q 'complete_lane(stale_before_reconnect).is_err' apps/pulsedag-miner/src/accelerator_reconnect.rs
-          grep -q 'miner_loop_integration=NOT_CLAIMED' apps/pulsedag-miner/src/bin/pulsedag-accelerator-reconnect-probe.rs
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/accelerator_reconnect.rs apps/pulsedag-miner/src/bin/pulsedag-accelerator-reconnect-probe.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/accelerator_reconnect.rs apps/pulsedag-miner/src/bin/pulsedag-accelerator-reconnect-probe.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo 'accelerator_reconnect_foundation=PASS'
-          echo 'miner_loop_integration=NOT_CLAIMED'
-          echo 'network_transport_execution=NOT_CLAIMED'
-          echo 'physical_gpu_execution=NOT_CLAIMED'
-          echo 'GPU_MINING_AMD_PASS=NOT_CLAIMED'
-          echo 'GPU_MINING_NVIDIA_PASS=NOT_CLAIMED'
-      - name: Runtime loop control tests default
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --bin pulsedag-miner accelerator_loop_
-      - name: Runtime loop control tests OpenCL feature
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features gpu --bin pulsedag-miner accelerator_loop_
-      - name: Runtime loop control tests CUDA feature
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: python scripts/task38_ci.py check cargo test --locked -p pulsedag-miner --features cuda --bin pulsedag-miner accelerator_loop_
-      - name: Standalone miner strict Clippy default
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-miner -- -D warnings
-      - name: Standalone miner strict Clippy OpenCL
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-miner --features gpu -- -D warnings
-      - name: Standalone miner strict Clippy CUDA
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: cargo clippy --locked -p pulsedag-miner --bin pulsedag-miner --features cuda -- -D warnings
-      - name: Audit runtime integration and claim boundary
-        if: contains(fromJSON(needs.plan.outputs.scopes), 'reconnect-runtime')
-        run: |
-          set -euo pipefail
-          grep -q 'AcceleratorReconnectController' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::JobRefresh' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::Reconnect' apps/pulsedag-miner/src/main.rs
-          grep -q 'note_template_transport_failure' apps/pulsedag-miner/src/main.rs
-          grep -q 'validate_job_identity' apps/pulsedag-miner/src/main.rs
-          grep -q 'stale accelerator runtime job identity' apps/pulsedag-miner/src/main.rs
-          grep -q 'redistribute_failed_device' apps/pulsedag-miner/src/accelerator_reconnect.rs
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/accelerator_reconnect.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/accelerator_reconnect.rs; then
-            echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
-            exit 1
-          fi
-          echo 'reconnect_job_refresh_runtime_integration=PASS'
-          echo 'stale_generation_submit_guard=PASS'
-          echo 'physical_nvidia_execution=NOT_CLAIMED'
-          echo 'physical_amd_execution=NOT_CLAIMED'
-          echo 'physical_device_recovery_soak=NOT_CLAIMED'
-          echo 'GPU_MINING_NVIDIA_PASS=NOT_CLAIMED'
-          echo 'GPU_MINING_AMD_PASS=NOT_CLAIMED'
-
-  gpu-contracts:
-    name: GPU software contracts
+  check:
+    name: Inspect native outcomes and replay the GPU gate
     if: always()
-    needs:
-      - plan
-      - accelerator-probes
-      - opencl-contracts
-      - amd-opencl-compile
-      - canonical-opencl-source
-      - canonical-vector-contract
-      - software-wiring-contract
-      - cuda-workers
-      - cuda-watchdog-software-contract
-      - cross-platform-watchdog-build
-      - task38-gpu-nonce-partition
-      - loopback-transport
-      - mixed-vendor-contract
-      - nonce-target-boundary-contract
-      - cuda-driver-launch-contract
-      - cuda-ptx-contracts
-      - cuda-runtime-contract
-      - nvidia-cuda-compile
-      - canonical-protocol-search-contract
-      - physical-equivalence-probe-software-contract
-      - reconnect-contracts
+    needs: [legacy, candidate, peerA, peerB, omitted]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
-      - uses: ./.github/actions/task38-setup
-        with:
-          rust: "false"
-      - name: Recompute selection and require every affected job to pass
+      - name: Confirm both immutable inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "task38_candidate_sha=$CANDIDATE_SHA"
+      - name: Check real job conclusions and the unmodified PR verifier
         env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 -B scripts/task38_ci.py verify
+          OBSERVED: ${{ toJSON(needs) }}
+          # Only non-sensitive job outputs from successful #1774 job 155067692125.
+          REFERENCE: >-
+            {"plan":{"result":"success","outputs":{"jobs":"[\"accelerator-probes\", \"amd-opencl-compile\", \"canonical-opencl-source\", \"canonical-protocol-search-contract\", \"canonical-vector-contract\", \"cross-platform-watchdog-build\", \"cuda-driver-launch-contract\", \"cuda-ptx-contracts\", \"cuda-runtime-contract\", \"cuda-watchdog-software-contract\", \"cuda-workers\", \"loopback-transport\", \"mixed-vendor-contract\", \"nonce-target-boundary-contract\", \"nvidia-cuda-compile\", \"opencl-contracts\", \"physical-equivalence-probe-software-contract\", \"reconnect-contracts\", \"software-wiring-contract\", \"task38-gpu-nonce-partition\"]","scopes":"[\"boundaries\", \"cuda-devices\", \"cuda-driver\", \"cuda-recovery\", \"cuda-runtime\", \"cuda-search\", \"cuda-vectors\", \"cuda-wiring\", \"loopback\", \"mixed\", \"opencl-devices\", \"opencl-discovery\", \"opencl-recovery\", \"opencl-runtime\", \"opencl-vectors\", \"opencl-wiring\", \"partition\", \"probe\", \"reconnect-foundation\", \"reconnect-runtime\", \"scheduler\", \"telemetry\", \"watchdog\"]"}},"accelerator-probes":{"result":"success","outputs":{}},"opencl-contracts":{"result":"success","outputs":{}},"amd-opencl-compile":{"result":"success","outputs":{}},"canonical-opencl-source":{"result":"success","outputs":{}},"canonical-vector-contract":{"result":"success","outputs":{}},"software-wiring-contract":{"result":"success","outputs":{}},"cuda-workers":{"result":"success","outputs":{}},"cuda-watchdog-software-contract":{"result":"success","outputs":{}},"cross-platform-watchdog-build":{"result":"success","outputs":{}},"task38-gpu-nonce-partition":{"result":"success","outputs":{}},"loopback-transport":{"result":"success","outputs":{}},"mixed-vendor-contract":{"result":"success","outputs":{}},"nonce-target-boundary-contract":{"result":"success","outputs":{}},"cuda-driver-launch-contract":{"result":"success","outputs":{}},"cuda-ptx-contracts":{"result":"success","outputs":{}},"cuda-runtime-contract":{"result":"success","outputs":{}},"nvidia-cuda-compile":{"result":"success","outputs":{}},"canonical-protocol-search-contract":{"result":"success","outputs":{}},"physical-equivalence-probe-software-contract":{"result":"success","outputs":{}},"reconnect-contracts":{"result":"success","outputs":{}}}
+        run: |
+          python3 -B - <<'PY'
+          from copy import deepcopy
+          from collections import Counter
+          import json, os, subprocess, sys
+          seen = json.loads(os.environ["OBSERVED"])
+          baseline = json.loads(os.environ["REFERENCE"])
+          results = {k: v["result"] for k, v in seen.items()}
+          print("Observed", results, flush=True)
+
+          def require(condition, label):
+              if not condition:
+                  raise SystemExit("Unexpected result for " + label)
+
+          for k in ("legacy", "candidate"):
+              require(results[k] == "failure", k)
+              for out in ("valid", "rejected"):
+                  require(seen[k]["outputs"].get(out) == "true", k + " " + out)
+          require(results["omitted"] == "skipped", "skipped dependency")
+          peers = [results[k] for k in ("peerA", "peerB")]
+          require(sorted(peers) == ["cancelled", "success"], "isolated cancellation")
+          require(len(baseline) == 21, "reference dependency count")
+
+          def run(needs):
+              # Replay the PR event against its exact checkout and base in a subprocess.
+              env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", NEEDS=json.dumps(needs))
+              return subprocess.run([sys.executable, "-B", "scripts/task38_ci.py", "verify"],
+                                    env=env, text=True, capture_output=True, timeout=20)
+
+          def positive():
+              p = run(baseline)
+              require(p.returncode == 0 and "Verified 20 GPU jobs" in p.stdout, p.stdout + p.stderr)
+
+          positive()
+          counts = Counter()
+          for job in baseline:
+              for state in [results["candidate"], results["omitted"], next(x for x in peers if x != "success"), "missing"]:
+                  fixture = deepcopy(baseline)
+                  if state == "missing":
+                      del fixture[job]
+                  else:
+                      fixture[job]["result"] = state
+                  rejected = run(fixture)
+                  problem = "KeyError: 'plan'" if job == "plan" and state == "missing" else "ValueError:"
+                  require(rejected.returncode != 0 and problem in rejected.stderr, job + " " + state)
+                  counts[state] += 1
+          positive()
+          print("task38_native_gate_checks=" + json.dumps(counts, sort_keys=True))
+          print("task38_positive_replays=2")
+          print("task38_paired_opencl_valid_and_invalid=PASS")
+          PY
