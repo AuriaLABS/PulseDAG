@@ -32,6 +32,8 @@ The above use **local diagnostic caps** of 128 reachable headers, 2,048 edges an
 
 ## Mandatory versioned protocol decisions (not yet approved)
 
+The [18 December integration record](NATIVE_V3_DECISIONS_20261218.md) gives one concrete GD-01 through GD-08 proposal, the K=32 D=8 comparison, the hybrid dependency review and the remaining public-network evidence. The earlier unscaled work and KHeavyHash examples below are historical controls.
+
 | ID | Decision requiring explicit protocol-owner approval | Completion artifact |
 | --- | --- | --- |
 | V3-GD-01 | Exact consensus identity, activation/version domain, genesis identity and migration rule; forbid implicitly inheriting v1 metadata | Frozen versioned specification + network-specific genesis vectors |
@@ -102,4 +104,4 @@ The fixture covers fork/join, redundant and single-parent cases; validates expec
 
 **Planned stage after the previously listed implementation steps:** Complete exact-head local/CI safety gates first; freeze native-v3 policy/identity and testnet-only fail-closed runtime separately. After `GO_PUBLIC_TESTNET` (not before), run the first live monetary-v3 mining **on the public testnet** and collect real block production, fees/rewards, canonical replay, P2P/fork/prune/rejoin, security/adversarial and long-run evidence for at least 30 consecutive meaningful days. Only after additional final mainnet tests and a distinct `GO_V3_MAINNET` may an independently network-bound production protocol start. Neither launch is authorized today; this unapproved RFC still freezes no GD-01..10 constants.
 
-**Do not merge a later PR that treats this unapproved RFC as the chosen policy.** It becomes normative only after a separate explicit freeze decision and protocol version/hash are recorded on #1309.
+**Do not merge a later PR that treats this unapproved RFC as the chosen policy.** It becomes normative only after a separate explicit freeze decision and protocol version/hash are recorded on [#1466](https://github.com/AuriaLABS/PulseDAG/issues/1466), which supersedes #1309.

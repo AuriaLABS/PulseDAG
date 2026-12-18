@@ -25,7 +25,7 @@ See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
 | Proposed checkpoint | POW-01 deliverable |
 | --- | --- |
-| 2026-12-18 | Reconcile dependency inventory and residual security/economic review after owner selection; re-estimate migration scope. |
+| 2026-12-18 | [Full-tree inventory and migration estimate](NATIVE_V3_DECISIONS_20261218.md) recorded. PulseHash selected. Nine direct native verifier calls, live wiring and residual security/economic review remain open. |
 | 2027-01-15 | Complete reference/vector evidence and measured CPU baseline review for the selected profile. |
 | 2027-02-12 | Native CPU miner/validator, GHOSTDAG work/retarget, RPC, genesis and persistence identity integration. |
 | 2027-02-26 | Regenerated exact new-PoW fixtures, security/fuzz evidence and offline native recovery/replay. |
@@ -77,7 +77,7 @@ The original 2026-12-06/08/15/20 checkpoints and December 31 public launch targe
 
 | Target | Evidence required |
 | --- | --- |
-| 2026-12-18 | Explicit versioned GD-01..08 and hybrid authorization decisions, including K/finality, canonical bounded binary format, reviewed ML-DSA-65 dependency selection and test vectors (PQ-01/02/04). |
+| 2026-12-18 | [GD-01..08 and PQ-01/02/04 decision record](NATIVE_V3_DECISIONS_20261218.md). K=32 and eight parents tested offline, eligible-only mature prefix proposed. ML-DSA-65 pin and independent vectors checked. Protocol-owner approval and public parameters remain open. |
 | 2027-01-15 | Pinned dependency and real hybrid signing/verification with independent vectors, downgrade/cross-chain negatives, bounded codec and wallet/key custody foundations (PQ-02..05). |
 | 2027-02-12 | Native hybrid transaction/reward admission and deterministic multiparent replay, atomic accepted writer and rollback; hybrid-only outputs and coinbase (PQ-06/07). |
 | 2027-02-26 | Hybrid checkpoint trust, resource/fee limits and benchmark/DoS evidence; authenticated daemon recovery binding (PQ-08/10). |
