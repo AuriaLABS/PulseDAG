@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from native_v3_kheavyhash_oracle import canonical_header
+from native_v3_header_hash_oracle import canonical_material as canonical_header
 from pulsehash_fork_study import START, TICK, algorithm_digest, credit, shake24
 from pulsehash_identity_study import FIXTURES, commitment, config_bytes, genesis, lp
 from pulsehash_pq13_study import retarget, target
