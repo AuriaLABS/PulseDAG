@@ -4,6 +4,7 @@
 //! Neither path authorizes storage or chooses a red-block policy.
 
 use super::*;
+use crate::native_ghostdag_policy_candidate_v3::compare_d8_pair_work;
 use crate::{
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     monetary_v3::{

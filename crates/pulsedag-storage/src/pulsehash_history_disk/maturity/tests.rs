@@ -273,3 +273,208 @@ fn check_terminal_switches<'a>(
         fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires the D=8 maturity history and competing pairs"]
+fn two_position_replacement() {
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
+
+    #[derive(Deserialize)]
+    struct Branch {
+        release: BlockEnvelopeV3,
+        signed: BlockEnvelopeV3,
+        plain: BlockEnvelopeV3,
+        work: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Cases {
+        opening: BlockEnvelopeV3,
+        join: usize,
+        slow: Branch,
+        fast: Branch,
+        wrong_root: BlockEnvelopeV3,
+        wrong_bits: BlockEnvelopeV3,
+    }
+
+    let source = std::env::var("PULSEDAG_PAIR_SOURCE").unwrap();
+    let path = Path::new(&source).with_extension("pair.rocks");
+    let blocks: Vec<BlockEnvelopeV3> = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+    let bytes = fs::read(std::env::var("PULSEDAG_PAIR_CASES").unwrap()).unwrap();
+    let cases: Cases = serde_json::from_slice(&bytes).unwrap();
+    let (length, expected) = match cases.join {
+        6 => (
+            7203,
+            "6bcc9a801619bdead6950ac772bd92811a2d2695622778ada927fa8356eee3ea",
+        ),
+        41 => (
+            7207,
+            "3b98bf21bc82893c862ab2e108aecc8c5b3e14c774dfb9980c318ea2a1645d0e",
+        ),
+        _ => panic!("unknown fork"),
+    };
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), expected);
+    assert_eq!(length, blocks.len());
+    let chain = cases.opening.chain_id.as_str();
+    let ns = 1_800_000_000_000_000_001;
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
+    let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
+    let binding = ChainBindingV3::new(chain, hash).unwrap();
+    let mut fork = BTreeMap::from([(genesis.hash.clone(), genesis)]);
+    for block in &blocks[..cases.join] {
+        assert!(fork.insert(block.hash.clone(), block.clone()).is_none());
+    }
+    let replay = || {
+        let mut view = start_first_maturity_study(
+            &binding,
+            ns,
+            &blocks[cases.join - 1].hash,
+            &fork,
+            DormantGd08OrdinaryHypothesisV3::EligibleOnly,
+        )
+        .unwrap();
+        for block in &blocks[cases.join..length - 3] {
+            view.append(block).unwrap();
+        }
+        view.append(&cases.opening).unwrap();
+        assert_eq!(view.boundary().score, OPENING);
+        view
+    };
+    let opening = replay();
+    let slow = &cases.slow;
+    let fast = &cases.fast;
+    assert_eq!(slow.work, "73786985090932277248");
+    assert_eq!(fast.work, "74265348547247645134");
+    assert_eq!(slow.plain.header.difficulty, 0x207f_ffff);
+    assert_eq!(fast.plain.header.difficulty, 0x207e_5c90);
+    let restore = |history: &[BlockEnvelopeV3]| {
+        PulseHashMaturityJournal::recover(&path, opening.clone(), history)
+    };
+
+    for (old, winner, fee) in [
+        (&slow.signed, &fast.plain, 0),
+        (&slow.plain, &fast.signed, 1),
+    ] {
+        let history = [
+            slow.release.clone(),
+            old.clone(),
+            fast.release.clone(),
+            winner.clone(),
+        ];
+        assert!(winner.hash > old.hash);
+        if let Ok(value) = std::env::var(CHILD_STAGE) {
+            let stage = value.parse::<i32>().unwrap();
+            assert!(matches!(stage, BEFORE_BATCH | AFTER_SYNC));
+            let journal = restore(&history[..2]).unwrap();
+            let base = journal.boundary().unwrap();
+            STOP.set(stage);
+            journal.replace_pair(&base, &fast.release, winner).unwrap();
+            panic!("pair switch did not stop at the armed boundary");
+        }
+        let journal = PulseHashMaturityJournal::create(&path, opening.clone()).unwrap();
+        let base = journal.boundary().unwrap();
+        let release = journal.submit(&base, &slow.release).unwrap();
+        assert!(journal
+            .replace_pair(&release, &fast.release, winner)
+            .is_err());
+        let prior = journal.submit(&release, old).unwrap();
+        drop(journal);
+
+        // A better ID cannot outweigh more verified work. Check the reverse
+        // direction during replay, before any database rows are consulted.
+        let reversed = [
+            fast.release.clone(),
+            winner.clone(),
+            slow.release.clone(),
+            old.clone(),
+        ];
+        assert!(matches!(restore(&reversed), Err(e) if e.contains("does not win")));
+        let journal = restore(&history[..2]).unwrap();
+        let reject = |second| {
+            journal
+                .replace_pair(&prior, &fast.release, second)
+                .unwrap_err()
+        };
+        assert!(reject(old).contains("direct selected child"));
+        assert!(reject(&cases.wrong_bits).contains("differs from selected-parent target"));
+        assert!(reject(&cases.wrong_root).contains("root mismatch"));
+        assert_eq!(journal.boundary().unwrap(), prior);
+
+        if fee == 0 {
+            drop(journal);
+            // Abrupt exits do not run the writer's destructors.
+            for stage in [BEFORE_BATCH, AFTER_SYNC] {
+                let status = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "pulsehash_history_disk::maturity::tests::two_position_replacement",
+                    ])
+                    .env(CHILD_STAGE, stage.to_string())
+                    .status()
+                    .unwrap();
+                assert_eq!(status.code(), Some(stage));
+                if stage == BEFORE_BATCH {
+                    assert!(restore(&history).is_err());
+                    assert_eq!(restore(&history[..2]).unwrap().boundary().unwrap(), prior);
+                }
+            }
+        } else {
+            let switch = || journal.replace_pair(&prior, &fast.release, winner);
+            thread::scope(|scope| {
+                let a = scope.spawn(switch);
+                let b = scope.spawn(switch);
+                match (a.join().unwrap(), b.join().unwrap()) {
+                    (Ok(edge), Err(e)) | (Err(e), Ok(edge)) => {
+                        assert!(e.contains("stale"));
+                        assert_eq!(edge.tip, winner.hash);
+                    }
+                    other => panic!("expected exactly one pair receipt, got {other:?}"),
+                }
+            });
+            drop(journal);
+        }
+        assert!(restore(&history[..2]).is_err());
+        assert!(restore(&history[..3]).is_err());
+        assert!(restore(&history[2..]).is_err());
+        let journal = PulseHashMaturityJournal::recover(&path, replay(), &history).unwrap();
+        let edge = journal.boundary().unwrap();
+        assert_eq!(edge.tip, winner.hash);
+        assert_eq!(edge.root, winner.header.state_root);
+        assert_eq!(edge.fees, fee);
+        assert_eq!(edge.balance, 732_593_794 - fee);
+        assert_eq!(edge.reserved, 2_637_337_660_649 + fee);
+        assert_eq!(edge.issued, 2_638_070_254_443);
+        assert_eq!(edge.balance + edge.reserved, edge.issued);
+        assert!(journal
+            .replace_pair(&prior, &fast.release, winner)
+            .unwrap_err()
+            .contains("stale"));
+        assert!(journal.replace_terminal(&edge, &fast.plain).is_err());
+        assert!(journal.replace_pair(&edge, &slow.release, old).is_err());
+        for (i, block) in history.iter().enumerate() {
+            for prefix in ["body", "member"] {
+                assert_eq!(
+                    journal
+                        .db
+                        .get(format!("{prefix}/{}", block.hash))
+                        .unwrap()
+                        .is_some(),
+                    i >= 2
+                );
+            }
+        }
+        for (slot, block) in history[2..].iter().enumerate() {
+            let key = format!("journal/{}", OPENING + 1 + slot as u64);
+            let record: Value =
+                serde_json::from_slice(&journal.db.get(key).unwrap().unwrap()).unwrap();
+            assert_eq!(record["generation"], 4);
+            assert_eq!(record["tip"], block.hash);
+        }
+        journal.db.delete("displaced_release").unwrap();
+        drop(journal);
+        assert!(restore(&history).is_err());
+        fs::remove_dir_all(&path).unwrap();
+    }
+}
