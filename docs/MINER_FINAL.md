@@ -1,9 +1,8 @@
 # Miner final consolidado
 
-Estado: **cerrado**
+Estado: **arquitectura del minero externo consolidada; migración nativa PulseHash pendiente**.
 
-Especificación canónica congelada: `docs/POW_SPEC_FINAL.md`.
-Ruta PoW actual (validación del nodo, superficies provisionales y límites de upgrade): `docs/POW_CURRENT_PATH.md`.
+La especificación seleccionada y su contrato de integración están en [POW_PULSEHASH_SELECTION_REVIEW.md](POW_PULSEHASH_SELECTION_REVIEW.md). La especificación anterior `POW_SPEC_FINAL.md` y `POW_CURRENT_PATH.md` son evidencia histórica, no instrucciones para la primera red pública.
 
 ## Contrato funcional
 
@@ -37,8 +36,9 @@ Toda la lógica de pool, si existe, vive en el nodo o en servicios del lado serv
 
 ## Algoritmo PoW (testnet pública)
 
-- El identificador activo se mantiene como `kHeavyHash`.
-- Para esta testnet, su definición exacta está congelada en `docs/POW_SPEC_FINAL.md`.
+- Perfil seleccionado: PulseHash matrix v1.1 / Q64 / amortiguación D=8 (decisión 2026-12-16).
+- La ruta CPU experimental y el verificador explícito están integrados; falta migrar el consenso y la admisión monetaria/RPC reales. KHeavyHash no tendrá compatibilidad ni fallback en la primera red pública.
+- La CPU es el camino obligatorio de lanzamiento; la validación GPU física permanece pendiente y separada. No se autoriza minería monetaria ni se afirma soporte GPU PulseHash.
 
 ## Expectativas operativas y baseline
 

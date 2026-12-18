@@ -1,7 +1,7 @@
 # PulseHash v1.1 — POW-01 candidate (#1628)
 
-Status: **CANDIDATE, UNAPPROVED, INACTIVE.** Reference code: `crates/pulsedag-core/src/pow_pulsehash_v1.rs`.
-Not wired into consensus, templates, miner, RPC or genesis. `canonical_pow_engine()` is unchanged.
+Status: **OWNER-SELECTED FOR CANONICAL REPLACEMENT; INACTIVE IN PUBLIC CONSENSUS.** Reference code: `crates/pulsedag-core/src/pow_pulsehash_v1.rs`.
+The 2026-12-16 owner decision selects matrix v1.1 with Q64 work and D=8 damping. The [selection review](POW_PULSEHASH_SELECTION_REVIEW.md) is authoritative for the selected study profile, pins and outstanding acceptance. Offline CPU, daemon, wallet and RPC adapters are integrated; #1752 adds opt-in header verification. Canonical consensus/monetary/storage callers, authenticated public identity and live RPC admission remain pending. No legacy fallback is permitted in the first public network.
 This document is the Claude-side deliverable under the POW-01 split in
 `docs/NATIVE_POW_REPLACEMENT_PLAN.md` (PR #1629): candidate reference,
 cryptographic rationale and benchmarks. Independent vectors, integration and CI are out of scope here.
@@ -21,7 +21,7 @@ PulseHash introduces a new *construction*, not a new primitive:
 - xoshiro256++ is used only to expand a public seed into a public matrix (no secrecy required);
 - the work core is an integer 64x64 4-bit matrix-vector product, as in kHeavyHash.
 
-The construction still requires independent review before selection.
+Owner selection has occurred; outstanding technical review and reproducible security evidence are still required. External review timing is governed by #1628; no human audit or security certification is implied.
 
 ## Algorithm identity
 
@@ -190,10 +190,13 @@ python3 scripts/pulsehash_v1_1_oracle.py --bits-self-test docs/fixtures/pulsehas
 `.github/workflows/pow-pulsehash-candidate.yml` runs all three oracles, the Rust tests and the benchmark on
 x86-64 and ARM64 runners and archives the output.
 
+## Selected work and retarget integration (2026-12-17)
+
+The proof bytes remain the matrix v1.1 study profile; the selected Q64 credit and damping are pinned separately in [D=8 work rules](fixtures/pulsehash_v1_1_work_profile_d8.txt). Q64 work uses checked 512-bit accumulation and exact compact-target arithmetic. D=8 dampens the adjustment outside the neutral band, targeting 500 ms over up to 20 selected ancestors. Trial K and study identities are not approved production constants. See the [replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md), [GD-08 freeze RFC](NATIVE_V3_GHOSTDAG_POLICY_FREEZE_RFC.md) and [draft whitepaper](WHITEPAPER_DRAFT.md).
+
 ## Known trade-offs and open items
 
 - Favors efficient specialized hardware long term; CPU competitiveness is strongest at launch only.
 - Availability and concentration of specialized hardware and rented hash power remain unmeasured.
 - Quantum search (PQ-13): Grover gives the same quadratic speedup for any hash-based PoW; no claim made.
-- Open: full cross-implementation coverage and review of the vectors; external review of the construction; GPU kernels and
-  measured GPU hashrate; work/blue-work and retarget integration per the POW-01 order.
+- Open: completion of cross-implementation review and internal findings closure; deferred external review per #1628; GPU kernels and physical measurements; canonical work/blue-work, retarget, monetary and accepted-state integration per POW-01. The historical CPU timings above do not establish energy savings or network throughput.
