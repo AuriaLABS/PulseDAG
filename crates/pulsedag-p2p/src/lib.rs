@@ -6554,6 +6554,9 @@ fn dispatch_network_message_with_transport_peer(
                         if !correlated_request {
                             guard.inbound_duplicates_suppressed += 1;
                             note_drop_reason(&mut guard, "duplicate_block_data".into());
+                            // Having the block ourselves does not mean the
+                            // requester downstream got it.
+                            note_transit_answer(&mut guard, transit_key.as_ref());
                             return;
                         }
                     }
@@ -6582,6 +6585,12 @@ fn dispatch_network_message_with_transport_peer(
                         block,
                     })
                     .is_ok();
+                if !delivered {
+                    // The admission check above raced with other senders.
+                    if let Ok(mut guard) = inner.lock() {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
+                    }
+                }
                 if delivered && exempt_saturated_delivery {
                     if let Ok(mut guard) = inner.lock() {
                         guard.generic_getblock_exempt_saturated_deliveries_total = guard
@@ -12759,6 +12768,49 @@ mod inventory_tests {
         let guard = inner.lock().unwrap();
         assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
         assert_eq!(guard.gossip_relay_withheld_total, 6);
+    }
+
+    #[test]
+    fn an_answer_for_a_block_this_node_already_has_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "relay".into();
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let wanted = bound_block(6, vec![bound_tx(7)]);
+        let announced = new_block_wire(&wanted);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &announced,
+            "peer-a"
+        )));
+        let request = get_block_wire(&wanted.hash, None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("duplicate_block_data")
+        );
+        let copy = block_data_wire(&wanted, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
     }
 
     #[test]
