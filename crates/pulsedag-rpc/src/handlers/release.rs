@@ -160,7 +160,7 @@ pub async fn get_release_info() -> Json<ApiResponse<ReleaseInfoData>> {
             "PULSEDAG_API_PROFILE",
             &std::env::var("PULSEDAG_API_PROFILE").unwrap_or_else(|_| "local_dev".into()),
         ),
-        pow_algorithm: "kHeavyHash".into(),
+        pow_algorithm: pulsedag_core::selected_pow_name().into(),
         miner_mode: "external_standalone_miner".into(),
         smart_contracts: "disabled_not_included".into(),
         pow_engine: "canonical_core".into(),
@@ -300,12 +300,14 @@ mod tests {
         assert!(!release.contains("\"/wallet/transfer\""));
     }
 
-    #[test]
-    fn release_metadata_reports_kheavyhash_and_not_sha256d() {
+    #[tokio::test]
+    async fn release_metadata_reports_the_core_algorithm() {
+        let data = super::get_release_info().await.0.data.unwrap();
+        let engine = pulsedag_core::canonical_pow_engine();
+        assert_eq!(data.pow_algorithm, engine.algorithm_name());
+        assert!(!data.pow_algorithm.eq_ignore_ascii_case("sha256d"));
+        assert_eq!(data.pow_engine, "canonical_core");
         let release = include_str!("release.rs");
-        assert!(release.contains("\"kHeavyHash\""));
-        assert!(!release.contains("\"sha256d\""));
-        assert!(!release.contains("\"SHA256D\""));
         assert!(release.contains("\"canonical_core\""));
         assert!(release.contains("\"external_standalone_miner\""));
         assert!(release.contains("\"disabled_not_included\""));
@@ -340,7 +342,6 @@ mod tests {
             );
         }
 
-        assert!(release.contains("\"kHeavyHash\""));
         assert!(release.contains("\"canonical_core\""));
         assert!(release.contains("\"external_standalone_miner\""));
         assert!(release.contains("\"disabled_not_included\""));
