@@ -495,6 +495,22 @@ fn load_template_from_dir(dir: &Path, template_id: &str) -> Option<StoredMiningT
     serde_json::from_slice::<StoredMiningTemplate>(&bytes).ok()
 }
 
+#[cfg(not(test))]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    action(Path::new("./data/mining_templates"))
+}
+
+// The first write may prune existing files. Keep unit tests on real disk
+// without sharing a working directory or changing the process-wide cwd.
+#[cfg(test)]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    thread_local! {
+        static DIRECTORY: tempfile::TempDir =
+            tempfile::tempdir().expect("create isolated RPC template directory");
+    }
+    DIRECTORY.with(|dir| action(dir.path()))
+}
+
 pub(crate) fn store_template(record: &StoredMiningTemplate) {
     let _guard = template_store_lock()
         .lock()
@@ -503,20 +519,16 @@ pub(crate) fn store_template(record: &StoredMiningTemplate) {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    let _ = store_template_in_dir_at(
-        Path::new("./data/mining_templates"),
-        record,
-        MAX_STORED_MINING_TEMPLATES,
-        now_unix,
-        false,
-    );
+    with_template_dir(|dir| {
+        store_template_in_dir_at(dir, record, MAX_STORED_MINING_TEMPLATES, now_unix, false);
+    });
 }
 
 pub(crate) fn load_template(template_id: &str) -> Option<StoredMiningTemplate> {
     let _guard = template_store_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    load_template_from_dir(Path::new("./data/mining_templates"), template_id)
+    with_template_dir(|dir| load_template_from_dir(dir, template_id))
 }
 
 fn sanitize(s: &str) -> String {
@@ -1054,6 +1066,24 @@ mod tests {
         assert_eq!(first.len(), 72);
         assert!(first.starts_with("v1-work-"));
         assert!(second.starts_with("v1-work-"));
+    }
+
+    #[test]
+    fn unit_test_template_stores_are_isolated_across_threads() {
+        let id = "shared-work-id";
+        let record = stored_template_fixture(id, 1, u64::MAX);
+        super::store_template(&record);
+        assert_eq!(load_template(id).unwrap().height, 1);
+        std::thread::spawn(move || {
+            assert!(load_template(id).is_none());
+            let mut other = record;
+            other.height = 2;
+            super::store_template(&other);
+            assert_eq!(load_template(id).unwrap().height, 2);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(load_template(id).unwrap().height, 1);
     }
 
     #[test]
