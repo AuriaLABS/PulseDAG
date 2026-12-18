@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use pulsedag_core::address_from_public_key;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -284,7 +284,7 @@ pub fn verify_wallet_backup_verification_receipt(
         receipt.recovery_proof_version,
     )?;
     verifying_key
-        .verify(&message, &Signature::from_bytes(&signature))
+        .verify_strict(&message, &Signature::from_bytes(&signature))
         .map_err(|_| WalletBackupVerificationError::InvalidSignature)
 }
 
@@ -827,5 +827,20 @@ mod tests {
         assert!(load_wallet_backup_verification_receipt(&keystore).is_err());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn small_order_key_forgery_is_rejected() {
+        // Compressed identity key with R = identity and S = 0: plain `verify`
+        // accepts it for every message; `verify_strict` does not.
+        let mut receipt = signed_receipt(7, "backup-a");
+        receipt.signer_public_key_hex = format!("01{}", "00".repeat(31));
+        receipt.wallet_anchor_address = address_from_public_key(&receipt.signer_public_key_hex);
+        receipt.signature_hex = format!("01{}", "00".repeat(63));
+        let identity = receipt_identity(&receipt);
+        assert!(matches!(
+            verify_wallet_backup_verification_receipt(&receipt, &identity),
+            Err(WalletBackupVerificationError::InvalidSignature)
+        ));
     }
 }
