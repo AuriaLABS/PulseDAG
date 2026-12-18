@@ -2,6 +2,8 @@
 
 Wallet and account management for PulseDAG.
 
+**Native-v3 first-network status (2026-12-17):** hybrid Ed25519 AND ML-DSA-65 signing and `pulseq1` foundations are in-tree; public native economic admission and exact-candidate custody acceptance remain pending. The extensive v2 CLI examples below are prototype behavior, not a hybrid public wallet workflow. Do not use legacy `pulse1` addresses, v2 keystores or study identities in the future first public network. See [native wallet guide](../../docs/WALLET_GUIDE_V3.md) and [PQ decision register](../../docs/PQ_DECISIONS.md).
+
 ## Purpose
 
 This crate provides:

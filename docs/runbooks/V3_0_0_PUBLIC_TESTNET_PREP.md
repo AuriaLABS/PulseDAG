@@ -113,16 +113,9 @@ At minimum collect and alert on:
 
 Evidence export must include UTC timestamps, node role, exact SHA, config digest and perturbation/incident log.
 
-## Rendering the templates
+## Preparing the future native configuration
 
-Only after the freeze record is complete:
-
-1. copy the appropriate `.template` file to a host-local configuration;
-2. replace **every** `__TASK31_FREEZE_REQUIRED__` token with the frozen values;
-3. record the rendered config SHA-256;
-4. keep `PULSEDAG_PUBLIC_TESTNET_READY=false` and P2P/public exposure disabled until the final owner review;
-5. after #781 records `GO_PUBLIC_TESTNET`, enable only the role-specific exposure authorized by the launch record;
-6. do not set `PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=true` until the actual public launch timestamp and first accepted public block are recorded.
+The existing legacy/ghostdag_v1 `.template` files are not a native monetary configuration. Do not render or flip them to launch a v3 network. Freeze and review a new native-v3 testnet-only template and activation boundary; bind PulseHash matrix v1.1/Q64/D=8, authenticated genesis/config/proof identity, GD-08, hybrid `pulseq1`, storage and endpoint isolation. Only then render that approved template host-locally, remove all placeholders and record exact config SHA-256. Keep readiness and public exposure disabled until separate #781 GO; keep `PULSEDAG_PUBLIC_TESTNET_READY=false` and `PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=false` before GO. Never set `PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=true` until the actual authorized launch and first accepted public monetary block are recorded. The [operator quickstart](V3_OPERATOR_QUICKSTART.md) defines the staged checks.
 
 ## Hard-stop conditions
 

@@ -22,7 +22,7 @@ A testnet GO is **never** a mainnet GO. Neither is granted by a documentation ch
 
 Each item is checked only with verifiable evidence from the specific candidate. Do not require a private live monetary rehearsal or treat testnet's future long-running results as entry prerequisites.
 
-- [ ] Protocol identity/GD-01..10 (including GD-08 ordered monetary acceptance) and PoW/target/retarget/rewards/UTXO/conflict rules sufficiently frozen and implemented for deterministic native-v3 admission; explicit unsupported-policy refusal (#1309, #1410).
+- [ ] Protocol identity/GD-01..10 (including GD-08 ordered monetary acceptance), the sole owner-selected PulseHash matrix v1.1/Q64/D=8 proof (#1628), target/retarget/rewards/UTXO/conflict rules sufficiently frozen and implemented for deterministic native-v3 admission; explicit unsupported-policy refusal (#1309, #1410).
 - [ ] Local/offline CI smoke/regressions pass for PoW correctness, header/transaction signatures, reward/fee conservation, duplicate-spend rejection, malformed messages, state update atomicity and the selected-parent order. All tests tied to exact source SHA.
 - [ ] Testnet-only monetary enablement is **strictly bound to authorized testnet chain ID, frozen genesis, signing domain and config digest**. The normal mainnet production startup path still fails closed before its own GO; no config/sidecar/peer bypass; contracts remain INACTIVE everywhere.
 - [ ] Dedicated **testnet** genesis, chain ID, bootnode identities, signing/address domain, datastores, wallet key namespaces, P2P network identity, RPC/status endpoints, credentials and permitted-reset policy. No future mainnet supply, keys or peers are reused (#1049).
@@ -55,10 +55,10 @@ Each item is checked only with verifiable evidence from the specific candidate. 
 
 Only **after** mainnet GO may operators start mainnet and record first genuine production block, publish endpoint identities and final release checksums. Keep public testnet active for future upgrades.
 
-- [ ] **M0-PQ (#1601):** PQ-09, PQ-12, PQ-13, PQ-14 completed: hybrid authenticated P2P, independent PQC-specific review with findings resolved, quantum PoW risk analysis and release signatures; extended public testnet PQC load/recovery evidence. No claim of full-network PQC without evidence.
+- [ ] **M0-PQ (#1601):** PQ-09, PQ-12, PQ-13, PQ-14 completed: hybrid authenticated P2P, internal PQC-specific security review with findings resolved and residual-risk disclosure (external human audit optional under the 2026-12-11 PQ-12 decision), quantum PoW risk analysis and release signatures; extended public testnet PQC load/recovery evidence. No claim of full-network PQC without evidence.
 
 ## STOP / NO-GO policy
 
 Stop the affected network or activation if there is a chain-domain isolation failure, mainnet-guard bypass, unintended smart-contract activation, exploitable reachable vulnerability, consensus split or invalid monetary creation. Never weaken fail-closed protection just to run a test; instead implement a reviewed, testnet-only authorized activation path.
 
-As of 2026-11-08: **testnet NO-GO; mainnet NO-GO; public native-v3 monetary mining OFF; smart contracts INACTIVE.** No network deployment, release, private rehearsal or automatic permission is implied.
+As of 2026-12-17: **testnet NO-GO; mainnet NO-GO; public native-v3 monetary mining OFF; smart contracts INACTIVE.** No network deployment, release, private rehearsal or automatic permission is implied.

@@ -1,10 +1,10 @@
-# v2.4.0 public-testnet burn-in gate
+# v3.0.0 public-testnet burn-in gate
 
 This gate applies only after a separate public-testnet launch decision has been recorded and the first public-testnet launch has occurred. Task31 release/activation validation does not start this clock.
 
 ## Clock anchor
 
-- The 30-day clock starts at the first authorized public-testnet launch.
+- The 30-day evidence period starts no earlier than the authorized public-testnet launch and first accepted genuine monetary block, recorded in the ledger.
 - The clock must not start or be backdated during private release preparation or Task31 validation.
 - Any reset condition must be documented with its UTC timestamp, cause, owner and new clock anchor.
 
@@ -22,10 +22,10 @@ This gate applies only after a separate public-testnet launch decision has been 
 
 ## Decision boundary
 
-Completing v2.4.0 Task31 release validation does not satisfy this gate. Current state remains:
+Completing prototype Task31 or exact-candidate local/CI validation does not satisfy this gate. Current state remains:
 
 - `public_testnet_ready=false`
 - `thirty_day_public_testnet_clock_started=false`
 - `contracts_enabled=false`
 
-Smart-contract work remains blocked until the accepted public-testnet period has completed and a separate contracts-scope decision is recorded.
+Bounded contract core implementation can proceed offline and must be READY before mainnet; deployment, execution, state transitions and public contract RPC remain INACTIVE on both v3.0.0 public networks. A separate later protocol decision is required for activation. Burn-in never grants it.

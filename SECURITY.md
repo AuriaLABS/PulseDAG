@@ -2,7 +2,7 @@
 
 ## Supported scope
 
-PulseDAG v2.4.0 is under active validation. Security reports are accepted for the node, external miner, RPC/P2P surfaces, storage/replay logic, release tooling and GitHub Actions workflows.
+PulseDAG v3.0.0 is the active first-network development candidate; no public network or release candidate is frozen. Security reports are accepted for the node, external miner, RPC/P2P surfaces, storage/replay logic, release tooling and GitHub Actions workflows.
 
 The current repository state does **not** imply public-testnet GO, mainnet readiness, production custody, smart-contract activation or default high-cadence authorization.
 
@@ -33,9 +33,9 @@ Maintainers should acknowledge valid reports, reproduce against an exact SHA, cl
 
 A green CI/security workflow is evidence for one exact candidate only. Known RustSec dispositions remain fail-closed and do not become public-GO approval merely because their expected warning set is stable.
 
-## v2.4.0 public-testnet boundary
+## v3.0.0 first-network boundary
 
-Public launch remains controlled by issues #781, #794, #1127 (live RustSec/public-GO tracker; historical record was #803) and remaining crate-graph work in #1139. Until an explicit `GO_PUBLIC_TESTNET` is recorded:
+The sole separate public-testnet/mainnet launch authority is #781. Track integrated scope in #794, exact-candidate security in #1047/#1048, native proof replacement in #1628, monetary authority in #1466 and hybrid PQC in #1601. Earlier vulnerability dispositions are historical evidence, not final assurance. Owner-selected PulseHash matrix v1.1/Q64/D=8 and integrated experimental verification do not establish audited production security. Until an explicit `GO_PUBLIC_TESTNET` is recorded:
 
 - `public_testnet_ready=false`
 - `thirty_day_public_testnet_clock_started=false`
