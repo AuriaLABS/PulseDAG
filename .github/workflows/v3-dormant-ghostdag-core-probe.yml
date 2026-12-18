@@ -322,13 +322,13 @@ jobs:
               projection = hybrid_trial.with_suffix("") / "pulsehash.rs"
               assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in hybrid_trial.read_text(encoding="utf-8")
               assert consumers("inspect_pulsehash_d8_from_genesis") == {projection, hybrid_trial_tests}
+              assert consumers("order_replayed_study") == {
+                  core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
+              }
               assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests}
               maturity = projection.with_suffix("") / "maturity.rs"
               assert consumers("FirstMaturity") == {projection, maturity}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
-              assert consumers("order_replayed_study") == {
-                  core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
-              }
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"

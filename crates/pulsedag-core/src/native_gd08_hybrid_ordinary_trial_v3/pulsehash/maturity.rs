@@ -169,7 +169,9 @@ impl<'a> FirstMaturity<'a> {
                 .ok_or_else(|| reject("reserve underflow"))?;
             released += 1;
         }
-        let balance = live.values().try_fold(0, |sum, coin| add(sum, coin.amount))?;
+        let balance = live
+            .values()
+            .try_fold(0, |sum, coin| add(sum, coin.amount))?;
         let supply =
             total_supply_atoms_for_score(score, cadence).map_err(|e| reject(e.to_string()))?;
         if issued != supply || add(reserved, balance)? != issued {
