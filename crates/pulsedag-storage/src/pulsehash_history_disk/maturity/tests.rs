@@ -9,12 +9,70 @@ use pulsedag_core::{
 use serde_json::Value;
 use std::thread;
 
+fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, ns: u64) {
+    use crate::{
+        NativeV3EnvelopeRestoreRecordV1, NativeV3HeaderRestoreRecordV2,
+        PulseHashHybridEnvelopeFrame as Frame,
+    };
+    use pulsedag_core::{
+        block_envelope_v3::DormantNativeHybridBodyBudgetV3, header_v3::compute_block_hash_v3,
+        pow_v3::pulsehash_cpu_study::CpuProfile,
+    };
+
+    // Local target for the fixed 500 ms transcript only. Replay below
+    // independently derives and checks the target from selected history.
+    let bits = 0x207f_ffff;
+    let budget = DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
+    let chain = binding.chain_id();
+    let profile = CpuProfile::new(chain).unwrap();
+    let genesis = hex::encode(binding.genesis_hash());
+    let decode = |bytes: &[u8]| Frame::decode_verified(bytes, &profile, binding, bits, budget);
+    for block in blocks.iter_mut() {
+        let bytes = Frame::encode_verified(block, &profile, binding, bits, budget).unwrap();
+        let recovered = decode(&bytes).unwrap();
+        assert_eq!(
+            serde_json::to_vec(block).unwrap(),
+            serde_json::to_vec(recovered.envelope()).unwrap()
+        );
+        *block = recovered.envelope().clone();
+    }
+
+    // A rehashed old-only block still matches its body and header commitments.
+    // Refuse it both on frame import and in the historical restore APIs.
+    for (block, nonce) in blocks[7205..].iter().zip([3, 5]) {
+        let bytes = Frame::encode_verified(block, &profile, binding, bits, budget).unwrap();
+        let mut frame: Value = serde_json::from_slice(&bytes).unwrap();
+        let mut old = block.clone();
+        old.header.nonce = nonce;
+        old.hash = compute_block_hash_v3(&old.header, chain).unwrap();
+        frame["envelope"] = serde_json::to_value(&old).unwrap();
+        assert!(decode(&serde_json::to_vec(&frame).unwrap())
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds the selected-parent target"));
+        assert!(NativeV3HeaderRestoreRecordV2::from_verified_header(
+            chain,
+            old.header.clone(),
+            ns,
+            &genesis
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("legacy v3 proof forbidden"));
+        assert!(
+            NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(old, chain, ns, &genesis)
+                .is_err()
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires the Python K=32 settlement exchange"]
 fn k32_settlement_survives_atomic_reopen() {
     let source = std::env::var("PULSEDAG_K32_EXCHANGE").unwrap();
     let path = Path::new(&source).with_extension("rocks");
-    let blocks: Vec<BlockEnvelopeV3> = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+    let mut blocks: Vec<BlockEnvelopeV3> =
+        serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
     assert_eq!(blocks.len(), 7207);
     let pins: Value = serde_json::from_str(include_str!(
         "../../../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"
@@ -26,6 +84,7 @@ fn k32_settlement_survives_atomic_reopen() {
     assert_eq!(pins["genesis"], genesis.hash);
     let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
     let binding = ChainBindingV3::new(chain, hash).unwrap();
+    k32_restore_frames(&mut blocks, &binding, ns);
     let mut fork = BTreeMap::from([(genesis.hash.clone(), genesis)]);
     for block in &blocks[..41] {
         assert!(fork.insert(block.hash.clone(), block.clone()).is_none());

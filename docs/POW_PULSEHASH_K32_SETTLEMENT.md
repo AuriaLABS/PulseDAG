@@ -67,7 +67,15 @@ At positions 7,201 and 7,202, nonces 3 and 5 respectively meet the legacy
 target and fail PulseHash. The worker expects HTTP 422 for each before
 submitting the valid solution. Two identical submissions must yield one
 receipt and one conflict. The acknowledged tip must match the independent
-Python block and a fresh database replay. The storage test separately
+Python block and a fresh database replay.
+
+The storage test passes every non-genesis body through the strict
+PulseHash hybrid restore frame before replay and checks the round trip
+byte for byte. It uses the locally pinned constant target for this 500 ms
+fixture. The monetary replay independently derives difficulty from history.
+The two legacy-only solutions are rehashed before testing restore. The
+PulseHash frame must reject their proofs, and neither historical header
+nor historical envelope restore can import them. The journal separately
 checks stale recovery, a forged body and a deleted membership row.
 
 The default v3 KHeavyHash adapter rejects the reserved chain ID even
