@@ -143,6 +143,16 @@ signed submission, a bad fee, a stale base, an incomplete expected suffix
 and a missing journal key. It has no production identity, general fork
 rollback, live route or authority over accepted storage.
 
+The same test opens a second store for four child-process exits. For each
+of the release at 7,201 and the signed spend at 7,202, the child stops
+after validation just before persistence (86), then a fresh child retries
+and stops after synchronous write success but before publication (87).
+The parent replays from genesis on every open. It must reject the opposite
+suffix, match every expected key, verify the pinned tip and root, and
+reject a stale retry after the acknowledged write. The hooks exist only
+in the storage unit-test binary. An exit at these two boundaries leaves
+mid-write failure, power loss and device durability untested.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
