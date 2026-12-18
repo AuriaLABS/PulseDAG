@@ -59,6 +59,10 @@ jobs:
                       f"{symbol} as {alias},"
                   ]
                   expected.add(str(mixed))
+              if symbol == "validate_dormant_hybrid_non_genesis_reward_v3":
+                  trial = core / "native_gd08_hybrid_ordinary_trial_v3.rs"
+                  assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in trial.read_text(encoding="utf-8")
+                  expected.add(str(trial.with_suffix("") / "pulsehash.rs"))
               assert set(paths) == expected, f"Unexpected reward references for {symbol}: {paths}"
           PY
       - name: Exact candidate regression

@@ -150,15 +150,7 @@ fn spend(
     tx
 }
 
-fn mine(
-    binding: &ChainBindingV3,
-    mut parents: Vec<BlockId>,
-    height: u64,
-    blue_score: u64,
-    claim_nonce: u64,
-    spends: Vec<Transaction>,
-) -> BlockEnvelopeV3 {
-    parents.sort();
+fn claim_for(binding: &ChainBindingV3, claim_nonce: u64) -> Transaction {
     let mut claim = Transaction {
         txid: String::new(),
         version: TRANSACTION_VERSION_V3,
@@ -171,7 +163,19 @@ fn mine(
         nonce: claim_nonce,
     };
     claim.txid = compute_reward_claim_id_v3_bin(&claim, binding).unwrap();
-    let mut transactions = vec![claim];
+    claim
+}
+
+fn mine(
+    binding: &ChainBindingV3,
+    mut parents: Vec<BlockId>,
+    height: u64,
+    blue_score: u64,
+    claim_nonce: u64,
+    spends: Vec<Transaction>,
+) -> BlockEnvelopeV3 {
+    parents.sort();
+    let mut transactions = vec![claim_for(binding, claim_nonce)];
     transactions.extend(spends);
     let mut header = BlockHeaderV3 {
         version: BLOCK_HEADER_VERSION_V3,
@@ -687,6 +691,99 @@ fn result_json(report: &DormantGd08HybridOrdinaryTrialV3) -> Value {
     })
 }
 
+/// Five siblings at K=3 force exactly one red. Re-mine the join even
+/// when a side branch lies about its root, so the proof still checks.
+#[cfg(feature = "pulsehash-study")]
+#[test]
+fn pulsehash_d8_pre_maturity_requires_zero_genesis_and_all_branch_roots() {
+    use crate::pow_v3::pulsehash_cpu_study::CpuProfile;
+    use pulsehash::inspect_pulsehash_d8_from_genesis as inspect;
+
+    let (genesis, binding) = genesis();
+    let empty = genesis.header.state_root.clone();
+    let profile = CpuProfile::new(CHAIN).unwrap();
+    let mine_block = |mut parents: Vec<BlockId>, nonce, state_root, spends: Vec<Transaction>| {
+        parents.sort();
+        let join = parents.len() == 5;
+        let height = if join { 2 } else { 1 };
+        let mut transactions = vec![claim_for(&binding, nonce)];
+        transactions.extend(spends);
+        let mut header = BlockHeaderV3 {
+            version: BLOCK_HEADER_VERSION_V3,
+            parents,
+            timestamp_ns: NS + height * 500_000_000,
+            difficulty: BITS,
+            nonce: 0,
+            merkle_root: inspect_dormant_native_hybrid_witness_root_v3(
+                &transactions,
+                &binding,
+                budget(),
+            )
+            .unwrap(),
+            state_root,
+            blue_score: if join { 5 } else { 1 },
+            height,
+        };
+        let job = profile.prepare(&header, BITS).unwrap();
+        header.nonce = (0..4096).find(|n| job.meets_target(*n)).unwrap();
+        BlockEnvelopeV3 {
+            chain_id: CHAIN.into(),
+            hash: compute_block_hash_v3(&header, CHAIN).unwrap(),
+            header,
+            transactions,
+        }
+    };
+    let build_join = |wrong_root| {
+        let mut blocks = BTreeMap::from([(genesis.hash.clone(), genesis.clone())]);
+        let mut parents = Vec::new();
+        for nonce in 1..=5 {
+            let root = if wrong_root && nonce == 1 {
+                "33".repeat(32)
+            } else {
+                empty.clone()
+            };
+            let block = mine_block(vec![genesis.hash.clone()], nonce, root, vec![]);
+            parents.push(block.hash.clone());
+            blocks.insert(block.hash.clone(), block);
+        }
+        let join = mine_block(parents, 6, empty.clone(), vec![]);
+        let tip = join.hash.clone();
+        blocks.insert(tip.clone(), join);
+        (tip, blocks)
+    };
+    let (tip, blocks) = build_join(false);
+    for (policy, score, atoms) in [(ALL, 6, 2_197_781_383), (ELIGIBLE, 5, 1_831_484_486)] {
+        let result = inspect(&binding, NS, &tip, &blocks, policy).unwrap();
+        assert_eq!(result.ordinary.opening_balance, 0);
+        assert!(result.ordinary.final_rows.is_empty());
+        assert_eq!(result.rewards.economic_score, score);
+        assert_eq!(result.rewards.issued_atoms, atoms);
+        assert_eq!(result.rewards.reserved_atoms, atoms);
+        let positions = &result.rewards.positions;
+        assert_eq!(positions.len(), 6);
+        assert_eq!(positions[0].economic_maturity_ns, Some(3_600_500_000_000));
+        let outpoints: BTreeSet<_> = positions
+            .iter()
+            .filter_map(|p| p.settlement_txid.as_ref())
+            .collect();
+        assert_eq!(outpoints.len() as u64, score);
+    }
+    assert!(inspect(&binding, NS + 1, &tip, &blocks, ALL).is_err());
+    let (tip, forged) = build_join(true);
+    let error = inspect(&binding, NS, &tip, &forged, ELIGIBLE).unwrap_err();
+    assert!(error.to_string().contains("pre-maturity branch root"));
+
+    // Even a correctly authorized spend cannot introduce a funded opening row.
+    let key = signer(17);
+    let coin = opening_row(9, &key, 100);
+    let tx = spend(&binding, &[(&coin, &key)], &key, 1, 10, Tamper::None);
+    let block = mine_block(vec![genesis.hash.clone()], 7, empty, vec![tx]);
+    let tip = block.hash.clone();
+    let blocks = BTreeMap::from([(genesis.hash.clone(), genesis), (tip.clone(), block)]);
+    let error = inspect(&binding, NS, &tip, &blocks, ALL).unwrap_err();
+    assert!(error.to_string().contains("unknown input provenance"));
+}
+
 /// Test-only accounting over both authenticated views of each D=8 restart.
 /// Recompute the graph from the actual recovered bodies. No legacy proof
 /// selector or caller-provided classifications enter this path.
@@ -699,43 +796,37 @@ pub(crate) fn replay_pulsehash_d8(
     limits: DormantNativeHybridBodyBudgetV3,
     opening: &[Utxo],
 ) -> Result<Value, PulseError> {
-    use crate::native_gd08_order_kernel_v3::order_replayed_study;
-    use crate::native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study;
-    use crate::pow_v3::pulsehash_cpu_study::CpuProfile;
-
     if !matches!(blocks.len(), 16 | 32) {
         return Err(reject("unexpected D=8 history length"));
     }
     let chain = binding.chain_id();
     let genesis = dormant_native_genesis_envelope_v3_ns(chain, genesis_ns)?;
-    let root = genesis.hash.clone();
-    if root != hex::encode(binding.genesis_hash()) {
-        return Err(reject("foreign D=8 genesis"));
-    }
-    let mut envelopes = BTreeMap::from([(root.clone(), genesis)]);
+    let mut envelopes = BTreeMap::from([(genesis.hash.clone(), genesis)]);
     for block in blocks {
         let prior = envelopes.insert(block.hash.clone(), block.clone());
         if prior.is_some() {
             return Err(reject("duplicate D=8 block"));
         }
     }
-    let headers = checked_headers(binding, &envelopes, limits, opening)?;
-    let profile = CpuProfile::new(chain)?;
-    let input: Vec<_> = blocks.iter().map(|b| b.header.clone()).collect();
-    let trial = derive_pulsehash_d8_ghostdag_study(&profile, &root, &headers[&root], &input)?;
-    let order = order_replayed_study(chain, &root, tip, &headers, &trial)?;
-    let all = account_ordinary(binding, &envelopes, opening, ALL, order.clone())?;
-    let eligible = account_ordinary(binding, &envelopes, opening, ELIGIBLE, order)?;
+    let order =
+        pulsehash::authenticated_order(binding, genesis_ns, tip, &envelopes, limits, opening)?;
+    let all = pulsehash::project(binding, &envelopes, opening, ALL, order.clone())?;
+    let eligible = pulsehash::project(binding, &envelopes, opening, ELIGIBLE, order)?;
     let ordered: Vec<_> = all
+        .ordinary
         .ordered
         .iter()
         .map(|block| json!([block.block_hash, role_name(block.role), block.height]))
         .collect();
     Ok(json!({
-        "order_digest": all.order_digest,
+        "order_digest": all.ordinary.order_digest,
         "ordered": ordered,
-        "all_envelopes": result_json(&all),
-        "eligible_only": result_json(&eligible),
+        "all_envelopes": result_json(&all.ordinary),
+        "eligible_only": result_json(&eligible.ordinary),
+        "rewards": {
+            "all_envelopes": all.rewards,
+            "eligible_only": eligible.rewards,
+        },
     }))
 }
 
