@@ -68,4 +68,6 @@ pub use protocol_runtime_v2::{
     ACTIVATED_V2_P2P_RUNTIME_STORAGE_KEY,
 };
 #[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::maturity::PulseHashMaturityJournal;
+#[cfg(feature = "pulsehash-study")]
 pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};

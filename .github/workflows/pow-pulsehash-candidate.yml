@@ -67,6 +67,8 @@ on:
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "scripts/test_pulsehash_rocksdb.py"
       - "scripts/pulsehash_rocksdb_accounting.py"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
@@ -199,7 +201,14 @@ jobs:
           log=ci-evidence/pulsehash/first-maturity.txt
           cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
           grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
-          python3 scripts/pulsehash_d8_maturity.py | tee -a "$log"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_MATURITY_EXCHANGE="$scratch/mature.json"
+          python3 scripts/pulsehash_d8_maturity.py --exchange "$PULSEDAG_MATURITY_EXCHANGE" | tee -a "$log"
+          case_name=pulsehash_history_disk::maturity::tests::first_mature_spend_survives_atomic_reopen
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$case_name" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
 
       - name: PulseHash hybrid storage frames
         run: |

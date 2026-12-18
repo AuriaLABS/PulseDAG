@@ -24,6 +24,10 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk.rs
+      - crates/pulsedag-storage/src/root.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -77,6 +81,10 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs
+      - crates/pulsedag-storage/src/pulsehash_history_disk.rs
+      - crates/pulsedag-storage/src/root.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
@@ -317,6 +325,14 @@ jobs:
               assert '#[cfg(feature = "pulsehash-study")]\nfn check_recovered_gd08(' in exchange.read_text(encoding="utf-8")
               assert consumers("replay_pulsehash_d8") == {hybrid_trial, hybrid_trial_tests, exchange}
               allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests, exchange, race}
+              storage = Path("crates/pulsedag-storage/src")
+              journal = storage / "pulsehash_history_disk/maturity.rs"
+              journal_test = journal.with_suffix("") / "tests.rs"
+              storage_root = storage / "root.rs"
+              assert '#[cfg(feature = "pulsehash-study")]\nmod pulsehash_history_disk;' in storage_root.read_text()
+              assert '#[cfg(test)]\nmod tests;' in journal.read_text()
+              assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test}
+              allowed_hybrid.update({journal, journal_test})
               assert hybrid_consumers <= allowed_hybrid, (
                   f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"
               )
@@ -329,9 +345,9 @@ jobs:
               assert consumers("order_replayed_study") == {
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
-              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests}
+              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test}
               maturity = projection.with_suffix("") / "maturity.rs"
-              assert consumers("FirstMaturity") == {projection, maturity}
+              assert consumers("FirstMaturity") == {projection, maturity, journal}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
           assert not (gd08_consumers - allowed_gd08_consumers), (
