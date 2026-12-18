@@ -21,6 +21,8 @@ on:
       - scripts/pq04_witness_root_golden.py
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
@@ -69,6 +71,8 @@ on:
       - scripts/pq04_witness_root_golden.py
       - crates/pulsedag-core/src/retarget_genesis_guard_v3.rs
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
@@ -150,6 +154,7 @@ jobs:
 
           expected = {
               pow_study,
+              core / "native_gd08_hybrid_ordinary_trial_v3/tests.rs",
               fork / "mixed/rocksdb.rs",
               rpc_study,
               rpc_test,
@@ -298,14 +303,19 @@ jobs:
           if hybrid_trial.is_file():
               hybrid_consumers = (consumers("native_gd08_hybrid_ordinary_trial_v3")
                                   | consumers("inspect_dormant_native_gd08_hybrid_ordinary_trial"))
-              allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests}
+              exchange = fork / "mixed/rocksdb.rs"
+              assert '#[cfg(all(test, feature = "pulsehash-study"))]\npub(crate) use tests::replay_pulsehash_d8;' in hybrid_trial.read_text(encoding="utf-8")
+              assert '#[cfg(feature = "pulsehash-study")]\npub(crate) fn replay_pulsehash_d8(' in hybrid_trial_tests.read_text(encoding="utf-8")
+              assert '#[cfg(feature = "pulsehash-study")]\nfn check_recovered_gd08(' in exchange.read_text(encoding="utf-8")
+              assert consumers("replay_pulsehash_d8") == {hybrid_trial, hybrid_trial_tests, exchange}
+              allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests, exchange}
               assert hybrid_consumers <= allowed_hybrid, (
                   f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"
               )
               assert "inspect_dormant_native_gd08_hybrid_ordinary_trial" not in Path(
                   "crates/pulsedag-core/src/lib.rs"
               ).read_text(encoding="utf-8"), "hybrid trial must not be called or re-exported by lib.rs"
-              allowed_gd08_consumers.add(hybrid_trial)
+              allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests})
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"
           )

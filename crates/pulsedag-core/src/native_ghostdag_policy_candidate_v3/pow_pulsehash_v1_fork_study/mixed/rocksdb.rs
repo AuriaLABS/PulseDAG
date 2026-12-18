@@ -267,6 +267,33 @@ fn check_recovered_jobs(local: &Local, blocks: &[BlockEnvelopeV3]) {
     println!("PASS recovered D8 jobs 17..32 {}", blocks[31].hash);
 }
 
+#[cfg(feature = "pulsehash-study")]
+fn check_recovered_gd08(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV3]) {
+    use crate::native_gd08_hybrid_ordinary_trial_v3::replay_pulsehash_d8;
+
+    let opening: Vec<_> = local.opening.values().cloned().collect();
+    let replay = |tip: &BlockId, bodies: &[BlockEnvelopeV3]| {
+        replay_pulsehash_d8(&local.binding, START, tip, bodies, BUDGET, &opening)
+    };
+    let prefix = &blocks[..16];
+    assert!(replay(&case.tip, prefix).is_err());
+    let mut duplicated = prefix.to_vec();
+    duplicated[1] = duplicated[0].clone();
+    assert!(replay(&case.checkpoint, &duplicated).is_err());
+    let mut altered = blocks.to_vec();
+    altered[16].transactions[1].fee += 1;
+    assert!(replay(&case.tip, &altered).is_err());
+
+    for (tip, bodies) in [(&case.checkpoint, prefix), (&case.tip, blocks)] {
+        let report = replay(tip, bodies).unwrap();
+        let mut reversed = bodies.to_vec();
+        reversed.reverse();
+        assert_eq!(report, replay(tip, &reversed).unwrap());
+        let target = path.join(format!("gd08-{}.json", bodies.len()));
+        fs::write(target, serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+}
+
 fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV3]) {
     assert_eq!(fs::read_to_string(path.join("seal")).unwrap(), seal(case));
     let (mut claim, pin) = checkpoint(case, local);
@@ -304,6 +331,7 @@ fn replay_case(path: &Path, case: &Case, local: &Local, blocks: &[BlockEnvelopeV
     #[cfg(feature = "pulsehash-study")]
     if local.divisor == 8 {
         check_recovered_jobs(local, &combined);
+        check_recovered_gd08(path, case, local, &combined);
     }
     if local.schedule == SPENDS {
         check_late_merge(local, &combined[..16], &combined[16]);

@@ -687,6 +687,58 @@ fn result_json(report: &DormantGd08HybridOrdinaryTrialV3) -> Value {
     })
 }
 
+/// Test-only accounting over both authenticated views of each D=8 restart.
+/// Recompute the graph from the actual recovered bodies. No legacy proof
+/// selector or caller-provided classifications enter this path.
+#[cfg(feature = "pulsehash-study")]
+pub(crate) fn replay_pulsehash_d8(
+    binding: &ChainBindingV3,
+    genesis_ns: u64,
+    tip: &BlockId,
+    blocks: &[BlockEnvelopeV3],
+    limits: DormantNativeHybridBodyBudgetV3,
+    opening: &[Utxo],
+) -> Result<Value, PulseError> {
+    use crate::native_gd08_order_kernel_v3::order_replayed_study;
+    use crate::native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study;
+    use crate::pow_v3::pulsehash_cpu_study::CpuProfile;
+
+    if !matches!(blocks.len(), 16 | 32) {
+        return Err(reject("unexpected D=8 history length"));
+    }
+    let chain = binding.chain_id();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, genesis_ns)?;
+    let root = genesis.hash.clone();
+    if root != hex::encode(binding.genesis_hash()) {
+        return Err(reject("foreign D=8 genesis"));
+    }
+    let mut envelopes = BTreeMap::from([(root.clone(), genesis)]);
+    for block in blocks {
+        let prior = envelopes.insert(block.hash.clone(), block.clone());
+        if prior.is_some() {
+            return Err(reject("duplicate D=8 block"));
+        }
+    }
+    let headers = checked_headers(binding, &envelopes, limits, opening)?;
+    let profile = CpuProfile::new(chain)?;
+    let input: Vec<_> = blocks.iter().map(|b| b.header.clone()).collect();
+    let trial = derive_pulsehash_d8_ghostdag_study(&profile, &root, &headers[&root], &input)?;
+    let order = order_replayed_study(chain, &root, tip, &headers, &trial)?;
+    let all = account_ordinary(binding, &envelopes, opening, ALL, order.clone())?;
+    let eligible = account_ordinary(binding, &envelopes, opening, ELIGIBLE, order)?;
+    let ordered: Vec<_> = all
+        .ordered
+        .iter()
+        .map(|block| json!([block.block_hash, role_name(block.role), block.height]))
+        .collect();
+    Ok(json!({
+        "order_digest": all.order_digest,
+        "ordered": ordered,
+        "all_envelopes": result_json(&all),
+        "eligible_only": result_json(&eligible),
+    }))
+}
+
 /// Rust-derived export. `expected` holds Rust results only; the oracle
 /// recomputes both hypotheses from `opening` and `blocks` independently.
 fn export(corpus: &Corpus) -> Value {

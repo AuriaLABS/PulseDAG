@@ -26,7 +26,8 @@ use crate::{
     errors::PulseError,
     header_v3::BlockHeaderV3,
     native_gd08_order_kernel_v3::{
-        derive_dormant_native_gd08_order_from_ghostdag_trial, DormantGd08Role,
+        derive_dormant_native_gd08_order_from_ghostdag_trial, DormantGd08OrderPreview,
+        DormantGd08Role,
     },
     native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
     state::UtxoState,
@@ -109,6 +110,25 @@ pub fn inspect_dormant_native_gd08_hybrid_ordinary_trial(
     opening: &[Utxo],
     hypothesis: DormantGd08OrdinaryHypothesisV3,
 ) -> Result<DormantGd08HybridOrdinaryTrialV3, PulseError> {
+    let headers = checked_headers(binding, envelopes, budget, opening)?;
+    let genesis = hex::encode(binding.genesis_hash());
+    let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+        binding.chain_id(),
+        frozen_genesis_ns,
+        &genesis,
+        tip,
+        &headers,
+        trial_k,
+    )?;
+    account_ordinary(binding, envelopes, opening, hypothesis, order)
+}
+
+fn checked_headers(
+    binding: &ChainBindingV3,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    budget: DormantNativeHybridBodyBudgetV3,
+    opening: &[Utxo],
+) -> Result<BTreeMap<BlockId, BlockHeaderV3>, PulseError> {
     if envelopes.is_empty() || envelopes.len() > MAX_DORMANT_V3_DAG_HEADERS {
         return Err(reject("bounded envelope count"));
     }
@@ -138,16 +158,19 @@ pub fn inspect_dormant_native_gd08_hybrid_ordinary_trial(
         validate_dormant_native_hybrid_witness_envelope_v3(envelope, binding, budget)?;
         headers.insert(hash.clone(), envelope.header.clone());
     }
+    Ok(headers)
+}
 
+// Both callers derive the order from these checked bodies. No external
+// entry point accepts a supplied order, role assignment or proof selector.
+fn account_ordinary(
+    binding: &ChainBindingV3,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    opening: &[Utxo],
+    hypothesis: DormantGd08OrdinaryHypothesisV3,
+    order: DormantGd08OrderPreview,
+) -> Result<DormantGd08HybridOrdinaryTrialV3, PulseError> {
     let genesis = hex::encode(binding.genesis_hash());
-    let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
-        binding.chain_id(),
-        frozen_genesis_ns,
-        &genesis,
-        tip,
-        &headers,
-        trial_k,
-    )?;
     if order.ordered.len() != envelopes.len() || order.ordered.first() != Some(&genesis) {
         return Err(reject(
             "unrelated bodies, missing frozen genesis or incomplete DAG",
@@ -308,6 +331,9 @@ fn outputs(tx: &Transaction, height: u64) -> Result<Vec<(OutPoint, Utxo)>, Pulse
         })
         .collect()
 }
+
+#[cfg(all(test, feature = "pulsehash-study"))]
+pub(crate) use tests::replay_pulsehash_d8;
 
 #[cfg(test)]
 #[path = "native_gd08_hybrid_ordinary_trial_v3/tests.rs"]
