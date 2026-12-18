@@ -72,7 +72,9 @@ impl PulseHashD8RpcHistory {
         Ok(history)
     }
 
-    fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
+    /// Compute the offline header commitment for an already verified history.
+    /// This does not pin the history or confer monetary acceptance.
+    pub fn history_commitment(&self, generation: u64) -> Result<[u8; 32], String> {
         let chain = self.profile.chain_id();
         let mut hashes = self
             .headers

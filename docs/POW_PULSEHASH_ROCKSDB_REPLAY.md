@@ -121,6 +121,40 @@ These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
 
+## Competing solutions from the same generation
+
+The [independent vector](fixtures/pulsehash_v1_1_atomic_d8.json) starts at
+zero issuance. Five siblings and their join form generation 1. In this
+test only, the selected-and-blue hypothesis counts five positions. The
+first two valid nonces for its successor are 1 and 9. Two CPU lanes find
+those same block IDs through the in-process HTTP template and share check.
+
+The daemon integration test consumes the same vector in a separate process.
+It revalidates the complete bodies and both solutions against one pinned
+RPC job. A substituted durable history must prevent either write. After
+restoring the fixture, two threads compete under one lock. A synchronous
+batch persists the winning body, membership, journal, header history,
+tip, generation, order digest, UTXO root, reserve rows and supply before
+the in-memory view changes. The test reopens RocksDB, compares every key,
+decodes the stored frames and checks full replay against Python's pins.
+Both old shares must then fail and a new job must be possible.
+
+A second test launches two child processes against fresh directories. Each
+uses the same writer and the first valid solution. Exit 86 occurs with the
+batch ready, before submission. The parent must recover generation 1 and
+still accept the original work. Exit 87 occurs after synchronous acknowledgement
+but before publication. The parent must recover generation 2 and reject the
+old parent. Both exits skip Rust destructors. Recovery opens RocksDB with
+write access for WAL replay and checks the whole keyspace and decoded frames.
+This leaves interruption inside the write and physical power loss untested.
+
+Run `python3 scripts/pulsehash_d8_atomic.py` to check the vector. The two
+Rust commands are
+`cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study`
+and `cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8`.
+These tests share vectors. There is no live submission endpoint, mature
+spend, production database writer or crash-durability claim.
+
 ## Restart and replay
 
 1. The core test exports the exact hybrid-signed 16-envelope snapshot and the
