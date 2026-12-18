@@ -9,54 +9,34 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use pulsedag_core::{
-    header_v3::compute_block_hash_v3,
-    native_gd08_hybrid_ordinary_trial_v3::pulsehash::{
-        maturity::Boundary, start_first_maturity_study,
-    },
-};
+use pulsedag_core::native_gd08_hybrid_ordinary_trial_v3::pulsehash::start_first_maturity_study;
 use pulsedag_rpc::pulsehash_d8_study::PulseHashD8NonceSubmission as Solution;
-use pulsedag_storage::PulseHashMaturityJournal;
+use pulsedag_storage::{PulseHashMaturityJob, PulseHashMaturityJournal};
 use tokio::sync::Notify;
 
 use super::{
     bytes32, dormant_native_genesis_envelope_v3_ns, fs, json, loopback, BTreeMap, BlockEnvelopeV3,
-    ChainBindingV3, CpuProfile, DormantGd08OrdinaryHypothesisV3, Path, Value,
+    ChainBindingV3, DormantGd08OrdinaryHypothesisV3, Path, Value,
 };
 
 struct Work {
     journal: PulseHashMaturityJournal<'static>,
-    base: Boundary,
-    profile: CpuProfile,
-    template: BlockEnvelopeV3,
-    expected: Boundary,
-    id: String,
+    job: PulseHashMaturityJob,
     finished: Arc<Notify>,
 }
 
 impl Work {
     fn submit(&self, input: Solution) -> (StatusCode, String) {
-        if input.job_id != self.id {
-            return (StatusCode::CONFLICT, String::new());
-        }
-        let mut block = self.template.clone();
-        block.header.nonce = input.nonce;
-        // The fixed 500 ms transcript stays at the genesis target. Preflight
-        // and journal submission each derive the actual target from history.
-        let Ok(proof) = self.profile.verify_header(&block.header, 0x207f_ffff) else {
-            return (StatusCode::UNPROCESSABLE_ENTITY, String::new());
-        };
-        if proof.block_hash != self.expected.tip {
-            return (StatusCode::UNPROCESSABLE_ENTITY, String::new());
-        }
-        block.hash = proof.block_hash;
-        match self.journal.submit(&self.base, &block) {
-            Ok(edge) => {
-                assert_eq!(edge, self.expected);
-                (StatusCode::CREATED, edge.tip)
-            }
+        match self
+            .journal
+            .submit_nonce(&self.job, &input.job_id, input.nonce)
+        {
+            Ok(edge) => (StatusCode::CREATED, edge.tip),
             Err(error) if error == "stale maturity proposal" => {
                 (StatusCode::CONFLICT, String::new())
+            }
+            Err(error) if error == "invalid maturity solution" => {
+                (StatusCode::UNPROCESSABLE_ENTITY, String::new())
             }
             Err(error) => panic!("unexpected maturity journal error: {error}"),
         }
@@ -64,14 +44,14 @@ impl Work {
 }
 
 async fn get_work(State(work): State<Arc<Work>>) -> Response {
-    if work.journal.boundary().unwrap() != work.base {
+    if &work.journal.boundary().unwrap() != work.job.base() {
         work.finished.notify_one();
         return StatusCode::GONE.into_response();
     }
     Json(json!({
-        "chain_id": work.profile.chain_id(),
-        "job_id": work.id,
-        "header": work.template.header,
+        "chain_id": work.job.draft().chain_id,
+        "job_id": work.job.id(),
+        "header": work.job.draft().header,
     }))
     .into_response()
 }
@@ -144,7 +124,22 @@ async fn serve_and_recover() {
     };
     let base = journal.boundary().unwrap();
     assert_eq!(edges[index]["tip"], base.tip);
-    // Independently replay through the proposed block before serving work.
+    let mut template = suffix[index].clone();
+    template.hash.clear();
+    template.header.nonce = 0;
+    let job = journal.prepare_job(&template).unwrap();
+    println!("D8_BASE {}", json!(journal.commitments().unwrap()));
+    let finished = Arc::new(Notify::new());
+    let work = Arc::new(Work {
+        journal,
+        job,
+        finished: finished.clone(),
+    });
+    let routes = Router::new()
+        .route("/work", get(get_work).post(submit))
+        .with_state(work.clone());
+    loopback::serve(routes, finished).await;
+    // Independently replay through the proposed block after the journal accepts work.
     let mut check = replay();
     for block in &suffix[..=index] {
         check.append(block).unwrap();
@@ -156,27 +151,10 @@ async fn serve_and_recover() {
     assert_eq!(edges[index + 1]["balance"], expected.balance);
     assert_eq!(edges[index + 1]["reserved"], expected.reserved);
     assert_eq!(edges[index + 1]["issued"], expected.issued);
-    let mut template = suffix[index].clone();
-    template.hash.clear();
-    template.header.nonce = 0;
-    let draft = compute_block_hash_v3(&template.header, chain).unwrap();
-    let finished = Arc::new(Notify::new());
-    let work = Arc::new(Work {
-        journal,
-        id: format!("maturity-v1/{}/{draft}", base.score),
-        base,
-        profile: CpuProfile::new(chain).unwrap(),
-        template,
-        expected: expected.clone(),
-        finished: finished.clone(),
-    });
-    let routes = Router::new()
-        .route("/work", get(get_work).post(submit))
-        .with_state(work.clone());
-    loopback::serve(routes, finished).await;
     assert_eq!(work.journal.boundary().unwrap(), expected);
     drop(work);
     let restored = PulseHashMaturityJournal::recover(path, replay(), &suffix[..=index]).unwrap();
     assert_eq!(restored.boundary().unwrap(), expected);
+    println!("D8_DURABLE {}", json!(restored.commitments().unwrap()));
     println!("D8_RECOVERED {}", expected.tip);
 }

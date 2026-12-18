@@ -36,6 +36,13 @@ fn interrupt(index: usize, stage: i32) {
     assert_eq!(status.code(), Some(stage));
 }
 
+fn draft(block: &BlockEnvelopeV3) -> BlockEnvelopeV3 {
+    let mut template = block.clone();
+    template.hash.clear();
+    template.header.nonce = 0;
+    template
+}
+
 fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, ns: u64) {
     use crate::{
         NativeV3EnvelopeRestoreRecordV1, NativeV3HeaderRestoreRecordV2,
@@ -197,6 +204,84 @@ fn k32_settlement_survives_atomic_reopen() {
     drop(journal);
     assert!(PulseHashMaturityJournal::recover(&path, replay(), suffix).is_err());
     fs::remove_dir_all(&path).unwrap();
+
+    // Neither candidate is supplied to the writer as an expected answer.
+    let opening = replay();
+    let journal = PulseHashMaturityJournal::create(&path, opening.clone()).unwrap();
+    let job = journal.prepare_job(&draft(&suffix[0])).unwrap();
+    assert!(journal.prepare_job(&suffix[0]).is_err());
+    assert!(journal.submit_nonce(&job, "wrong", 0).is_err());
+    assert!(journal.submit_nonce(&job, job.id(), 3).is_err());
+    assert_eq!(journal.commitments().unwrap(), opening.commitments(1));
+    assert_eq!(journal.submit_nonce(&job, job.id(), 0).unwrap(), release);
+    assert!(journal.submit_nonce(&job, job.id(), 0).is_err());
+
+    let mut parent = opening.clone();
+    parent.append(&suffix[0]).unwrap();
+    let template = draft(&suffix[1]);
+    assert!(journal.prepare_job(&draft(&forged)).is_err());
+    let mut wrong_root = template.clone();
+    wrong_root.header.state_root = "0".repeat(64);
+    assert!(journal.prepare_job(&wrong_root).is_err());
+    let mut wrong_generation = journal.prepare_job(&template).unwrap();
+    wrong_generation.id = parent.prepare_job_id(9, &template).unwrap();
+    assert!(journal
+        .submit_nonce(&wrong_generation, wrong_generation.id(), 0)
+        .unwrap_err()
+        .contains("stale"));
+    let spend = journal.prepare_job(&template).unwrap();
+    assert!(journal.submit_nonce(&spend, spend.id(), 5).is_err());
+    assert_eq!(journal.commitments().unwrap(), parent.commitments(2));
+    let other = (1..128)
+        .find_map(|nonce| {
+            let mut block = template.clone();
+            block.header.nonce = nonce;
+            block.hash = compute_block_hash_v3(&block.header, chain).unwrap();
+            parent.clone().append(&block).ok().map(|_| block)
+        })
+        .expect("second valid D=8 solution");
+    assert_ne!(other.hash, suffix[1].hash);
+    let submit = |nonce| journal.submit_nonce(&spend, spend.id(), nonce);
+    let (winner, loser, accepted) = thread::scope(|scope| {
+        let a = scope.spawn(|| submit(0));
+        let b = scope.spawn(|| submit(other.header.nonce));
+        match (a.join().unwrap(), b.join().unwrap()) {
+            (Ok(edge), Err(e)) if e.contains("stale") => (&suffix[1], &other, edge),
+            (Err(e), Ok(edge)) if e.contains("stale") => (&other, &suffix[1], edge),
+            pair => panic!("expected exactly one distinct nonce winner, got {pair:?}"),
+        }
+    });
+    assert_eq!(accepted.tip, winner.hash);
+    assert_eq!(accepted.balance + accepted.reserved, accepted.issued);
+    for key in ["member", "body"] {
+        assert!(journal
+            .db
+            .get(format!("{key}/{}", loser.hash))
+            .unwrap()
+            .is_none());
+    }
+    parent.append(winner).unwrap();
+    assert_eq!(journal.commitments().unwrap(), parent.commitments(3));
+    drop(journal);
+    let history = [suffix[0].clone(), winner.clone()];
+    let journal = PulseHashMaturityJournal::recover(&path, opening.clone(), &history).unwrap();
+    assert_eq!(journal.boundary().unwrap(), accepted);
+    // Even identical head and journal records with a valid monetary root
+    // cannot substitute a different authenticated order.
+    let mut fake: Value =
+        serde_json::from_slice(&journal.db.get("head").unwrap().unwrap()).unwrap();
+    fake["commitments"]["order"] = json!("0".repeat(64));
+    for key in ["head", "journal/7202"] {
+        journal
+            .db
+            .put(key, serde_json::to_vec(&fake).unwrap())
+            .unwrap();
+    }
+    assert!(journal.commitments().is_err());
+    assert!(journal.boundary().is_err());
+    drop(journal);
+    assert!(PulseHashMaturityJournal::recover(&path, opening, &history).is_err());
+    fs::remove_dir_all(&path).unwrap();
 }
 
 #[test]
@@ -246,9 +331,11 @@ fn first_mature_spend_survives_atomic_reopen() {
         assert!(matches!(stage, BEFORE_BATCH | AFTER_SYNC));
         assert!(index < suffix.len());
         let journal = recover(index).unwrap();
-        let base = journal.boundary().unwrap();
+        let job = journal.prepare_job(&draft(&suffix[index])).unwrap();
         STOP.set(stage);
-        journal.submit(&base, &suffix[index]).unwrap();
+        journal
+            .submit_nonce(&job, job.id(), suffix[index].header.nonce)
+            .unwrap();
         panic!("child returned from a submission that should have terminated it");
     }
 

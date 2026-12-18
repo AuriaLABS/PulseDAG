@@ -360,6 +360,9 @@ jobs:
           python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
           grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
           for score in 7201 7202; do
+            for profile in k3 k32; do
+              grep -Exq "PASS D8 journal job $profile $score history and order [0-9a-f]{64}" "$log"
+            done
             grep -Exq "PASS D8 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
             grep -Exq "PASS D8 K=32 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
           done

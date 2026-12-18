@@ -3,6 +3,7 @@
 //! Only verified pairs above a shared 7,200 tip can be compared here.
 
 use super::*;
+use crate::header_v3::compute_block_hash_v3;
 use crate::retarget_v3::{
     expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
 };
@@ -23,6 +24,18 @@ pub struct Boundary {
     pub fees: u64,
 }
 
+/// Commitments to a verified view. These are outputs of replay, never inputs
+/// to the evaluator. Both digests cover red blocks as well as paid positions.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ReplayCommitments {
+    pub chain: String,
+    pub genesis: String,
+    pub eligible_only: bool,
+    pub generation: u64,
+    pub history: String,
+    pub order: String,
+}
+
 /// Fork a verified parent without accepting caller-supplied coins or history.
 /// Only the immutable chain profile is shared between the two views.
 #[derive(Clone)]
@@ -36,6 +49,9 @@ pub struct FirstMaturity<'a> {
     live: BTreeMap<OutPoint, Utxo>,
     current: Boundary,
     pair_base: Option<BlockId>,
+    eligible_only: bool,
+    ordered: Vec<(BlockId, DormantGd08AnchorSlot)>,
+    spine_len: usize,
 }
 
 fn sample(header: &BlockHeaderV3) -> V3RetargetSample {
@@ -51,6 +67,7 @@ impl<'a> FirstMaturity<'a> {
         blocks: &BTreeMap<BlockId, BlockEnvelopeV3>,
         tip: &BlockId,
         prefix: Projection,
+        order: DormantGd08OrderPreview,
     ) -> Result<Self, PulseError> {
         let Projection { ordinary, rewards } = prefix;
         if rewards.economic_score < 2 || !ordinary.final_rows.is_empty() {
@@ -90,6 +107,14 @@ impl<'a> FirstMaturity<'a> {
             }
         }
         let header = &blocks[tip].header;
+        let ordered = order
+            .ordered
+            .into_iter()
+            .map(|id| {
+                let slot = order.slots[&id];
+                (id, slot)
+            })
+            .collect();
         Ok(Self {
             binding,
             profile: Arc::new(CpuProfile::new(binding.chain_id())?),
@@ -99,6 +124,9 @@ impl<'a> FirstMaturity<'a> {
             pending,
             live: BTreeMap::new(),
             pair_base: None,
+            eligible_only: ordinary.hypothesis == DormantGd08OrdinaryHypothesisV3::EligibleOnly,
+            ordered,
+            spine_len: order.selected_spine.len(),
             current: Boundary {
                 score: rewards.economic_score,
                 height: header.height,
@@ -118,6 +146,76 @@ impl<'a> FirstMaturity<'a> {
 
     pub fn coins(&self) -> &BTreeMap<OutPoint, Utxo> {
         &self.live
+    }
+
+    /// Hash the exact fork and suffix only at a journal or work boundary.
+    pub fn commitments(&self, generation: u64) -> ReplayCommitments {
+        let genesis = hex::encode(self.binding.genesis_hash());
+        let chain = self.binding.chain_id();
+        let history = self.profile.history_commitment(
+            &genesis,
+            generation,
+            &self.current.tip,
+            self.ordered
+                .iter()
+                .skip(1)
+                .map(|(id, _)| id.as_str())
+                .collect(),
+        );
+        let order = authenticated_order_digest(
+            chain,
+            self.spine_len,
+            self.ordered.iter().map(|(id, slot)| (id.as_str(), *slot)),
+        );
+        ReplayCommitments {
+            chain: chain.to_owned(),
+            genesis,
+            eligible_only: self.eligible_only,
+            generation,
+            history: hex::encode(history),
+            order,
+        }
+    }
+
+    /// Preflight an unsolved draft against a disposable copy. No unmined
+    /// view escapes this method. A solved block must still go through append.
+    pub fn prepare_job_id(
+        &self,
+        generation: u64,
+        draft: &BlockEnvelopeV3,
+    ) -> Result<String, PulseError> {
+        use sha3::{Digest, Sha3_256};
+        if !self.eligible_only
+            || generation == 0
+            || !draft.hash.is_empty()
+            || draft.header.nonce != 0
+        {
+            return Err(reject("expected eligible-only nonce-zero draft"));
+        }
+        let (score, bits) = self.next_header(&draft.header)?;
+        self.profile.prepare(&draft.header, bits)?;
+        let mut block = draft.clone();
+        block.hash = compute_block_hash_v3(&block.header, self.binding.chain_id())?;
+        self.clone().apply_child(&block, score)?;
+
+        let pin = self.commitments(generation);
+        let edge = &self.current;
+        let mut digest = Sha3_256::new();
+        digest.update(b"PulseDAG/PulseHash-D8/maturity-job/v2\0");
+        digest.update(generation.to_le_bytes());
+        for field in [&pin.history, &pin.order, &edge.root, &block.hash] {
+            digest.update(field.as_bytes());
+        }
+        for value in [
+            edge.score,
+            edge.balance,
+            edge.reserved,
+            edge.issued,
+            edge.fees,
+        ] {
+            digest.update(value.to_le_bytes());
+        }
+        Ok(hex::encode(digest.finalize()))
     }
 
     /// Compare two completed, equally long selected branches of this study.
@@ -143,8 +241,15 @@ impl<'a> FirstMaturity<'a> {
     /// One selected child only. Check every proof, spend and state commitment
     /// before advancing the window or consuming a pending reward.
     pub fn append(&mut self, block: &BlockEnvelopeV3) -> Result<(), PulseError> {
+        let (score, bits) = self.next_header(&block.header)?;
+        if self.profile.verify_header(&block.header, bits)?.block_hash != block.hash {
+            return Err(reject("incorrect D=8 identity"));
+        }
+        self.apply_child(block, score)
+    }
+
+    fn next_header(&self, header: &BlockHeaderV3) -> Result<(u64, u32), PulseError> {
         let prior = &self.current;
-        let header = &block.header;
         let score = add(prior.score, 1)?;
         let cadence = &PRODUCTION_CADENCE_V3;
         if score > LAST_SCORE
@@ -162,9 +267,13 @@ impl<'a> FirstMaturity<'a> {
         let bits = expected_difficulty_for_pulsehash_d8_window_ns(&self.samples)
             .map_err(|e| reject(format!("{e:?}")))?
             .expected_bits;
-        if self.profile.verify_header(header, bits)?.block_hash != block.hash {
-            return Err(reject("incorrect D=8 identity"));
-        }
+        Ok((score, bits))
+    }
+
+    fn apply_child(&mut self, block: &BlockEnvelopeV3, score: u64) -> Result<(), PulseError> {
+        let prior = &self.current;
+        let header = &block.header;
+        let cadence = &PRODUCTION_CADENCE_V3;
         let mut live = self.live.clone();
         stage_linear_spends(block, self.binding, &mut live)?;
         let claim = reward_claim(block, self.binding)?;
@@ -226,6 +335,14 @@ impl<'a> FirstMaturity<'a> {
         }
         self.samples.insert(0, sample(header));
         self.samples.truncate(PRODUCTION_V3_RETARGET_WINDOW);
+        self.ordered.push((
+            block.hash.clone(),
+            DormantGd08AnchorSlot {
+                anchor: self.spine_len,
+                role: DormantGd08Role::Selected,
+            },
+        ));
+        self.spine_len += 1;
         self.blue_score = header.blue_score;
         self.live = live;
         self.current = next;
