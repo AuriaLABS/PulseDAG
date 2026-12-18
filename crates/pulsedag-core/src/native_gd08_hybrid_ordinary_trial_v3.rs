@@ -17,7 +17,7 @@
 //! ordinary-spend prefix only and must not be compared with an issuance root.
 //!
 //! The separate pulsehash-study module replays the selected proof from
-//! zero issuance and projects pre-maturity rewards. It has no live callers.
+//! zero issuance and studies the first two maturities. It has no live callers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -278,15 +278,6 @@ fn account_ordinary(
     if balance.checked_add(total_fee) != Some(opening_balance) {
         return Err(reject("ordinary-prefix conservation failed"));
     }
-    let mut state = UtxoState::default();
-    for (outpoint, coin) in &live {
-        state
-            .address_index
-            .entry(coin.address.clone())
-            .or_default()
-            .push(outpoint.clone());
-        state.utxos.insert(outpoint.clone(), coin.clone());
-    }
     Ok(DormantGd08HybridOrdinaryTrialV3 {
         hypothesis,
         order_digest: order.digest,
@@ -297,9 +288,49 @@ fn account_ordinary(
         total_fee,
         opening_balance,
         balance,
-        state_root: state.compute_state_root()?,
+        state_root: live_root(&live)?,
         final_rows: live.into_values().collect(),
     })
+}
+
+fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
+    let mut state = UtxoState::default();
+    for (outpoint, coin) in live {
+        state
+            .address_index
+            .entry(coin.address.clone())
+            .or_default()
+            .push(outpoint.clone());
+        state.utxos.insert(outpoint.clone(), coin.clone());
+    }
+    state.compute_state_root()
+}
+
+// Only parent-state outputs can fund an ordinary spend. Releases from the
+// current position are added by the caller after this check succeeds.
+#[cfg(feature = "pulsehash-study")]
+fn stage_linear_spends(
+    block: &BlockEnvelopeV3,
+    binding: &ChainBindingV3,
+    live: &mut BTreeMap<OutPoint, Utxo>,
+) -> Result<(), PulseError> {
+    validate_dormant_native_hybrid_witness_envelope_v3(
+        block,
+        binding,
+        DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
+    )?;
+    let spends = ordinary(block)?;
+    if spends.len() > 1 {
+        return Err(reject("first maturity study allows at most one spend"));
+    }
+    for tx in spends {
+        validate_dormant_hybrid_utxo_spend_v3(tx, binding, live)?;
+        for input in &tx.inputs {
+            live.remove(&input.previous_output);
+        }
+        live.extend(outputs(tx, block.header.height)?);
+    }
+    Ok(())
 }
 
 /// Ordinary spends of a body. A non-genesis body must lead with its reward

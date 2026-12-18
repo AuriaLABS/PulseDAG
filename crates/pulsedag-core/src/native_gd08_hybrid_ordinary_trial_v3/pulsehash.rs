@@ -1,6 +1,7 @@
 //! Bounded, offline matrix/Q64/D=8 monetary replay. The first 32 blocks
-//! at 500 ms precede the first possible maturity. This module cannot
-//! settle a claim, authorize storage, or choose a red-block policy.
+//! at 500 ms precede the first possible maturity. A separate linear
+//! continuation studies release under a fixed-prefix assumption only.
+//! Neither path authorizes storage or chooses a red-block policy.
 
 use super::*;
 use crate::{
@@ -14,6 +15,30 @@ use crate::{
     pow_v3::pulsehash_cpu_study::CpuProfile,
     reward_settlement_v3::{settlement_outpoint_v3, validate_dormant_hybrid_non_genesis_reward_v3},
 };
+
+pub mod maturity;
+
+/// Construct a bounded study from complete bodies only. The prefix is
+/// assumed fixed for this experiment. No finality is inferred from PoW.
+pub fn start_first_maturity_study<'a>(
+    binding: &'a ChainBindingV3,
+    genesis_ns: u64,
+    tip: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    hypothesis: DormantGd08OrdinaryHypothesisV3,
+) -> Result<maturity::FirstMaturity<'a>, PulseError> {
+    let prefix =
+        inspect_pulsehash_d8_from_genesis(binding, genesis_ns, tip, envelopes, hypothesis)?;
+    maturity::FirstMaturity::from_prefix(binding, envelopes, tip, prefix)
+}
+
+fn reward_claim<'a>(
+    block: &'a BlockEnvelopeV3,
+    binding: &ChainBindingV3,
+) -> Result<&'a Transaction, PulseError> {
+    validate_dormant_hybrid_non_genesis_reward_v3(&block.transactions, binding)
+        .map_err(|error| reject(error.to_string()))
+}
 
 /// A claim is checked even when it receives neither an ordinal nor a reserve.
 /// The prospective outpoint is block-bound. It is never a spendable output.
@@ -137,9 +162,7 @@ pub(super) fn project(
         if owner != id {
             return Err(reject("misassigned D=8 fee"));
         }
-        let body = &envelopes[id].transactions;
-        let claim = validate_dormant_hybrid_non_genesis_reward_v3(body, binding)
-            .map_err(|error| reject(error.to_string()))?;
+        let claim = reward_claim(&envelopes[id], binding)?;
         let mut position = ClaimPosition {
             block: id.clone(),
             claim: claim.txid.clone(),

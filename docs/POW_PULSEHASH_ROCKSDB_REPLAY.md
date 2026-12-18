@@ -83,6 +83,37 @@ to a red exclusion under `eligible_only`. Both yield the same root in this
 fixture. The check cannot choose a red policy. It assumes one mature test
 output and excludes all reward claims and issuance.
 
+## First maturity from an empty genesis
+
+A separate in-memory experiment fixes the verified five-sibling fork
+at its join under trial K=3. It replays every selected child through
+economic position 7,202. Each child has one parent. The D=8 window uses
+only the selected ancestry. Each proof, claim, witness root and spendable
+root is checked before advancing. There is no opening coin, supplied
+score, finality signal, rollback or database restoration in this test.
+
+Under the trial rule, spends see the parent state. Releases enter the
+closing view after ordinary spends. The first claim earns its subsidy at
+position 1. Its age first reaches 3,600 economic seconds at position
+7,201. A valid spend at that same position fails. At 7,202 it pays one
+atom in fees and the second claim matures. The fee goes back into the
+reserve. The spendable balance plus the reserve equals issuance.
+
+| Score | Height including red | Height excluding red | Issued atoms | Reserved atoms | Spendable atoms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7,200 | 7,196 | 7,197 | 2,637,337,660,648 | 2,637,337,660,648 | 0 |
+| 7,201 | 7,197 | 7,198 | 2,637,703,957,546 | 2,637,337,660,649 | 366,296,897 |
+| 7,202 | 7,198 | 7,199 | 2,638,070,254,443 | 2,637,337,660,650 | 732,593,793 |
+
+Run `python3 scripts/pulsehash_d8_maturity.py` to re-mine both transcripts
+from the pinned owner and transaction IDs. Regeneration with `--emit`
+uses OpenSSL 3.5 and public test seeds. Rust regenerates and checks the
+Ed25519 and ML-DSA-65 spend in
+`cargo test --locked -p pulsedag-core --features pulsehash-study --lib pulsehash_d8_first_mature_hybrid_spend`.
+Both implementations compare the SHA-256 digest of the concatenated raw
+suffix block IDs and all six boundary reports. The height difference
+depends on the red rule. Neither alternative is approved for deployment.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
@@ -120,6 +151,76 @@ for zero-genesis replay.
 These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
+
+## Competing solutions from the same generation
+
+The [independent vector](fixtures/pulsehash_v1_1_atomic_d8.json) starts at
+zero issuance. Five siblings and their join form generation 1. In this
+test only, the selected-and-blue hypothesis counts five positions. The
+first two valid nonces for its successor are 1 and 9. Two CPU lanes find
+those same block IDs through the in-process HTTP template and share check.
+
+The daemon integration test consumes the same vector in a separate process.
+It revalidates the complete bodies and both solutions against one pinned
+RPC job. A substituted durable history must prevent either write. After
+restoring the fixture, two threads compete under one lock. A synchronous
+batch persists the winning body, membership, journal, header history,
+tip, generation, order digest, UTXO root, reserve rows and supply before
+the in-memory view changes. The test reopens RocksDB, compares every key,
+decodes the stored frames and checks full replay against Python's pins.
+Both old shares must then fail and a new job must be possible.
+
+A second test launches two child processes against fresh directories. Each
+uses the same writer and the first valid solution. Exit 86 occurs with the
+batch ready, before submission. The parent must recover generation 1 and
+still accept the original work. Exit 87 occurs after synchronous acknowledgement
+but before publication. The parent must recover generation 2 and reject the
+old parent. Both exits skip Rust destructors. Recovery opens RocksDB with
+write access for WAL replay and checks the whole keyspace and decoded frames.
+This leaves interruption inside the write and physical power loss untested.
+
+Run `python3 scripts/pulsehash_d8_atomic.py` to check the vector. The two
+Rust commands are
+`cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study`
+and `cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8`.
+These tests share vectors. There is no live submission endpoint, mature
+spend, production database writer or crash-durability claim.
+
+## Two-process HTTP and durable receipt
+
+Run `python3 scripts/test_pulsehash_d8_loopback.py` from the repository root.
+This compiles two opt-in Rust tests. The daemon test binds an ephemeral port
+on 127.0.0.1. A separate miner test connects directly with redirects and
+proxies disabled. Only this test process registers the one-generation route.
+The regular node, public RPC, network configuration and mining flags stay
+unchanged.
+
+The server retains the sealed job and body. For this study the job ID is
+SHA3-256 over the following sequence.
+
+1. ASCII `PulseDAG/PulseHash-D8/nonce-job-study/v1` and one zero byte.
+2. The generation as eight little-endian bytes.
+3. The 32 raw bytes of the verified history commitment.
+4. The 64 lowercase ASCII hex bytes of the chain-bound block ID after
+   setting the template nonce to zero.
+
+Python recomputes the ID from the pinned base. The miner checks that ID and
+every template field. A submission carries only `job_id` and `nonce`. The ID
+identifies work and confers no authority. The server verifies the proof on
+the retained template before matching one of the two allowed fixture bodies.
+The writer rechecks the job and complete base under the same lock as the
+synchronous batch.
+
+The client tests a wrong ID, an injected header and an invalid nonce before
+racing two valid CPU solutions. Exactly one request must return HTTP 201 and
+its block ID. The competitor and both retries must return 409. The template
+then returns 410. After shutdown the daemon reopens the database, checks all
+rows and replays the frames. The harness requires the HTTP receipt and the
+recovered tip to match the same independently pinned successor.
+
+This checks a bounded, claim-only D=8 fixture before maturity. A public
+endpoint, a continuous job publisher, authenticated production parameters,
+mature spends and unrestricted candidate admission remain outside the test.
 
 ## Restart and replay
 
