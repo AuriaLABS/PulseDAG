@@ -92,7 +92,7 @@ fn first_mature_spend_survives_atomic_reopen() {
     // Abrupt exits bypass Rust destructors. Keep the parent off the DB until
     // the child is gone and require the complete old or new generation.
     drop(PulseHashMaturityJournal::create(&interrupted, replay()).unwrap());
-    for index in 0..suffix.len() {
+    for (index, block) in suffix.iter().enumerate() {
         let mut previous = None;
         for stage in [BEFORE_BATCH, AFTER_SYNC] {
             interrupt(index, stage);
@@ -108,7 +108,7 @@ fn first_mature_spend_survives_atomic_reopen() {
             if stage == BEFORE_BATCH {
                 previous = Some(edge);
             } else {
-                let retry = journal.submit(previous.as_ref().unwrap(), &suffix[index]);
+                let retry = journal.submit(previous.as_ref().unwrap(), block);
                 assert!(retry.unwrap_err().contains("stale"));
                 assert_eq!(journal.boundary().unwrap(), edge);
             }
