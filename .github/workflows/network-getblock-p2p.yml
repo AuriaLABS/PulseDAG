@@ -1,0 +1,176 @@
+name: Network / GetBlock P2P (NO GO)
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/network-getblock-p2p.yml
+      - Cargo.lock
+      - configs/public-testnet/node.env.template
+      - crates/pulsedag-p2p/Cargo.toml
+      - crates/pulsedag-p2p/src/getblock.rs
+      - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/messages.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_accepted_snapshot_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_codec_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_dispatch_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_inbound_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_outbound_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_pending_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+      - crates/pulsedag-p2p/src/messages/direct_getblock_v1.rs
+      - crates/pulsedag-p2p/src/sync_state.rs
+      - crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+      - crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+      - scripts/check_getblock_no_activation.py
+      - scripts/run_getblock_tests.sh
+      - scripts/tests/test_getblock_ci.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  consolidated-noise-getblock-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify the candidate and reject activation
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
+          python3 scripts/check_getblock_no_activation.py --self-test
+          python3 scripts/check_getblock_no_activation.py
+          bash scripts/tests/test_getblock_ci.sh
+
+      - name: Check codec, correlation and ticket boundaries
+        run: |
+          set -euo pipefail
+          grep -Fq '"request-response"' crates/pulsedag-p2p/Cargo.toml
+          grep -Fq 'pub mod direct_getblock_codec_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'pub mod direct_getblock_pending_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'pub mod direct_getblock_outbound_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'pub mod direct_getblock_dispatch_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'direct_getblock: DirectGetBlockSwarmBehaviourV1' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'peer_addressed_getblock_local_sequence' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'reserve_peer_addressed_getblock_local_request_id(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.checked_add(1)' crates/pulsedag-p2p/src/getblock.rs
+          grep -Fq 'peer_addressed_getblock_local_request_id(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.outstanding_getblock_requests' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.contains_key(&request_id)' crates/pulsedag-p2p/src/getblock.rs
+          grep -Fq 'pub mod direct_getblock_swarm_bindings_v1;' crates/pulsedag-p2p/src/messages.rs
+
+      - name: Check accepted DAG, snapshots and response channels
+        run: |
+          set -euo pipefail
+          grep -Fq 'pub mod direct_getblock_inbound_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'accepted_chain.dag.blocks.get(' crates/pulsedag-p2p/src/messages/direct_getblock_inbound_v1.rs
+          grep -Fq 'DirectGetBlockAcceptedSnapshotV1::from_accepted_chain(' crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs || grep -Fq 'pub fn respond_from_accepted_snapshot' crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs
+          grep -Fq '.dag' crates/pulsedag-p2p/src/messages/direct_getblock_accepted_snapshot_v1.rs
+          grep -Fq '.filter(|block| block.hash == requested_hash)' crates/pulsedag-p2p/src/messages/direct_getblock_accepted_snapshot_v1.rs
+          grep -Fq 'DirectGetBlockInboundErrorV1::SnapshotHashMismatch' crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs
+          grep -Fq 'pub mod direct_getblock_accepted_snapshot_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'pub mod direct_getblock_response_channel_v1;' crates/pulsedag-p2p/src/messages.rs
+          grep -Fq 'ResponseChannel<Vec<u8>>' crates/pulsedag-p2p/src/messages/direct_getblock_response_channel_v1.rs
+
+      - name: Check Swarm lifecycle, delivery and sanitized events
+        run: |
+          set -euo pipefail
+          grep -Fq 'DirectGetBlockSwarmBindingsV1' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'let mut direct_getblock_bindings =' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'match DirectGetBlockSwarmBindingsV1::new(&cfg.chain_id, *swarm.local_peer_id())' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_bindings.last_connection_closed(&peer_id)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_bindings.expire(std::time::Instant::now())' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_bindings.accept_response(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'summarize_unapproved_direct_getblock_event_v1(&event)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'PulseBehaviourEvent::DirectGetblock(event)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'pub fn deliver_verified_response_to_daemon(' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'pub fn bind_local_daemon_request(' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'pub fn deliver_bound_response_to_daemon(' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'local_daemon_request: Option<PeerAddressedBlockRequest>' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'bound_delivery_rejects_unregistered_peer_and_replay_without_second_map' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'local_daemon_request_id.as_deref()' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'self.accept_response(transport_id, authenticated_peer, raw, now)' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'InboundEvent::BlockDataMissing' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'InboundEvent::Block {' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+
+      - name: Check loopback-only Noise transport and staged sender
+        run: |
+          set -euo pipefail
+          grep -Fq 'issue_daemon_request_with(' crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+          grep -Fq 'deliver_bound_response_to_daemon(' crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+          grep -Fq 'ProtocolSupport::Inbound' crates/pulsedag-p2p/tests/direct_getblock_noise_roundtrip_v1.rs
+          grep -Fq 'ProtocolSupport::Full' crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+          grep -Fq 'DIRECT_GETBLOCK_STREAM_PROTOCOL_V1' crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+          grep -Fq 'issue_daemon_request_with(' crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+          grep -Fq 'deliver_bound_response_to_daemon(' crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+          grep -Fq '/ip4/127.0.0.1/tcp/0' crates/pulsedag-p2p/tests/direct_getblock_full_duplex_test_only_v1.rs
+          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
+          grep -Fq 'if DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED =>' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_bindings.issue_daemon_request_with(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'live_direct_behaviour.send_request(target, wire)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_bindings.deliver_bound_response_to_daemon(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_live_request_gate_regressions' crates/pulsedag-p2p/src/lib.rs
+
+      - name: Check exact local ticket cleanup on both transports
+        run: |
+          set -euo pipefail
+          grep -Fq 'outbound_failure_with_local_request(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'clear_failed_noise_getblock_local_request(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'exact_noise_outbound_failure_returns_only_original_daemon_local_request' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
+          grep -Fq 'failed_noise_request_cleans_only_exact_local_ticket_and_records_transport_error_once' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'legacy-getblock-publish-failed:local-ticket-released' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'clear_failed_gossipsub_getblock_publish(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'failed_gossipsub_getblock_publish_releases_only_exact_local_ticket' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'completed_getblock_ticket_cannot_be_erased_by_late_publish_failure' crates/pulsedag-p2p/src/lib.rs
+
+      - name: Pin Rust 1.91.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.91.0'
+          components: rustfmt, clippy
+
+      - name: Check formatting and locked targets
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo check --locked -p pulsedag-p2p --all-targets
+
+      - name: Run all P2P GetBlock regressions
+        run: bash scripts/run_getblock_tests.sh p2p
+
+      - name: Enforce strict P2P Clippy
+        run: cargo clippy --locked -p pulsedag-p2p --all-targets -- -D warnings
+
+      - name: Require unchanged dependencies
+        run: git diff --exit-code -- Cargo.lock
+
+      - name: Preserve exact generated Cargo.lock for independent review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-direct-getblock-lock-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep candidate SHA, toolchain and P2P test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: getblock-parity-${{ github.run_id }}
+          path: ci-evidence/getblock-parity/
+          if-no-files-found: error

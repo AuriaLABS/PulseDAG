@@ -1,0 +1,568 @@
+name: Consensus / Task39 replay and storage
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Replay phase to run
+        required: true
+        type: choice
+        options:
+          - foundation
+          - streaming
+          - snapshot-prune
+          - parallel
+      block_count:
+        description: "Leave blank for the original defaults (foundation and streaming 1000000, others 4096)"
+        type: string
+        required: false
+      permutation_window:
+        description: "Bounded arrival-permutation window (foundation only)"
+        type: string
+        required: true
+        default: "32"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only first-attempt pull_request runs share a PR cancellation group. Re-runs
+  # and push/tag/workflow_dispatch evidence are isolated by run_id.
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+# Every PR runs all four independent checks. Only manual runs select a phase.
+jobs:
+  replay-foundation:
+    if: github.event_name == 'pull_request' || inputs.phase == 'foundation'
+    name: deterministic replay foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DISPATCH_BLOCK_COUNT: ${{ inputs.block_count || '1000000' }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify exact candidate and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+
+      - name: Format and existing replay regressions
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-core selection::tests::selected_chain_rebuild_stops_on_cycle_without_quadratic_membership_scan
+          cargo test --locked -p pulsedag-core --test replay_determinism
+          cargo test --locked -p pulsedag-core --test replay_order_independence
+
+      - name: Phase2a self-test
+        run: |
+          set -euo pipefail
+          cargo run --locked --release -p pulsedag-core --example task39_phase2a_replay -- \
+            --self-test \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2a-selftest.json"
+          jq -e '
+            .schema == "pulsedag.task39.phase2a-replay.v1" and
+            .generated_blocks == 128 and
+            .generation_production_classifier_reference_checks == 128 and
+            .corpus_contract.metadata_replay_uses_production_ghostdag_classifier == true and
+            .corpus_contract.metadata_replay_uses_equivalence_checked_fast_path == true and
+            .corpus_contract.production_classifier_reference_check_limit == 4096 and
+            (.runs | length) == 2 and
+            (all(.runs[]; .production_classifier_reference_checks == 128)) and
+            .exact_equivalence == true and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false and
+            .corpus_contract.production_valid_pow_and_state_root_per_block == false
+          ' "$RUNNER_TEMP/task39-phase2a-selftest.json" >/dev/null
+
+      - name: Run exact-candidate replay foundation
+        shell: bash
+        env:
+          PR_BLOCK_COUNT: "4096"
+          DISPATCH_WINDOW: ${{ inputs.permutation_window }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            BLOCK_COUNT="$DISPATCH_BLOCK_COUNT"
+            WINDOW="$DISPATCH_WINDOW"
+          else
+            BLOCK_COUNT="$PR_BLOCK_COUNT"
+            WINDOW="32"
+          fi
+          mkdir -p "$RUNNER_TEMP/task39-phase2a"
+          cargo run --locked --release -p pulsedag-core --example task39_phase2a_replay -- \
+            --blocks "$BLOCK_COUNT" \
+            --window "$WINDOW" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2a/evidence.json"
+
+      - name: Enforce foundation contract without premature completion claim
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/task39-phase2a/evidence.json"
+          jq -e --arg sha "$CANDIDATE_SHA" --arg tree "$CANDIDATE_TREE" '
+            .candidate_sha == $sha and
+            .candidate_tree_sha == $tree and
+            .generated_blocks == .requested_blocks and
+            .topology.includes_parallel_blocks == true and
+            .topology.includes_multi_parent_joins == true and
+            .corpus_contract.metadata_replay_uses_equivalence_checked_fast_path == true and
+            .corpus_contract.production_classifier_reference_check_limit == 4096 and
+            .corpus_contract.metadata_replay_uses_production_ghostdag_classifier == (.requested_blocks <= 4096) and
+            .generation_production_classifier_reference_checks == (if .requested_blocks < 4096 then .requested_blocks else 4096 end) and
+            (. as $root | all(.runs[]; .production_classifier_reference_checks == (if $root.requested_blocks < 4096 then $root.requested_blocks else 4096 end))) and
+            .corpus_contract.canonical_rebuild_uses_production_ordered_dag_state_rebuild == true and
+            .corpus_contract.production_valid_pow_and_state_root_per_block == false and
+            .exact_equivalence == true and
+            (.runs | length) == 2 and
+            (.runs[0].observation.canonical_bundle_digest == .runs[1].observation.canonical_bundle_digest) and
+            (.runs[0].observation.selection_digest == .runs[1].observation.selection_digest) and
+            (.runs[0].observation.merge_set_digest == .runs[1].observation.merge_set_digest) and
+            (.runs[0].observation.ordered_dag_digest == .runs[1].observation.ordered_dag_digest) and
+            (.runs[0].observation.transaction_outcomes_digest == .runs[1].observation.transaction_outcomes_digest) and
+            (.runs[0].observation.state_digest == .runs[1].observation.state_digest) and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false and
+            (.coverage.missing_required_measurements | index("production_valid_pow_and_state_root_per_block")) != null and
+            (.coverage.missing_required_measurements | index("restart_snapshot_prune_same_corpus")) != null
+          ' "$E" >/dev/null
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_BLOCK_COUNT" -ge 1000000 ]; then
+            jq -e '.million_block_count_observed == true' "$E" >/dev/null
+          fi
+          sha256sum "$E" | tee "$RUNNER_TEMP/task39-phase2a/evidence.sha256"
+
+      - name: Upload exact-candidate replay foundation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task39-phase2a-replay-${{ env.CANDIDATE_SHA }}
+          path: |
+            ${{ runner.temp }}/task39-phase2a
+            ${{ runner.temp }}/task39-phase2a-selftest.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  production-valid-replay:
+    if: github.event_name == 'pull_request' || inputs.phase == 'streaming'
+    name: production-valid streaming replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DISPATCH_BLOCK_COUNT: ${{ inputs.block_count || '1000000' }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify exact candidate and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+
+      - name: Format and strict Clippy
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked -p pulsedag-core --example task39_phase2b_production_valid -- -D warnings
+
+      - name: Phase2b self-test
+        run: |
+          set -euo pipefail
+          cargo run --locked --release -p pulsedag-core --example task39_phase2b_production_valid -- \
+            --self-test \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2b-selftest.json"
+          jq -e '
+            .schema == "pulsedag.task39.phase2b-production-valid.v1" and
+            .production_validated_blocks == 128 and
+            .production_valid_pow_and_state_root_per_block == true and
+            .pow_failures == 0 and
+            .max_context_blocks <= .retained_context_limit and
+            .max_utxo_entries <= 2 and
+            .retained_context_limit > .retarget_window_size and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false
+          ' "$RUNNER_TEMP/task39-phase2b-selftest.json" >/dev/null
+
+      - name: Run exact-candidate production-valid replay
+        shell: bash
+        env:
+          PR_BLOCK_COUNT: "4096"
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            BLOCK_COUNT="$DISPATCH_BLOCK_COUNT"
+          else
+            BLOCK_COUNT="$PR_BLOCK_COUNT"
+          fi
+          mkdir -p "$RUNNER_TEMP/task39-phase2b"
+          cargo run --locked --release -p pulsedag-core --example task39_phase2b_production_valid -- \
+            --blocks "$BLOCK_COUNT" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2b/evidence.json"
+
+      - name: Enforce production-valid contract without premature completion claim
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/task39-phase2b/evidence.json"
+          jq -e --arg sha "$CANDIDATE_SHA" --arg tree "$CANDIDATE_TREE" '
+            .candidate_sha == $sha and
+            .candidate_tree_sha == $tree and
+            .production_validated_blocks == .requested_blocks and
+            .production_valid_pow_and_state_root_per_block == true and
+            .pow_failures == 0 and
+            .pow_attempts_total >= .production_validated_blocks and
+            .pow_attempts_max >= 1 and
+            .max_context_blocks <= .retained_context_limit and
+            .max_utxo_entries <= 2 and
+            .retained_context_limit > .retarget_window_size and
+            .bounded_validation_context == true and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false and
+            (.coverage.missing_required_measurements | index("restart_snapshot_prune_same_corpus")) != null and
+            (.coverage.missing_required_measurements | index("production_valid_parallel_dag_same_corpus")) != null
+          ' "$E" >/dev/null
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_BLOCK_COUNT" -ge 1000000 ]; then
+            jq -e '
+              .million_block_count_observed == true and
+              .production_validated_blocks >= 1000000
+            ' "$E" >/dev/null
+          fi
+          sha256sum "$E" | tee "$RUNNER_TEMP/task39-phase2b/evidence.sha256"
+
+      - name: Upload exact-candidate production-valid evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task39-phase2b-production-valid-${{ env.CANDIDATE_SHA }}
+          path: |
+            ${{ runner.temp }}/task39-phase2b
+            ${{ runner.temp }}/task39-phase2b-selftest.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  snapshot-prune:
+    if: github.event_name == 'pull_request' || inputs.phase == 'snapshot-prune'
+    name: production-valid same-corpus snapshot prune restart restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DISPATCH_BLOCK_COUNT: ${{ inputs.block_count || '4096' }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify exact candidate and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+
+      - name: Format, strict Clippy and existing storage regressions
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked -p pulsedag-storage --example task39_phase2c_snapshot_prune -- -D warnings
+          cargo test --locked -p pulsedag-storage --test task789_pruned_v2_restart
+          cargo test --locked -p pulsedag-storage --test v3_fast_sync_restore_rejoin
+
+      - name: Phase2c self-test
+        run: |
+          set -euo pipefail
+          cargo run --locked --release -p pulsedag-storage --example task39_phase2c_snapshot_prune -- \
+            --self-test \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2c-selftest.json"
+          jq -e '
+            .schema == "pulsedag.task39.phase2c-snapshot-prune.v1" and
+            .production_validated_blocks == 128 and
+            .production_valid_pow_and_state_root_per_block == true and
+            .restart_snapshot_prune_same_corpus == true and
+            .pruned_blocks > 0 and
+            .snapshot_export_restore_guarantees_explicit == true and
+            .cold_restart_state_digest_matches == true and
+            .imported_snapshot_state_digest_matches == true and
+            .imported_snapshot_survives_cold_restart == true and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false
+          ' "$RUNNER_TEMP/task39-phase2c-selftest.json" >/dev/null
+
+      - name: Run Phase2b reference and Phase2c exact-candidate same corpus
+        shell: bash
+        env:
+          PR_BLOCK_COUNT: "4096"
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            BLOCK_COUNT="$DISPATCH_BLOCK_COUNT"
+          else
+            BLOCK_COUNT="$PR_BLOCK_COUNT"
+          fi
+          mkdir -p "$RUNNER_TEMP/task39-phase2c"
+          cargo run --locked --release -p pulsedag-core --example task39_phase2b_production_valid -- \
+            --blocks "$BLOCK_COUNT" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2c/phase2b-reference.json"
+          cargo run --locked --release -p pulsedag-storage --example task39_phase2c_snapshot_prune -- \
+            --blocks "$BLOCK_COUNT" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2c/evidence.json"
+
+      - name: Enforce exact same-corpus lifecycle contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/task39-phase2c/evidence.json"
+          R="$RUNNER_TEMP/task39-phase2c/phase2b-reference.json"
+          jq -e --arg sha "$CANDIDATE_SHA" --arg tree "$CANDIDATE_TREE" '
+            .candidate_sha == $sha and
+            .candidate_tree_sha == $tree and
+            .production_validated_blocks == .requested_blocks and
+            .production_valid_pow_and_state_root_per_block == true and
+            .restart_snapshot_prune_same_corpus == true and
+            .snapshot_exists_before_prune == true and
+            .snapshot_export_restore_guarantees_explicit == true and
+            .pruned_blocks > 0 and
+            .persisted_blocks_before_prune == .requested_blocks and
+            .retained_blocks_after_prune <= .retained_context_limit and
+            .retained_context_limit > .retarget_window_size and
+            .max_utxo_entries <= 2 and
+            .cold_restart_state_digest_matches == true and
+            .cold_restart_state_root_matches == true and
+            .cold_restart_tip_matches == true and
+            .imported_snapshot_state_digest_matches == true and
+            .imported_snapshot_state_root_matches == true and
+            .imported_snapshot_tip_matches == true and
+            .imported_snapshot_survives_cold_restart == true and
+            .source_chain_anchor_valid == true and
+            .restored_chain_anchor_valid == true and
+            .runtime_gate_result == "PASS" and
+            .coverage.completion_eligible == false and
+            (.coverage.missing_required_measurements | index("restart_snapshot_prune_same_corpus")) == null and
+            (.coverage.missing_required_measurements | index("production_valid_parallel_dag_same_corpus")) != null
+          ' "$E" >/dev/null
+          jq -e --slurpfile ref "$R" '
+            .corpus_digest == $ref[0].corpus_digest and
+            .final_tip == $ref[0].final_tip and
+            .final_state_root == $ref[0].final_state_root and
+            .production_validated_blocks == $ref[0].production_validated_blocks
+          ' "$E" >/dev/null
+          sha256sum "$E" "$R" | tee "$RUNNER_TEMP/task39-phase2c/evidence.sha256"
+
+      - name: Upload exact-candidate Phase2c evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task39-phase2c-snapshot-prune-${{ env.CANDIDATE_SHA }}
+          path: |
+            ${{ runner.temp }}/task39-phase2c
+            ${{ runner.temp }}/task39-phase2c-selftest.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  production-valid-parallel:
+    if: github.event_name == 'pull_request' || inputs.phase == 'parallel'
+    name: activated-v2 same-corpus parallel replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      DISPATCH_BLOCK_COUNT: ${{ inputs.block_count || '4096' }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify exact candidate and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "CANDIDATE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+
+      - name: Format, Clippy, and activated-v2 fork regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked -p pulsedag-core --example task39_phase2d_parallel_valid -- -D warnings
+          cargo test --locked -p pulsedag-core network_context_v2::tests::parallel_valid_block_is_deferred_instead_of_rejected_by_live_tip_state
+          cargo test --locked -p pulsedag-core network_staging_v2::tests::merge_anchor_promotes_staged_side_tip_and_state_atomically
+
+      - name: Phase2d self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked --release -p pulsedag-core --example task39_phase2d_parallel_valid -- \
+            --self-test \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2d-selftest.json"
+          jq -e '
+            .schema == "pulsedag.task39.phase2d-parallel-valid.v1" and
+            .generated_blocks == 192 and
+            .topology.parallel_pairs > 0 and
+            .topology.multi_parent_joins == .topology.parallel_pairs and
+            .exact_equivalence == true and
+            .production_valid_parallel_dag_same_corpus == true and
+            .pow_failures == 0 and
+            (.runs | length) == 2 and
+            (.runs[0].rejected_events == 0) and
+            (.runs[1].rejected_events == 0) and
+            (.runs[1].missing_parent_events > 0) and
+            (.runs[1].retried_events > 0) and
+            .coverage.completion_eligible == false and
+            (.coverage.missing_required_measurements | index("restart_snapshot_prune_same_parallel_corpus")) != null and
+            .runtime_gate_result == "PASS"
+          ' "$RUNNER_TEMP/task39-phase2d-selftest.json" >/dev/null
+
+      - name: Run exact-candidate activated-v2 parallel replay
+        shell: bash
+        env:
+          PR_BLOCK_COUNT: "1024"
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            BLOCK_COUNT="$DISPATCH_BLOCK_COUNT"
+          else
+            BLOCK_COUNT="$PR_BLOCK_COUNT"
+          fi
+          mkdir -p "$RUNNER_TEMP/task39-phase2d"
+          cargo run --locked --release -p pulsedag-core --example task39_phase2d_parallel_valid -- \
+            --blocks "$BLOCK_COUNT" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --candidate-tree "$CANDIDATE_TREE" \
+            --out "$RUNNER_TEMP/task39-phase2d/evidence.json"
+
+      - name: Enforce production-valid parallel contract without premature completion claim
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/task39-phase2d/evidence.json"
+          jq -e --arg sha "$CANDIDATE_SHA" --arg tree "$CANDIDATE_TREE" '
+            .candidate_sha == $sha and
+            .candidate_tree_sha == $tree and
+            .generated_blocks == .requested_blocks and
+            .corpus_contract.activated_v2_context_validation == true and
+            .corpus_contract.activated_v2_runtime_staging_and_promotion == true and
+            .corpus_contract.production_pow_validation == true and
+            .corpus_contract.authoritative_ordered_dag_state_replay == true and
+            .corpus_contract.same_corpus_two_arrival_orders == true and
+            .topology.includes_parallel_blocks == true and
+            .topology.includes_multi_parent_joins == true and
+            .topology.parallel_pairs > 0 and
+            .topology.multi_parent_joins == .topology.parallel_pairs and
+            .pow_failures == 0 and
+            .exact_equivalence == true and
+            .production_valid_parallel_dag_same_corpus == true and
+            (.runs | length) == 2 and
+            (.runs[0].finalized_blocks == .generated_blocks) and
+            (.runs[1].finalized_blocks == .generated_blocks) and
+            (.runs[0].final_pending_count == 0) and
+            (.runs[1].final_pending_count == 0) and
+            (.runs[0].final_staged_count == 0) and
+            (.runs[1].final_staged_count == 0) and
+            (.runs[0].rejected_events == 0) and
+            (.runs[1].rejected_events == 0) and
+            (.runs[1].missing_parent_events > 0) and
+            (.runs[1].retried_events > 0) and
+            (.runs[0].observation.canonical_bundle_digest == .runs[1].observation.canonical_bundle_digest) and
+            (.runs[0].observation.selection_digest == .runs[1].observation.selection_digest) and
+            (.runs[0].observation.merge_set_digest == .runs[1].observation.merge_set_digest) and
+            (.runs[0].observation.ordered_dag_digest == .runs[1].observation.ordered_dag_digest) and
+            (.runs[0].observation.transaction_outcomes_digest == .runs[1].observation.transaction_outcomes_digest) and
+            (.runs[0].observation.state_digest == .runs[1].observation.state_digest) and
+            (.runs[0].observation.state_root == .runs[1].observation.state_root) and
+            .coverage.completion_eligible == false and
+            (.coverage.missing_required_measurements | index("restart_snapshot_prune_same_parallel_corpus")) != null and
+            .runtime_gate_result == "PASS"
+          ' "$E" >/dev/null
+          jq -e '
+            if .generated_blocks < 1000000 then
+              .million_block_count_observed == false and
+              (.coverage.missing_required_measurements | index("million_block_exact_candidate_run")) != null
+            else
+              .million_block_count_observed == true
+            end
+          ' "$E" >/dev/null
+          sha256sum "$E" | tee "$RUNNER_TEMP/task39-phase2d/evidence.sha256"
+
+      - name: Upload exact-candidate production-valid parallel evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task39-phase2d-parallel-valid-${{ env.CANDIDATE_SHA }}
+          path: |
+            ${{ runner.temp }}/task39-phase2d
+            ${{ runner.temp }}/task39-phase2d-selftest.json
+          if-no-files-found: warn
+          retention-days: 14
