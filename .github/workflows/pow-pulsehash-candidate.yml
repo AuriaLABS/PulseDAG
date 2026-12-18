@@ -16,6 +16,7 @@ on:
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
+      - "scripts/pulsehash_d8_pair.py"
       - "scripts/pulsehash_d8_red_clocks.py"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
@@ -251,6 +252,14 @@ jobs:
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$case_name" \
             -- --ignored --exact 2>&1 | tee -a "$log"
           grep -Fxq "test $case_name ... ok" "$log"
+
+          export PULSEDAG_PAIR_SOURCE="$PULSEDAG_MATURITY_EXCHANGE"
+          export PULSEDAG_PAIR_CASES="$scratch/pairs.json"
+          python3 -O scripts/pulsehash_d8_pair.py "$PULSEDAG_PAIR_SOURCE" "$PULSEDAG_PAIR_CASES" | tee -a "$log"
+          pair=pulsehash_history_disk::maturity::tests::two_position_replacement
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$pair" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $pair ... ok" "$log"
 
       - name: PulseHash hybrid storage frames
         run: |

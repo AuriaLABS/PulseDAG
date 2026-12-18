@@ -43,6 +43,7 @@ enum Step {
 
 struct State<'a> {
     view: FirstMaturity<'a>,
+    opening: Option<FirstMaturity<'a>>,
     release: Option<FirstMaturity<'a>>,
     generation: u64,
     rows: Rows,
@@ -60,6 +61,7 @@ impl<'a> State<'a> {
         ]);
         Ok(Self {
             view,
+            opening: None,
             release: None,
             generation: 1,
             rows,
@@ -104,17 +106,82 @@ impl<'a> State<'a> {
         self.rows
             .insert(format!("journal/{}", edge.score), bytes.clone());
         self.rows.insert("head".into(), bytes);
-        // Retain exactly one rollback point. Consuming it prevents a second
-        // switch and makes the old base permanently stale in this study.
+        // Both rollback points are private views from this writer. Consume
+        // both on either kind of switch so no old proposal can become fresh.
         let previous = std::mem::replace(&mut self.view, next);
-        self.release = (previous.boundary().score == OPENING + 1).then_some(previous);
+        if step == Step::ReplaceTerminal {
+            self.opening = None;
+            self.release = None;
+        } else if previous.boundary().score == OPENING {
+            self.opening = Some(previous);
+        } else {
+            self.release = Some(previous);
+        }
         self.generation = generation;
+        Ok(())
+    }
+
+    fn replace_pair(
+        &mut self,
+        first: &BlockEnvelopeV3,
+        second: &BlockEnvelopeV3,
+    ) -> Result<(), String> {
+        let old_first = self
+            .release
+            .as_ref()
+            .ok_or("no replaceable pair")?
+            .boundary();
+        let old_second = self.view.boundary();
+        if first.hash == old_first.tip {
+            return Err("use terminal replacement for a shared release".into());
+        }
+
+        // Re-evaluate the release and spend from the common parent. Never
+        // derive the new child target or spendable set from the losing tip.
+        let bodies = [encode(first)?, encode(second)?];
+        let mut release = self.opening.as_ref().ok_or("missing opening")?.clone();
+        release.append(first).map_err(message)?;
+        let mut next = release.clone();
+        next.append(second).map_err(message)?;
+        if !next.wins_maturity_pair(&self.view).map_err(message)? {
+            return Err("replacement pair does not win".into());
+        }
+
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or("generation overflow")?;
+        let records = [record(&release, generation)?, record(&next, generation)?];
+        // No fallible preparation remains. Both positions belong to the same
+        // synchronous batch and share a single publication generation.
+        for (key, old) in [("displaced_release", old_first), ("displaced", old_second)] {
+            self.rows.remove(&format!("body/{}", old.tip));
+            self.rows.remove(&format!("member/{}", old.tip));
+            self.rows.insert(key.into(), old.tip.as_bytes().to_vec());
+        }
+        self.rows.insert("head".into(), records[1].clone());
+        for ((view, body), bytes) in [release.boundary(), next.boundary()]
+            .into_iter()
+            .zip(bodies)
+            .zip(records)
+        {
+            self.rows.insert(format!("body/{}", view.tip), body);
+            self.rows.insert(format!("member/{}", view.tip), vec![1]);
+            self.rows.insert(format!("journal/{}", view.score), bytes);
+        }
+        self.view = next;
+        self.generation = generation;
+        self.opening = None;
+        self.release = None;
         Ok(())
     }
 
     fn persist(&self, db: &DB) -> Result<(), String> {
         let mut batch = WriteBatch::default();
-        if let Some(displaced) = self.rows.get("displaced") {
+        for displaced in ["displaced_release", "displaced"]
+            .iter()
+            .filter_map(|key| self.rows.get(*key))
+        {
             for prefix in [b"body/".as_slice(), b"member/"] {
                 batch.delete([prefix, displaced.as_slice()].concat());
             }
@@ -167,24 +234,26 @@ impl<'a> PulseHashMaturityJournal<'a> {
     }
 
     /// Supply a fresh replay through 7,200 and the independent commit order.
-    /// After a switch this is [release, displaced child, winning sibling].
-    /// Replaying just the winning chain must fail the generation audit.
+    /// After both initial blocks, supply either one winning sibling or the
+    /// entire replacement pair. A winning chain alone fails the byte audit.
     pub fn recover(
         path: &Path,
         opening: FirstMaturity<'a>,
         suffix: &[BlockEnvelopeV3],
     ) -> Result<Self, String> {
-        if suffix.len() > 3 {
+        if suffix.len() > 4 {
             return Err("maturity suffix exceeds the study limit".into());
         }
         let mut state = State::new(opening)?;
-        for (index, block) in suffix.iter().enumerate() {
-            let step = if index == 2 {
-                Step::ReplaceTerminal
-            } else {
-                Step::Extend
-            };
-            state.advance(step, block, encode(block)?)?;
+        let (initial, replacement) = suffix.split_at(suffix.len().min(2));
+        for block in initial {
+            state.advance(Step::Extend, block, encode(block)?)?;
+        }
+        match replacement {
+            [] => {}
+            [sibling] => state.advance(Step::ReplaceTerminal, sibling, encode(sibling)?)?,
+            [first, second] => state.replace_pair(first, second)?,
+            _ => unreachable!("suffix size checked above"),
         }
         let db = DB::open(&Options::default(), path.join(STORE)).map_err(message)?;
         state.audit(&db)?;
@@ -204,7 +273,9 @@ impl<'a> PulseHashMaturityJournal<'a> {
     /// The caller can propose a child and identify its base. Only the
     /// evaluator computes the closing state. No rows enter through this API.
     pub fn submit(&self, base: &Boundary, block: &BlockEnvelopeV3) -> Result<Boundary, String> {
-        self.commit(base, block, Step::Extend)
+        self.commit(base, |state| {
+            state.advance(Step::Extend, block, encode(block)?)
+        })
     }
 
     /// Replace the first child of the 7,201 release once, under the offline
@@ -214,24 +285,35 @@ impl<'a> PulseHashMaturityJournal<'a> {
         base: &Boundary,
         sibling: &BlockEnvelopeV3,
     ) -> Result<Boundary, String> {
-        self.commit(base, sibling, Step::ReplaceTerminal)
+        self.commit(base, |state| {
+            state.advance(Step::ReplaceTerminal, sibling, encode(sibling)?)
+        })
+    }
+
+    /// Switch both positions in one generation, starting at the retained
+    /// 7,200 opening. Competing callers must name the current 7,202 tip.
+    pub fn replace_pair(
+        &self,
+        base: &Boundary,
+        first: &BlockEnvelopeV3,
+        second: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
+        self.commit(base, |state| state.replace_pair(first, second))
     }
 
     fn commit(
         &self,
         base: &Boundary,
-        block: &BlockEnvelopeV3,
-        step: Step,
+        prepare: impl FnOnce(&mut State<'a>) -> Result<(), String>,
     ) -> Result<Boundary, String> {
         let mut published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
         let current = published.as_ref().ok_or("maturity writer requires audit")?;
         if current.view.boundary() != base {
             return Err("stale maturity proposal".into());
         }
-        let body = encode(block)?;
         let mut state = published.take().ok_or("maturity writer requires audit")?;
         state.audit(&self.db)?;
-        if let Err(error) = state.advance(step, block, body) {
+        if let Err(error) = prepare(&mut state) {
             // All fallible preparation precedes mutation of the writer state.
             *published = Some(state);
             return Err(error);
