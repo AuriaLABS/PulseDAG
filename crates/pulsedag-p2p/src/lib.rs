@@ -1,5 +1,6 @@
 mod bootnodes;
 mod getblock;
+mod gossip_relay;
 mod inbound_bounds;
 mod live_compact_relay_v1;
 mod live_fast_sync_v1;
@@ -652,6 +653,11 @@ pub struct P2pStatus {
     /// New inbound blocks dropped because the network-wide unique-block
     /// budget for the current window was exhausted.
     pub inbound_unique_block_budget_shed_total: u64,
+    /// Gossip messages this node dropped and therefore did not forward (#1757).
+    pub gossip_relay_withheld_total: u64,
+    /// Dropped answers to GetBlock requests seen in transit, forwarded anyway
+    /// so multi-hop recovery keeps working (#1757).
+    pub gossip_relay_transit_answers_forwarded_total: u64,
     /// Dependency GetBlock registrations committed: the GetBlock was queued
     /// and the registration kept (refreshes included). A failed send counts
     /// nothing, although it still consumes a registration id.
@@ -1105,6 +1111,12 @@ struct InnerState {
     inbound_unique_block_window_started_unix: u64,
     inbound_unique_block_window_count: usize,
     inbound_unique_block_budget_shed_total: u64,
+    /// GetBlock requests seen in transit, answerable once each (#1757).
+    transit_getblocks: gossip_relay::TransitGetBlocks,
+    /// Set by dispatch when it dropped an answer to a transit request.
+    gossip_relay_transit_answer: bool,
+    gossip_relay_withheld_total: u64,
+    gossip_relay_transit_answers_forwarded_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -2061,6 +2073,9 @@ impl P2pHandle for MemoryP2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -4906,6 +4921,70 @@ fn classify_block_data_correlation(
 }
 
 /// Count a response that cannot complete its request and record the drop.
+/// A dropped BlockData that answers a GetBlock seen in transit is still
+/// forwarded, once per request (#1757).
+fn note_transit_answer(state: &mut InnerState, key: Option<&gossip_relay::TransitGetBlock>) {
+    if key.is_some_and(|key| state.transit_getblocks.take(key, now_unix())) {
+        state.gossip_relay_transit_answer = true;
+    }
+}
+
+/// What dispatch did with one gossip message, used to decide whether
+/// gossipsub may forward it (#1757). Dispatch runs synchronously on the swarm
+/// task, so the marks taken around it belong to this message.
+struct GossipDispatchMarks {
+    shed_total: u64,
+    rate_limited_total: u64,
+    previous_drop_reason: Option<String>,
+}
+
+impl GossipDispatchMarks {
+    fn take(inner: &Arc<Mutex<InnerState>>) -> Self {
+        let Ok(mut guard) = inner.lock() else {
+            return Self {
+                shed_total: u64::MAX,
+                rate_limited_total: u64::MAX,
+                previous_drop_reason: None,
+            };
+        };
+        guard.gossip_relay_transit_answer = false;
+        Self {
+            shed_total: guard.inbound_unique_block_budget_shed_total,
+            rate_limited_total: guard.peer_message_rate_limited_count,
+            previous_drop_reason: guard.last_drop_reason.take(),
+        }
+    }
+
+    /// Forward what this node kept, and answers to transit requests even
+    /// when it dropped them. Anything else it shed, rate-limited or dropped
+    /// is ignored: not forwarded, and the sender is not penalised by
+    /// gossipsub, since shedding is a local condition.
+    fn relay_verdict(self, inner: &Arc<Mutex<InnerState>>) -> gossipsub::MessageAcceptance {
+        let Ok(mut guard) = inner.lock() else {
+            return gossipsub::MessageAcceptance::Ignore;
+        };
+        let dropped = guard.inbound_unique_block_budget_shed_total != self.shed_total
+            || guard.peer_message_rate_limited_count != self.rate_limited_total
+            || guard.last_drop_reason.is_some();
+        let transit_answer = std::mem::take(&mut guard.gossip_relay_transit_answer);
+        if guard.last_drop_reason.is_none() {
+            // Keep the last real drop reason visible across kept messages.
+            guard.last_drop_reason = self.previous_drop_reason;
+        }
+        if !dropped {
+            gossipsub::MessageAcceptance::Accept
+        } else if transit_answer {
+            guard.gossip_relay_transit_answers_forwarded_total = guard
+                .gossip_relay_transit_answers_forwarded_total
+                .saturating_add(1);
+            gossipsub::MessageAcceptance::Accept
+        } else {
+            guard.gossip_relay_withheld_total = guard.gossip_relay_withheld_total.saturating_add(1);
+            gossipsub::MessageAcceptance::Ignore
+        }
+    }
+}
+
 fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
     match correlation {
         BlockDataCorrelation::Matches => return,
@@ -6274,6 +6353,16 @@ fn dispatch_network_message_with_transport_peer(
                     );
                 }
             }
+            if requested_peer_id.is_none() && validate_block_announcement_hash(&hash) {
+                // A broadcast request: any node may answer, and the answer can
+                // cross this node on its way back (#1757).
+                if let Ok(mut guard) = inner.lock() {
+                    guard.transit_getblocks.record(
+                        gossip_relay::TransitGetBlock::Hash(hash.clone()),
+                        now_unix(),
+                    );
+                }
+            }
             if requested_peer_id.as_ref().is_none_or(|peer| {
                 inner
                     .lock()
@@ -6297,6 +6386,13 @@ fn dispatch_network_message_with_transport_peer(
                         .or_default() += 1;
                 }
                 let _ = inbound_tx.send(InboundEvent::GetBlock { hash, request_id });
+            } else if let (Some(request_id), Ok(mut guard)) = (request_id, inner.lock()) {
+                // Addressed to another peer: its answer may come back through
+                // this node, which must then forward it (#1757).
+                guard.transit_getblocks.record(
+                    gossip_relay::TransitGetBlock::RequestId(request_id),
+                    now_unix(),
+                );
             }
         }
         NetworkMessage::BlockData {
@@ -6332,6 +6428,16 @@ fn dispatch_network_message_with_transport_peer(
                     return;
                 }
                 let id = message_id_for_block(&block);
+                // The transit request this answer may belong to (#1757).
+                let transit_key = match (&request_id, &request_hash) {
+                    (Some(request_id), _) => {
+                        Some(gossip_relay::TransitGetBlock::RequestId(request_id.clone()))
+                    }
+                    (None, Some(hash)) if hash == &block.hash => {
+                        Some(gossip_relay::TransitGetBlock::Hash(hash.clone()))
+                    }
+                    _ => None,
+                };
                 // Set when this answer is delivered only because of a generic
                 // registration while the ordinary budget was exhausted.
                 let mut exempt_saturated_delivery = false;
@@ -6344,6 +6450,7 @@ fn dispatch_network_message_with_transport_peer(
                     if !inbound_block_recently_seen(&guard, &id, now_unix())
                         && !inbound_queue_admits_block(&mut guard, &block)
                     {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
                         return;
                     }
                     let mut correlated_request = false;
@@ -6357,6 +6464,9 @@ fn dispatch_network_message_with_transport_peer(
                         );
                         if correlation != BlockDataCorrelation::Matches {
                             note_uncorrelated_block_data(&mut guard, correlation);
+                            if correlation == BlockDataCorrelation::UnknownRequest {
+                                note_transit_answer(&mut guard, transit_key.as_ref());
+                            }
                             return;
                         }
                         if let Some(outstanding) =
@@ -6394,6 +6504,7 @@ fn dispatch_network_message_with_transport_peer(
                         && !inbound_block_recently_seen(&guard, &id, now)
                         && !admit_inbound_unique_block(&mut guard, now)
                     {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
                         return;
                     }
                     if requested_generic {
@@ -7254,6 +7365,9 @@ const _: () =
 pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
+    // Hold every message until this node has dispatched it, so a message it
+    // sheds or drops is not forwarded to its other peers (#1757).
+    builder.validate_messages();
     builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
     builder
         .build()
@@ -8005,12 +8119,13 @@ async fn run_libp2p_real_runtime(
                             );
                         }
                     }
-                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) => {
+                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })) => {
                         // Keep two identities distinct: message.source is the original author used
                         // for anti-spam/reputation accounting, while propagation_source is the
                         // authenticated direct neighbour used for Protocol-v2 session authorization.
                         let source_peer = message.source.as_ref().map(|peer| peer.to_string());
                         let transport_peer = propagation_source.to_string();
+                        let marks = GossipDispatchMarks::take(&inner);
                         dispatch_network_message_with_transport_peer(
                             &cfg.chain_id,
                             &message.data,
@@ -8018,6 +8133,13 @@ async fn run_libp2p_real_runtime(
                             Some(transport_peer.as_str()),
                             &inner,
                             &inbound_tx,
+                        );
+                        // Every held message must be reported, or gossipsub keeps it.
+                        let acceptance = marks.relay_verdict(&inner);
+                        let _ = swarm.behaviour_mut().gossipsub.report_message_validation_result(
+                            &message_id,
+                            &propagation_source,
+                            acceptance,
                         );
                     }
                     SwarmEvent::Behaviour(PulseBehaviourEvent::Ping(event)) => {
@@ -9482,6 +9604,9 @@ impl P2pHandle for Libp2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -12327,6 +12452,206 @@ mod inventory_tests {
             block: block.clone(),
         })
         .expect("serialize block")
+    }
+
+    fn relay_verdict_for(
+        inner: &Arc<Mutex<InnerState>>,
+        inbound_tx: &InboundSender,
+        wire: &[u8],
+        peer: &str,
+    ) -> gossipsub::MessageAcceptance {
+        let marks = GossipDispatchMarks::take(inner);
+        dispatch_network_message("testnet", wire, Some(peer), inner, inbound_tx);
+        marks.relay_verdict(inner)
+    }
+
+    fn accepted(verdict: gossipsub::MessageAcceptance) -> bool {
+        matches!(verdict, gossipsub::MessageAcceptance::Accept)
+    }
+
+    fn get_block_wire(hash: &str, request_id: Option<&str>, to: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::GetBlock {
+            chain_id: "testnet".into(),
+            hash: hash.into(),
+            request_id: request_id.map(str::to_string),
+            requesting_peer_id: None,
+            requested_peer_id: to.map(str::to_string),
+            request_kind: Some("generic".into()),
+        })
+        .expect("serialize get block")
+    }
+
+    fn block_data_wire(block: &Block, request_id: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: request_id.map(str::to_string),
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize block data")
+    }
+
+    #[test]
+    fn gossipsub_holds_messages_until_dispatch_reports_them() {
+        assert!(pulsedag_gossipsub_config().validate_messages());
+    }
+
+    #[test]
+    fn gossip_relay_forwards_kept_blocks_and_withholds_shed_ones() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().last_drop_reason = Some("older".into());
+
+        let kept = new_block_wire(&sample_block("relay-kept"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &kept,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_ok());
+        // Telemetry keeps the last real drop reason across a kept message.
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("older")
+        );
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let shed = new_block_wire(&sample_block("relay-shed"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &shed,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_err());
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // Undecodable input is dropped and never forwarded either.
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            b"not json",
+            "peer-a"
+        )));
+        assert_eq!(inner.lock().unwrap().gossip_relay_withheld_total, 2);
+    }
+
+    #[test]
+    fn a_dropped_answer_to_a_transit_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        // n1 asks the holder for P; the request crosses this node.
+        let request = get_block_wire("parent-p", Some("req-1"), Some("holder"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        // Saturated: this node sheds blocks, and the answer is not its own.
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let answer = block_data_wire(&sample_block("parent-p"), Some("req-1"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("uncorrelated_block_data_response")
+        );
+        // One answer per request: a second block for the same ID is withheld.
+        let second = block_data_wire(&sample_block("other-block"), Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &second,
+            "holder"
+        )));
+        // An answer to a request nobody sent through here is withheld.
+        let stray = block_data_wire(&sample_block("stray"), Some("never-seen"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &stray,
+            "holder"
+        )));
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
+        assert_eq!(guard.gossip_relay_withheld_total, 2);
+    }
+
+    #[test]
+    fn a_shed_answer_to_a_broadcast_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let request = get_block_wire("generic-p", None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let answer = block_data_wire(&sample_block("generic-p"), None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // A later copy, and unrequested generic BlockData, are withheld.
+        let copy = block_data_wire(&sample_block("generic-p"), None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+        let unrequested = block_data_wire(&sample_block("nobody-asked"), None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &unrequested,
+            "peer-b"
+        )));
+    }
+
+    #[test]
+    fn a_request_addressed_to_this_node_opens_no_transit_answer() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let request = get_block_wire("mine", Some("req-mine"), Some("victim"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let answer = block_data_wire(&sample_block("mine"), Some("req-mine"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
     }
 
     #[test]

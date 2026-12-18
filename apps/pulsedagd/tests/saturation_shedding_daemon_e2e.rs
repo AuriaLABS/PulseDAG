@@ -35,13 +35,14 @@ fn counter(status: &Value, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-const COUNTERS: [&str; 6] = [
+const COUNTERS: [&str; 7] = [
     "inbound_unique_block_budget_shed_total",
     "generic_getblock_registrations_committed_total",
     "generic_getblock_registrations_consumed_total",
     "generic_getblock_exempt_saturated_deliveries_total",
     "generic_getblock_released_total",
     "inbound_oversized_rejected_total",
+    "gossip_relay_withheld_total",
 ];
 
 fn snapshot(node: &Node) -> Vec<(String, u64)> {
@@ -707,6 +708,11 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         assert!(
             shed > 0,
             "no shedding observed: the flood did not saturate the budget"
+        );
+        // #1757: what the victim shed it no longer forwards to n1.
+        assert!(
+            delta("gossip_relay_withheld_total") > 0,
+            "the victim withheld nothing: shed flood was still relayed"
         );
 
         // State equivalence against an independent replay: read the
