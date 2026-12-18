@@ -33,6 +33,8 @@ type Rows = BTreeMap<String, Vec<u8>>;
 
 #[path = "pulsehash_atomic_d8/loopback.rs"]
 mod loopback;
+#[path = "pulsehash_atomic_d8/maturity.rs"]
+mod maturity;
 
 #[derive(Clone, Deserialize)]
 struct Fixture {

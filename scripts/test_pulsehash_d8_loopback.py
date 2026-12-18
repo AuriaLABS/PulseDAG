@@ -46,40 +46,84 @@ def marker(output, label):
     return values[0]
 
 
-def run_pair(server, miner, pins):
+def exchange(server, miner, root, job, *, step=None, previous=None):
     flags = ["--ignored", "--exact", "--nocapture", "--test-threads=1"]
+    env = dict(os.environ, PULSEDAG_D8_TEST_TOKEN=secrets.token_hex(32))
+    test, worker_test = "loopback::serve_and_recover", "mine_and_submit"
+    if step is not None:
+        env["PULSEDAG_D8_STEP"] = str(step)
+        test, worker_test = "maturity::serve_and_recover", "mine_maturity"
+    (root / "port").unlink(missing_ok=True)
+    worker_root = root / f"worker-{step}"
+    worker_root.mkdir()
+    with subprocess.Popen([server, *flags, test], cwd=root,
+                          env=env, text=True, stdout=subprocess.PIPE) as node:
+        try:
+            deadline = time.monotonic() + 30
+            while not (root / "port").is_file():
+                if node.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("loopback daemon failed before binding")
+                time.sleep(0.05)
+            port = int((root / "port").read_text())
+            if not 0 < port < 65536:
+                raise RuntimeError("bad loopback port")
+            worker = dict(env, PULSEDAG_D8_TEST_PORT=str(port), PULSEDAG_D8_TEST_JOB=job)
+            if previous is not None:
+                worker["PULSEDAG_D8_PREVIOUS"] = previous
+            result = subprocess.run([miner, *flags, worker_test], cwd=worker_root,
+                                    env=worker, stdout=subprocess.PIPE, text=True, timeout=60)
+            print(result.stdout, end="")
+            result.check_returncode()
+            node.wait(timeout=30)
+        finally:
+            if node.poll() is None:
+                node.kill()
+            output, _ = node.communicate()
+            print(output, end="")
+        if node.returncode:
+            raise RuntimeError(f"loopback daemon failed with {node.returncode}")
+    receipt = marker(result.stdout, "D8_ACK")
+    if receipt != marker(output, "D8_RECOVERED"):
+        raise RuntimeError("acknowledged block differs from the reopened generation")
+    return receipt, result.stdout
+
+
+def run_pair(server, miner, pins):
     with tempfile.TemporaryDirectory(prefix="pulsehash-d8-") as directory:
         root = Path(directory)
-        env = dict(os.environ, PULSEDAG_D8_TEST_TOKEN=secrets.token_hex(32))
-        with subprocess.Popen([server, *flags, "loopback::serve_and_recover"], cwd=root,
-                              env=env, text=True, stdout=subprocess.PIPE) as node:
-            try:
-                deadline = time.monotonic() + 30
-                while not (root / "port").is_file():
-                    if node.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError("loopback daemon failed before binding")
-                    time.sleep(0.05)
-                port = int((root / "port").read_text())
-                if not 0 < port < 65536:
-                    raise RuntimeError("bad loopback port")
-                worker = dict(env, PULSEDAG_D8_TEST_PORT=str(port), PULSEDAG_D8_TEST_JOB=job_id(pins))
-                result = subprocess.run([miner, *flags, "mine_and_submit"], cwd=root,
-                                        env=worker, stdout=subprocess.PIPE, text=True, timeout=60)
-                print(result.stdout, end="")
-                result.check_returncode()
-                node.wait(timeout=30)
-            finally:
-                if node.poll() is None:
-                    node.kill()
-                output, _ = node.communicate()
-                print(output, end="")
-            if node.returncode:
-                raise RuntimeError(f"loopback daemon failed with {node.returncode}")
-        receipt = marker(result.stdout, "D8_ACK")
-        recovered = marker(output, "D8_RECOVERED")
-        if receipt != recovered or receipt not in {b["hash"] for b in pins["successors"]}:
-            raise RuntimeError("acknowledged block differs from the reopened generation")
+        receipt, _ = exchange(server, miner, root, job_id(pins))
+        if receipt not in {b["hash"] for b in pins["successors"]}:
+            raise RuntimeError("unexpected winning block")
         print(f"PASS D8 loopback receipt matches durable tip {receipt}")
+
+
+def maturity_jobs(blocks, pins):
+    edges = pins["eligible_only"]["edges"]
+    if len(blocks) != 7203 or [b["hash"] for b in blocks[-3:]] != [e["tip"] for e in edges]:
+        raise RuntimeError("unexpected maturity exchange")
+    for step, block in enumerate(blocks[-2:]):
+        draft = dict(block["header"], nonce=0)
+        digest = hashlib.sha256(study.canonical_header(draft, pins["chain"], True)).hexdigest()
+        yield f'maturity-v1/{edges[step]["score"]}/{digest}', block
+
+
+def run_maturity(server, miner):
+    pins = json.loads((study.FIXTURES / "pulsehash_v1_1_maturity_d8.json").read_text())
+    with tempfile.TemporaryDirectory(prefix="pulsehash-maturity-") as directory:
+        root = Path(directory)
+        path = root / "exchange.json"
+        generator = ROOT / "scripts/pulsehash_d8_maturity.py"
+        subprocess.run([sys.executable, generator, "--exchange", path], check=True)
+        previous = None
+        for step, (job, block) in enumerate(maturity_jobs(json.loads(path.read_text()), pins)):
+            receipt, stdout = exchange(server, miner, root, job, step=step, previous=previous)
+            answers = re.findall(r"D8_SOLUTION (\{[^\n]*\})", stdout)
+            if len(answers) != 1 or receipt != block["hash"]:
+                raise RuntimeError("missing or unexpected maturity receipt")
+            if json.loads(answers[0]) != {"job_id": job, "nonce": block["header"]["nonce"]}:
+                raise RuntimeError("CPU solution differs from independently mined block")
+            previous = answers[0]
+            print(f"PASS D8 maturity loopback {7201 + step} durable tip {receipt}")
 
 
 if __name__ == "__main__":
@@ -89,5 +133,7 @@ if __name__ == "__main__":
     elif sys.argv[1:]:
         raise SystemExit("expected no arguments or --job-id")
     else:
-        run_pair(binary("pulsedagd", "pulsehash_atomic_d8"),
-                 binary("pulsedag-miner", "pulsehash_d8_loopback"), pins)
+        server = binary("pulsedagd", "pulsehash_atomic_d8")
+        miner = binary("pulsedag-miner", "pulsehash_d8_loopback")
+        run_pair(server, miner, pins)
+        run_maturity(server, miner)

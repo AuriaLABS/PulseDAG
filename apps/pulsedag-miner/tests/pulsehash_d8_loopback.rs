@@ -23,9 +23,7 @@ async fn send(client: &Client, url: &str, body: &Value) -> Response {
     client.post(url).json(body).send().await.unwrap()
 }
 
-#[tokio::test]
-#[ignore = "paired with a disposable daemon by scripts/test_pulsehash_d8_loopback.py"]
-async fn mine_and_submit() {
+fn connection() -> (Client, String) {
     let token = std::env::var("PULSEDAG_D8_TEST_TOKEN").unwrap();
     assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
     let port: u16 = std::env::var("PULSEDAG_D8_TEST_PORT")
@@ -40,6 +38,13 @@ async fn mine_and_submit() {
         .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
+    (client, url)
+}
+
+#[tokio::test]
+#[ignore = "paired with a disposable daemon by scripts/test_pulsehash_d8_loopback.py"]
+async fn mine_and_submit() {
+    let (client, url) = connection();
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let work: Work = response.json().await.unwrap();
@@ -98,4 +103,67 @@ async fn mine_and_submit() {
     let retired = client.get(&url).send().await.unwrap();
     assert_eq!(retired.status(), StatusCode::GONE);
     println!("D8_ACK {receipt}");
+}
+
+#[tokio::test]
+#[ignore = "paired with the maturity journal by scripts/test_pulsehash_d8_loopback.py"]
+async fn mine_maturity() {
+    let (client, url) = connection();
+    let index: usize = std::env::var("PULSEDAG_D8_STEP").unwrap().parse().unwrap();
+    assert!(index < 2);
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let work: Work = response.json().await.unwrap();
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"
+    ))
+    .unwrap();
+    let edges = &pins["eligible_only"]["edges"];
+    let next = &edges[index + 1];
+    assert_eq!(pins["chain"], work.chain_id);
+    assert_eq!(work.header.nonce, 0);
+    assert_eq!(work.header.parents.len(), 1);
+    assert_eq!(edges[index]["tip"], work.header.parents[0]);
+    assert_eq!(next["root"], work.header.state_root);
+    assert_eq!(next["height"], work.header.height);
+    assert_eq!(work.job_id, std::env::var("PULSEDAG_D8_TEST_JOB").unwrap());
+
+    if index == 1 {
+        let old = std::env::var("PULSEDAG_D8_PREVIOUS").unwrap();
+        let stale = send(&client, &url, &serde_json::from_str(&old).unwrap()).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+    }
+    let profile = CpuProfile::new(&work.chain_id).unwrap();
+    let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
+    assert!(!job.meets_target(0));
+    let bad = json!({"job_id": work.job_id, "nonce": 0});
+    let rejected = send(&client, &url, &bad).await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let partition = ProtocolNoncePartition::new(0, 1, 4096).unwrap();
+    let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+    let mut solved = work.header;
+    solved.nonce = nonce;
+    let id = compute_block_hash_v3(&solved, &work.chain_id).unwrap();
+    assert_eq!(next["tip"], id);
+    let solution = json!({"job_id": work.job_id, "nonce": nonce});
+    let mut injection = solution.clone();
+    injection["transactions"] = json!([]);
+    let extra = send(&client, &url, &injection).await;
+    assert_eq!(extra.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let (a, b) = tokio::join!(
+        send(&client, &url, &solution),
+        send(&client, &url, &solution)
+    );
+    let winner = match (a.status(), b.status()) {
+        (StatusCode::CREATED, StatusCode::CONFLICT) => a,
+        (StatusCode::CONFLICT, StatusCode::CREATED) => b,
+        pair => panic!("expected exactly one maturity receipt, got {pair:?}"),
+    };
+    assert_eq!(winner.text().await.unwrap(), id);
+    let retry = send(&client, &url, &solution).await;
+    assert_eq!(retry.status(), StatusCode::CONFLICT);
+    let retired = client.get(&url).send().await.unwrap();
+    assert_eq!(retired.status(), StatusCode::GONE);
+    println!("D8_SOLUTION {solution}");
+    println!("D8_ACK {id}");
 }
