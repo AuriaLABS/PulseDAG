@@ -31,8 +31,9 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          # Its only other consumer is the dormant stable-txid mempool index (PQ-04 §2.1 item 3).
-          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/tx_v3.rs"
+          # Its only other consumers are the dormant stable-txid mempool index (PQ-04 §2.1 item 3)
+          # and the dormant hybrid GD-08 ordinary-spend diagnostic (#1702).
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/tx_v3.rs"
           candidate="crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
           fork="${candidate%.rs}/pow_pulsehash_v1_fork_study"
           mixed="$fork/mixed.rs"

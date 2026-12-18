@@ -1,0 +1,75 @@
+name: "GD-08 hybrid ordinary-spend corpus vs independent oracle (DORMANT, #1702)"
+on:
+  pull_request:
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_gd08_hybrid_export_check.py"
+      - ".github/workflows/gd08-hybrid-ordinary-corpus.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/pulsedag-core/**"
+      - "Cargo.lock"
+      - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_gd08_hybrid_export_check.py"
+      - ".github/workflows/gd08-hybrid-ordinary-corpus.yml"
+permissions:
+  contents: read
+jobs:
+  hybrid-gd08-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PULSEDAG_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Absolute: cargo runs unit tests from the crate directory.
+      PULSEDAG_GD08_HYBRID_EXPORT: ${{ github.workspace }}/ci-evidence/gd08-hybrid/export.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Exact head
+        run: test "$(git rev-parse HEAD)" = "$PULSEDAG_SOURCE_SHA"
+      - name: Dormant scope
+        run: |
+          set -euo pipefail
+          # Module declaration only: no re-export and no runtime consumer.
+          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/')" = "crates/pulsedag-core/src/lib.rs"
+          test "$(git grep -l inspect_dormant_native_gd08_hybrid_ordinary_trial -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
+      - name: Rust corpus, negatives and export
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence/gd08-hybrid
+          cargo fmt --all -- --check
+          cargo test --locked -p pulsedag-core --lib native_gd08_hybrid_ordinary_trial_v3:: -- --test-threads=1 2>&1 | tee ci-evidence/gd08-hybrid/rust-tests.txt
+          grep -Fq 'test result: ok. 6 passed; 0 failed' ci-evidence/gd08-hybrid/rust-tests.txt
+          test -s "$PULSEDAG_GD08_HYBRID_EXPORT"
+          cargo clippy --locked -p pulsedag-core --lib --tests -- -D warnings
+      - name: Independent Python oracle, normal and optimized
+        run: |
+          set -euo pipefail
+          oracle=scripts/native_v3_gd08_utxo_accounting_oracle.py
+          check=scripts/native_v3_gd08_hybrid_export_check.py
+          python3 "$oracle" --self-test
+          python3 -O "$oracle" --self-test
+          python3 "$oracle" "$PULSEDAG_GD08_HYBRID_EXPORT" > ci-evidence/gd08-hybrid/oracle.json
+          python3 -O "$oracle" "$PULSEDAG_GD08_HYBRID_EXPORT" > ci-evidence/gd08-hybrid/oracle-optimized.json
+          cmp ci-evidence/gd08-hybrid/oracle.json ci-evidence/gd08-hybrid/oracle-optimized.json
+          python3 "$check" "$PULSEDAG_GD08_HYBRID_EXPORT" --source-sha "$PULSEDAG_SOURCE_SHA" | tee ci-evidence/gd08-hybrid/check.txt
+          python3 -O "$check" "$PULSEDAG_GD08_HYBRID_EXPORT" --source-sha "$PULSEDAG_SOURCE_SHA" | tee -a ci-evidence/gd08-hybrid/check.txt
+          sha256sum ci-evidence/gd08-hybrid/* | tee ci-evidence/gd08-hybrid/SHA256SUMS
+      - name: Retain exact-head evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gd08-hybrid-corpus-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ci-evidence/gd08-hybrid/
+          if-no-files-found: error
+          retention-days: 90

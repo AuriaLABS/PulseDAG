@@ -1,17 +1,17 @@
-# Final PoW public-testnet dry-run (go/no-go)
+# PoW continuity, churn and recovery drill (public testnet T1)
 
-This runbook defines the **final readiness dry-run** to execute before opening the public testnet.
+**Stage correction (owner decision 2026-11-08, #781):** this retained 24-hour / five-node / four-miner drill is post-GO public-testnet validation (T1), not a prerequisite requiring private live monetary mining. Execute it only after the exact native testnet is authorized. Before T0, use offline/local CI; do not deploy the historical setup. The only GO authority is #781. A drill pass does not authorize either network.
 
 Scope is intentionally narrow:
 - no pool logic,
 - miner remains external,
 - no speculative feature work,
-- operator decision is strictly go/no-go for public testnet readiness.
+- operator decision concerns drill acceptance/continuation; record STOP if unsafe.
 
 ## 1) Preconditions and freeze
 
 1. Freeze node + miner commits and record SHAs.
-2. Confirm active PoW algorithm and parameters match `docs/POW_SPEC_FINAL.md`.
+2. Confirm active proof and authenticated network parameters match the selected [PulseHash contract](../POW_PULSEHASH_SELECTION_REVIEW.md) and exact authorized testnet manifest; reject KHeavyHash or study identities.
 3. Confirm miner contract remains external (`POST /mining/template`, `POST /mining/submit`) per `docs/MINER_FINAL.md`.
 4. Confirm no pool endpoints, share accounting, or payout logic are introduced in this dry-run.
 5. Create evidence directory (example run id):
@@ -95,7 +95,7 @@ Run for at least 24h continuously.
 
 ## 5) Explicit pass criteria
 
-All criteria must pass for **GO**:
+All criteria must pass for **T1 drill acceptance**:
 
 1. 24h run completed with 5 nodes + 4 external miners.
 2. Block production and propagation remain continuous through steady-state and perturbation checks.
@@ -105,7 +105,7 @@ All criteria must pass for **GO**:
 6. Recovery drill completes and recovered node returns to healthy participation.
 7. Evidence bundle includes topology map, timelines, metrics, and incident notes sufficient for independent audit.
 
-If any criterion fails: **NO-GO** until corrected and re-run.
+If any criterion fails: record T1 failure, STOP where safety requires, correct and re-run. Mainnet promotion remains blocked until applicable evidence passes.
 
 ## 6) Failure handling and escalation
 
@@ -131,7 +131,7 @@ Store under `artifacts/release-evidence/<run_id>/dry-run/`:
 
 Decision owners should review at minimum:
 
-1. Pass criteria table (all green required for GO).
+1. Pass criteria table (all green required for drill acceptance).
 2. Incident ledger with residual risk statement.
 3. Recovery drill output and rejoin timings.
 4. Mining rejection taxonomy review (proof no latent regression).

@@ -130,7 +130,7 @@ A production v3 implementation must preserve all of these invariants:
 
 ## First-network delivery gates
 
-First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (independent PQC review), PQ-13 (quantum mining risk assessment for replacement PoW under #1628; initial assessment required at T0 selection), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
+First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (mandatory internal PQC-specific security review; external human audit optional per 2026-12-11 owner decision), PQ-13 (quantum mining risk assessment for replacement PoW under #1628; initial assessment required at T0 selection), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
 
 The full checklist and evidence requirements are tracked in #1601. The [rebaselined delivery calendar](ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) targets public testnet on 2027-03-31 conditionally, with April contingency. Both public networks remain NO-GO, monetary mining OFF and contracts INACTIVE.
 
@@ -146,3 +146,7 @@ The full checklist and evidence requirements are tracked in #1601. The [rebaseli
 - mempool fee/weight and DoS limits updated;
 - verification benchmarks attached;
 - independent cryptographic review completed before mainnet activation.
+
+## Current reconciliation — 2026-12-17
+
+The owner selected PulseHash matrix v1.1 / Q64 / D=8 on 2026-12-16. The [PQ-13 study](POW_PULSEHASH_PQ13_STUDY.md) addresses modeled search, concentration and retarget risks, not a proof of quantum-resistant mining. The mandatory Ed25519 AND ML-DSA-65 transaction authorization target is separate from mining PoW. #1746 integrates the fips204 0.5.1 security update; dependency refresh is not final PQ-12 acceptance. Complete exact-candidate internal technical review, remediation and residual-risk disclosure before mainnet in accordance with #1601. No other review or GO gate is waived.

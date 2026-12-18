@@ -26,6 +26,8 @@ on:
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_genesis_bootstrap_trial_v3.rs
       - crates/pulsedag-storage/src/native_accepted_disk_v3.rs
+      - crates/pulsedag-storage/src/native_envelope_v3.rs
+      - crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs
       - crates/pulsedag-p2p/tests/native_v3_getblock_noise_32_candidate_test_only.rs
       - crates/pulsedag-core/src/lib.rs
       - crates/pulsedag-core/tests/native_v3_ghostdag_policy_bridge.rs
@@ -72,6 +74,8 @@ on:
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_genesis_bootstrap_trial_v3.rs
       - crates/pulsedag-storage/src/native_accepted_disk_v3.rs
+      - crates/pulsedag-storage/src/native_envelope_v3.rs
+      - crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs
       - crates/pulsedag-p2p/tests/native_v3_getblock_noise_32_candidate_test_only.rs
       - crates/pulsedag-core/src/lib.rs
       - crates/pulsedag-core/tests/native_v3_ghostdag_policy_bridge.rs
@@ -221,14 +225,29 @@ jobs:
           assert consumers("inspect_dormant_native_candidate_admission_report") == {
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "derived admission report must have no runtime consumers"
-          for symbol in (
-              "inspect_dormant_native_hybrid_witness_root_v3",
-              "validate_dormant_native_hybrid_witness_envelope_v3",
+          # The dormant hybrid GD-08 ordinary-spend diagnostic (#1702) validates
+          # envelopes; only its test-only fixture computes witness roots.
+          hybrid_trial = Path("crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs")
+          hybrid_trial_tests = hybrid_trial.with_suffix("") / "tests.rs"
+          assert "#[cfg(test)]\n#[path = " in hybrid_trial.read_text(encoding="utf-8")
+          # The feature-gated PulseHash restore frame (#1759) validates envelopes;
+          # only its unit tests compute witness roots.
+          frame = Path("crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs")
+          assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in (
+              frame.parent.with_suffix(".rs").read_text(encoding="utf-8")
+          ), "PulseHash restore frame must stay behind pulsehash-study"
+          frame_production, frame_tests, _ = frame.read_text(encoding="utf-8").partition(
+              "#[cfg(test)]\nmod tests {"
+          )
+          assert frame_tests and "inspect_dormant_native_hybrid_witness_root_v3" not in frame_production
+          for symbol, trial_users in (
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame}),
+              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame}),
           ):
               assert consumers(symbol) == {
                   Path("crates/pulsedag-core/src/block_envelope_v3.rs"),
                   mixed,
-              }, "hybrid witness candidate must have no live consumers"
+              } | trial_users, "hybrid witness candidate must have no live consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
               mixed,
@@ -274,6 +293,19 @@ jobs:
                   "crates/pulsedag-core/src/lib.rs"
               ).read_text(encoding="utf-8"), "linear trial must not be called or re-exported by lib.rs"
               allowed_gd08_consumers.add(linear)
+          # Dormant hybrid GD-08 ordinary-spend diagnostic (#1702): declared by
+          # lib.rs only, never called, re-exported or reached from a runtime path.
+          if hybrid_trial.is_file():
+              hybrid_consumers = (consumers("native_gd08_hybrid_ordinary_trial_v3")
+                                  | consumers("inspect_dormant_native_gd08_hybrid_ordinary_trial"))
+              allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests}
+              assert hybrid_consumers <= allowed_hybrid, (
+                  f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"
+              )
+              assert "inspect_dormant_native_gd08_hybrid_ordinary_trial" not in Path(
+                  "crates/pulsedag-core/src/lib.rs"
+              ).read_text(encoding="utf-8"), "hybrid trial must not be called or re-exported by lib.rs"
+              allowed_gd08_consumers.add(hybrid_trial)
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"
           )

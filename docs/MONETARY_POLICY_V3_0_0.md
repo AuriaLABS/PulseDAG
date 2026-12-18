@@ -1,6 +1,8 @@
 # PulseDAG v3.0.0 monetary policy
 
-Status: **SMOOTH FAIR-EMISSION POLICY IMPLEMENTED / EXACT-CANDIDATE EVIDENCE PENDING**
+Status: **SMOOTH FAIR-EMISSION POLICY IMPLEMENTED / NATIVE GD-08 AUTHORITY AND EXACT-CANDIDATE EVIDENCE PENDING**
+
+As of 2026-12-17, the owner-selected first-network proof is PulseHash matrix v1.1 / Q64 work / D=8 retarget. Q64 work precision is distinct from this monetary curve's Q64 decay arithmetic. #1748–#1750 establish generation pinning and test-only writer safety; #1752 establishes an opt-in header verifier. None implements the complete authoritative hybrid multiparent monetary transition. The emission fingerprint and numeric policy below are unchanged. Freeze GD-08 ordinal/order, reward eligibility, finality and authenticated atomic storage with the approved proof before live admission. See [accepted-state implementation contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract) and #1466.
 
 Authority: #781, #794, #1045. The prior 500M year-one / annual-halving curve, the superseded #1016 tail-emission proposal, and the temporary non-normalized smooth fingerprint are not launch authority.
 

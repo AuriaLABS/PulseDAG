@@ -1,4 +1,6 @@
-# Optional GPU mining
+# Optional GPU mining — historical backend documentation
+
+**Not PulseHash GPU support.** The owner-selected v3 profile requires replacement or retirement of legacy kernels. This document preserves previous GPU experiments; the commands and figures do not prove compatibility or physical acceptance for PulseHash. CPU is the launch-required mining path. No public mining activation is authorized.
 
 GPU mining for `pulsedag-miner` is optional. CPU mining remains the default and reference backend for normal operator use and for mandatory v2.2.16 release evidence.
 

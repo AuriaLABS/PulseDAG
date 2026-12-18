@@ -18,7 +18,7 @@ by the first native-v3 mainnet only after the independent launch gates.
   transport behavior. They must **never** be counted as proof of native-v3
   monetary consensus, network acceptance or production readiness.
 - Prefer genuine canonical `BlockHeaderV3`, chain-bound nanosecond PoW and
-  authentic native DAG ancestry in new tests. Retirement of prototype
+  authentic native DAG ancestry in new tests. The selected first-network proof is PulseHash matrix v1.1/Q64/D=8 (#1628); historical KHeavyHash work is not acceptable, and no public fallback is permitted. Retirement of prototype
   fixtures must not weaken negative safety tests.
 
 ## What the first testnet *still* must prove
