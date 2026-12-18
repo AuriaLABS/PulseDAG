@@ -21,23 +21,35 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) const TRANSIT_GETBLOCK_CAPACITY: usize = 1_024;
 /// How long a transit request stays answerable, in seconds.
 pub(crate) const TRANSIT_GETBLOCK_TTL_SECS: u64 = 30;
-/// Longest request ID or hash remembered; longer values are not recorded.
-const TRANSIT_KEY_MAX_BYTES: usize = 128;
+/// Longest request ID remembered; longer values are not recorded. Production
+/// IDs (`getblock:{peer}:{hash}:{sent_at}:{sequence}`) are about 140 to 170
+/// bytes; the bound leaves ample room and keeps the table near 1 MiB at most.
+const TRANSIT_REQUEST_ID_MAX_BYTES: usize = 512;
+/// Longest block hash remembered (the announcement-hash bound).
+const TRANSIT_HASH_MAX_BYTES: usize = 128;
 
-/// A GetBlock seen in transit: peer-addressed requests by request ID, generic
-/// broadcast requests by block hash.
+/// A GetBlock seen in transit: peer-addressed requests by request ID and the
+/// requested hash, generic broadcast requests by block hash. Keying a
+/// peer-addressed request by its hash too means an answer carrying another
+/// block cannot consume it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TransitGetBlock {
-    RequestId(String),
+    RequestId { request_id: String, hash: String },
     Hash(String),
 }
 
 impl TransitGetBlock {
     fn bounded(self) -> Option<Self> {
-        let len = match &self {
-            Self::RequestId(value) | Self::Hash(value) => value.len(),
+        let hash_ok = |hash: &str| !hash.is_empty() && hash.len() <= TRANSIT_HASH_MAX_BYTES;
+        let ok = match &self {
+            Self::RequestId { request_id, hash } => {
+                !request_id.is_empty()
+                    && request_id.len() <= TRANSIT_REQUEST_ID_MAX_BYTES
+                    && hash_ok(hash)
+            }
+            Self::Hash(hash) => hash_ok(hash),
         };
-        (len > 0 && len <= TRANSIT_KEY_MAX_BYTES).then_some(self)
+        ok.then_some(self)
     }
 }
 
@@ -123,7 +135,10 @@ mod tests {
     use super::*;
 
     fn id(value: &str) -> TransitGetBlock {
-        TransitGetBlock::RequestId(value.into())
+        TransitGetBlock::RequestId {
+            request_id: value.into(),
+            hash: "h".into(),
+        }
     }
 
     #[test]
@@ -166,10 +181,49 @@ mod tests {
     fn empty_and_oversized_keys_are_not_recorded() {
         let mut transit = TransitGetBlocks::default();
         transit.record(id(""), 100);
-        transit.record(id(&"x".repeat(TRANSIT_KEY_MAX_BYTES + 1)), 100);
+        transit.record(id(&"x".repeat(TRANSIT_REQUEST_ID_MAX_BYTES + 1)), 100);
+        transit.record(TransitGetBlock::Hash(String::new()), 100);
+        transit.record(
+            TransitGetBlock::Hash("h".repeat(TRANSIT_HASH_MAX_BYTES + 1)),
+            100,
+        );
         assert_eq!(transit.len(), 0);
-        transit.record(id(&"x".repeat(TRANSIT_KEY_MAX_BYTES)), 100);
+        transit.record(id(&"x".repeat(TRANSIT_REQUEST_ID_MAX_BYTES)), 100);
         assert_eq!(transit.len(), 1);
+    }
+
+    #[test]
+    fn production_request_ids_are_recorded() {
+        // Longest production shape: 52-character peer ID, 64-hex hash,
+        // 10-digit timestamp and a 20-digit sequence.
+        let hash = "ab".repeat(32);
+        let request_id = crate::getblock::peer_addressed_getblock_local_request_id(
+            &"12D3KooW".repeat(7)[..52],
+            &hash,
+            1_800_000_000,
+            u64::MAX,
+        );
+        assert!(request_id.len() > 128, "{}", request_id.len());
+        let key = TransitGetBlock::RequestId { request_id, hash };
+        let mut transit = TransitGetBlocks::default();
+        transit.record(key.clone(), 100);
+        assert!(transit.take(&key, 100));
+    }
+
+    #[test]
+    fn an_answer_with_another_block_does_not_consume_the_request() {
+        let mut transit = TransitGetBlocks::default();
+        let asked = TransitGetBlock::RequestId {
+            request_id: "r".into(),
+            hash: "asked".into(),
+        };
+        transit.record(asked.clone(), 100);
+        let other = TransitGetBlock::RequestId {
+            request_id: "r".into(),
+            hash: "other".into(),
+        };
+        assert!(!transit.take(&other, 100));
+        assert!(transit.take(&asked, 100));
     }
 
     #[test]

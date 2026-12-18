@@ -6390,7 +6390,7 @@ fn dispatch_network_message_with_transport_peer(
                 // Addressed to another peer: its answer may come back through
                 // this node, which must then forward it (#1757).
                 guard.transit_getblocks.record(
-                    gossip_relay::TransitGetBlock::RequestId(request_id),
+                    gossip_relay::TransitGetBlock::RequestId { request_id, hash },
                     now_unix(),
                 );
             }
@@ -6430,14 +6430,19 @@ fn dispatch_network_message_with_transport_peer(
                 let id = message_id_for_block(&block);
                 // The transit request this answer may belong to (#1757).
                 let transit_key = match (&request_id, &request_hash) {
-                    (Some(request_id), _) => {
-                        Some(gossip_relay::TransitGetBlock::RequestId(request_id.clone()))
-                    }
+                    (Some(request_id), _) => Some(gossip_relay::TransitGetBlock::RequestId {
+                        request_id: request_id.clone(),
+                        hash: block.hash.clone(),
+                    }),
                     (None, Some(hash)) if hash == &block.hash => {
                         Some(gossip_relay::TransitGetBlock::Hash(hash.clone()))
                     }
                     _ => None,
-                };
+                }
+                // Only content bound to its hash may consume a transit
+                // request: a forged body would use up the single answer and
+                // block the genuine one.
+                .filter(|_| inbound_block_content_is_bound(&block, &chain_id));
                 // Set when this answer is delivered only because of a generic
                 // registration while the ordinary budget was exhausted.
                 let mut exempt_saturated_delivery = false;
@@ -12481,6 +12486,33 @@ mod inventory_tests {
         .expect("serialize get block")
     }
 
+    /// A block whose hash and transaction bodies are bound to its content.
+    fn bound_block(tag: u64, transactions: Vec<Transaction>) -> Block {
+        let header = pulsedag_core::types::BlockHeader {
+            version: 1,
+            parents: vec!["11".repeat(32)],
+            timestamp: 1_700_000_000 + tag,
+            difficulty: 1,
+            nonce: tag,
+            merkle_root: compute_merkle_root(&transactions),
+            state_root: "22".repeat(32),
+            blue_score: 1,
+            height: 1,
+        };
+        Block {
+            hash: protocol_block_hash(&header, "testnet").expect("protocol hash"),
+            header,
+            transactions,
+        }
+    }
+
+    fn bound_tx(fee: u64) -> Transaction {
+        let mut tx = sample_tx("");
+        tx.fee = fee;
+        tx.txid = compute_txid(&tx);
+        tx
+    }
+
     fn block_data_wire(block: &Block, request_id: Option<&str>) -> Vec<u8> {
         serde_json::to_vec(&NetworkMessage::BlockData {
             chain_id: "testnet".into(),
@@ -12547,7 +12579,8 @@ mod inventory_tests {
         let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
         // n1 asks the holder for P; the request crosses this node.
-        let request = get_block_wire("parent-p", Some("req-1"), Some("holder"));
+        let parent = bound_block(1, vec![bound_tx(3)]);
+        let request = get_block_wire(&parent.hash, Some("req-1"), Some("holder"));
         assert!(accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12557,7 +12590,27 @@ mod inventory_tests {
 
         // Saturated: this node sheds blocks, and the answer is not its own.
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-        let answer = block_data_wire(&sample_block("parent-p"), Some("req-1"));
+        // A forged body with genuine transaction IDs passes the shape check
+        // but must not use up the single answer.
+        let mut forged = parent.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "holder"
+        )));
+        // Another genuine block for the same request ID cannot use it either.
+        let other = block_data_wire(&bound_block(2, vec![]), Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &other,
+            "holder"
+        )));
+
+        let answer = block_data_wire(&parent, Some("req-1"));
         assert!(accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12568,16 +12621,16 @@ mod inventory_tests {
             inner.lock().unwrap().last_drop_reason.as_deref(),
             Some("uncorrelated_block_data_response")
         );
-        // One answer per request: a second block for the same ID is withheld.
-        let second = block_data_wire(&sample_block("other-block"), Some("req-1"));
+        // One answer per request: a later copy is withheld.
+        let copy = block_data_wire(&parent, Some("req-1"));
         assert!(!accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
-            &second,
-            "holder"
+            &copy,
+            "peer-b"
         )));
         // An answer to a request nobody sent through here is withheld.
-        let stray = block_data_wire(&sample_block("stray"), Some("never-seen"));
+        let stray = block_data_wire(&bound_block(3, vec![]), Some("never-seen"));
         assert!(!accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12586,7 +12639,7 @@ mod inventory_tests {
         )));
         let guard = inner.lock().unwrap();
         assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
-        assert_eq!(guard.gossip_relay_withheld_total, 2);
+        assert_eq!(guard.gossip_relay_withheld_total, 4);
     }
 
     #[test]
@@ -12595,7 +12648,8 @@ mod inventory_tests {
         inner.lock().unwrap().peer_id = "victim".into();
         let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
-        let request = get_block_wire("generic-p", None, None);
+        let wanted = bound_block(4, vec![bound_tx(5)]);
+        let request = get_block_wire(&wanted.hash, None, None);
         assert!(accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12604,7 +12658,17 @@ mod inventory_tests {
         )));
 
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-        let answer = block_data_wire(&sample_block("generic-p"), None);
+        let mut forged = wanted.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "peer-x"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
         assert!(accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12616,14 +12680,14 @@ mod inventory_tests {
             Some("inbound_unique_block_budget_exhausted")
         );
         // A later copy, and unrequested generic BlockData, are withheld.
-        let copy = block_data_wire(&sample_block("generic-p"), None);
+        let copy = block_data_wire(&wanted, None);
         assert!(!accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
             &copy,
             "peer-b"
         )));
-        let unrequested = block_data_wire(&sample_block("nobody-asked"), None);
+        let unrequested = block_data_wire(&bound_block(5, vec![]), None);
         assert!(!accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12637,7 +12701,8 @@ mod inventory_tests {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         inner.lock().unwrap().peer_id = "victim".into();
         let (inbound_tx, _inbound_rx) = crate::inbound_channel();
-        let request = get_block_wire("mine", Some("req-mine"), Some("victim"));
+        let mine = bound_block(6, vec![]);
+        let request = get_block_wire(&mine.hash, Some("req-mine"), Some("victim"));
         assert!(accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
@@ -12645,7 +12710,7 @@ mod inventory_tests {
             "n1"
         )));
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-        let answer = block_data_wire(&sample_block("mine"), Some("req-mine"));
+        let answer = block_data_wire(&mine, Some("req-mine"));
         assert!(!accepted(relay_verdict_for(
             &inner,
             &inbound_tx,
