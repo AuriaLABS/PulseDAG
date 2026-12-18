@@ -8,6 +8,8 @@ on:
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - ".github/workflows/v3-native-accepted-getblock-readonly-inert.yml"
+      - "scripts/check_getblock_no_activation.py"
+      - "scripts/check_native_getblock_inert.py"
   workflow_dispatch:
 
 permissions:
@@ -31,12 +33,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXACT_SHA"
-          grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
-          grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          grep -Fq 'PULSEDAG_CONTRACTS_ENABLED=false' configs/public-testnet/node.env.template
-          grep -Fq 'mod native_v3_accepted_getblock_authority;' apps/pulsedagd/src/main.rs
-          ! grep -Fq 'native_v3_accepted_getblock_authority::' apps/pulsedagd/src/main.rs
-          ! grep -Fq 'NativeV3AcceptedRocksDbReadOnlyV1::open' apps/pulsedagd/src/main.rs
+          python3 scripts/check_native_getblock_inert.py --self-test
+          python3 scripts/check_native_getblock_inert.py --scope accepted-reader
       - name: Install pinned Rust
         run: rustup toolchain install 1.91.0 --profile minimal --component rustfmt,clippy
       - name: Exact-head format
