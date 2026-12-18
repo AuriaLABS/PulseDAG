@@ -29,7 +29,7 @@ Current guardrails:
 
 ## Current v3.0.0 authority
 
-The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting cross-checks (#1752, #1759, #1764, #1766). These do not establish production monetary authority. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
+The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting cross-checks (#1752, #1759, #1764, #1766, #1769). These do not establish production monetary authority. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
 
 - [`ROADMAP_V3_0_0.md`](ROADMAP_V3_0_0.md)
 - [`ROADMAP_V3_0_LONG_LIVED_CORE.md`](ROADMAP_V3_0_LONG_LIVED_CORE.md)
