@@ -1,0 +1,77 @@
+name: "Hybrid signature non-malleability (#1601 audit)"
+
+# Native-v3 witness roots commit exact signature bytes. Pins that no single-bit
+# change of the Ed25519 or ML-DSA-65 component verifies, and that the ML-DSA-65
+# hint field has exactly one accepted encoding (FIPS 204 HintBitUnpack). Runs on
+# Linux x86-64, Linux ARM64 and Windows x86-64, exhaustive pass in release.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/tests/hybrid_signature_non_malleability.rs"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pq-hybrid-signature-non-malleability.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-core/src/hybrid_authorization.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "crates/pulsedag-core/tests/hybrid_signature_non_malleability.rs"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pq-hybrid-signature-non-malleability.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  non-malleability:
+    name: Hybrid signature non-malleability (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Record platform and locked signature crates
+        run: |
+          set -euo pipefail
+          rustc -vV
+          grep -A1 -E '^name = "(fips204|curve25519-dalek|ed25519-dalek)"' Cargo.lock
+      - name: Targeted hint and sampled cases (debug)
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-core --test hybrid_signature_non_malleability 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 6 passed; 0 failed; 1 ignored" \
+            || { echo "::error::expected 6 passing cases and the exhaustive case ignored in debug"; exit 1; }
+      - name: Exhaustive single-bit pass (release)
+        run: |
+          set -euo pipefail
+          out=$(cargo test --release --locked -p pulsedag-core --test hybrid_signature_non_malleability -- --include-ignored 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 7 passed; 0 failed; 0 ignored" \
+            || { echo "::error::expected all 7 cases, including the exhaustive pass"; exit 1; }
