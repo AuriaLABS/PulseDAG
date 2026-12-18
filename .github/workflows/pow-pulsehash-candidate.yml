@@ -224,6 +224,7 @@ jobs:
           log=ci-evidence/pulsehash/atomic-d8.txt
           cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
           grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"
+          grep -Fxq 'test pulsehash_d8_recovery_across_sync ... ok' "$log"
 
       - name: Accepted-generation snapshot consistency
         run: |

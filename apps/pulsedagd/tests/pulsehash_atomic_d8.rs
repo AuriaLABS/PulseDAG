@@ -4,7 +4,8 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
+    process::{self, Command},
     sync::{Barrier, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -53,14 +54,27 @@ fn scan(db: &DB) -> Rows {
         .collect()
 }
 
-fn sync(db: &DB, rows: &Rows) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Never,
+    BeforeBatch,
+    AfterSync,
+}
+
+fn sync(db: &DB, rows: &Rows, stop: Stop) {
     let mut batch = WriteBatch::default();
     for (key, value) in rows {
         batch.put(key.as_bytes(), value);
     }
     let mut options = WriteOptions::default();
     options.set_sync(true);
+    if stop == Stop::BeforeBatch {
+        process::exit(86);
+    }
     db.write_opt(batch, &options).unwrap();
+    if stop == Stop::AfterSync {
+        process::exit(87);
+    }
 }
 
 impl Fixture {
@@ -175,103 +189,95 @@ impl Fixture {
 struct Writer<'a> {
     db: DB,
     fixture: &'a Fixture,
-    base: &'a Rows,
-    history: &'a PulseHashD8RpcHistory,
-    job: &'a PulseHashD8SnapshotJob,
+    base: Rows,
+    history: PulseHashD8RpcHistory,
+    job: PulseHashD8SnapshotJob,
     published: Mutex<Option<Rows>>,
 }
 
-impl Writer<'_> {
-    fn commit(&self, index: usize) -> bool {
+impl<'a> Writer<'a> {
+    fn seed(fixture: &'a Fixture, path: &Path) -> Self {
+        fs::create_dir(path).unwrap();
+        let base = fixture.image(&fixture.base, 0);
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        sync(&DB::open(&options, path).unwrap(), &base, Stop::Never);
+        let history = fixture.pinned(path, 0);
+        let template = history
+            .build_template(fixture.successors[0].header.clone())
+            .unwrap();
+        let job = history.prepare_snapshot_job(&template).unwrap();
+        for block in &fixture.successors {
+            assert!(history
+                .accepts_snapshot_submission(&job, &fixture.chain, &block.header)
+                .unwrap());
+        }
+        Self {
+            db: DB::open(&Options::default(), path).unwrap(),
+            fixture,
+            published: Mutex::new(Some(base.clone())),
+            base,
+            history,
+            job,
+        }
+    }
+
+    fn commit(&self, index: usize, stop: Stop) -> bool {
         let block = &self.fixture.successors[index - 1];
-        let next = self.fixture.extend(self.base, index);
+        let next = self.fixture.extend(&self.base, index);
         // Keep the entire base comparison, retained-job check, sync write
         // and publication under the mutex. A panic poisons the writer.
         let mut published = self.published.lock().unwrap();
-        if published.as_ref() != Some(self.base) || &scan(&self.db) != self.base {
+        if published.as_ref() != Some(&self.base) || scan(&self.db) != self.base {
             return false;
         }
         if !self
             .history
-            .accepts_snapshot_submission(self.job, &block.chain_id, &block.header)
+            .accepts_snapshot_submission(&self.job, &block.chain_id, &block.header)
             .unwrap()
         {
             return false;
         }
         *published = None;
-        sync(&self.db, &next);
+        sync(&self.db, &next, stop);
         *published = Some(next);
         true
     }
 }
 
-#[test]
-fn pulsehash_d8_competing_jobs_commit_once_and_replay() {
-    let fixture: Fixture = serde_json::from_str(include_str!(
+fn fixture() -> Fixture {
+    serde_json::from_str(include_str!(
         "../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"
     ))
-    .unwrap();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "pulsehash-d8-atomic-{}-{}",
-        std::process::id(),
-        now.as_nanos()
-    ));
-    let mut options = Options::default();
-    options.create_if_missing(true);
-    fs::create_dir(&path).unwrap();
-    let base = fixture.image(&fixture.base, 0);
-    sync(&DB::open(&options, &path).unwrap(), &base);
-    let history = fixture.pinned(&path, 0);
-    let template = history
-        .build_template(fixture.successors[0].header.clone())
-        .unwrap();
-    let job = history.prepare_snapshot_job(&template).unwrap();
-    for block in &fixture.successors {
-        assert!(history
-            .accepts_snapshot_submission(&job, &fixture.chain, &block.header)
-            .unwrap());
-    }
-    let writer = Writer {
-        db: DB::open(&Options::default(), &path).unwrap(),
-        fixture: &fixture,
-        base: &base,
-        history: &history,
-        job: &job,
-        published: Mutex::new(Some(base.clone())),
-    };
-    // A valid solution cannot override a changed durable history under the
-    // same published tip. Fail before writing anything, then repair the fixture.
-    writer.db.put(HISTORY, b"substitution").unwrap();
-    let altered = scan(&writer.db);
-    assert!(!writer.commit(1));
-    assert_eq!(scan(&writer.db), altered);
-    writer.db.put(HISTORY, &base[HISTORY]).unwrap();
-    let ready = Barrier::new(2);
-    let race = |index| {
-        ready.wait();
-        writer.commit(index)
-    };
-    let (a, b) = std::thread::scope(|scope| {
-        let first = scope.spawn(|| race(1));
-        let second = race(2);
-        (first.join().unwrap(), second)
-    });
-    assert_ne!(a, b);
-    let winner = if a { 1 } else { 2 };
-    let expected = fixture.extend(&base, winner);
-    assert_eq!(writer.published.lock().unwrap().as_ref(), Some(&expected));
-    // A fresh job is not published by the database test. The next one must
-    // be prepared against the generation that passed durable recovery.
-    drop(writer);
+    .unwrap()
+}
 
-    // Check the whole keyspace, including absence of records for the loser.
-    // Decode the winning bodies from the reopened database and replay them.
-    let db = DB::open_for_read_only(&Options::default(), &path, false).unwrap();
+fn fresh_path(label: &str) -> PathBuf {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    std::env::temp_dir().join(format!(
+        "pulsehash-d8-{label}-{}-{}",
+        process::id(),
+        now.as_nanos()
+    ))
+}
+
+// Reopen read/write so RocksDB can recover the WAL after process exit.
+// Check *all* rows, including the absence of records from excluded solutions.
+fn audit(fixture: &Fixture, path: &Path, index: usize) -> Vec<BlockEnvelopeV3> {
+    let db = DB::open(&Options::default(), path).unwrap();
     let recovered = scan(&db);
+    let base = fixture.image(&fixture.base, 0);
+    let expected = if index == 0 {
+        base
+    } else {
+        fixture.extend(&base, index)
+    };
     assert_eq!(recovered, expected);
-    let losing_id = &fixture.successors[2 - winner].hash;
-    assert!(!recovered.keys().any(|key| key.ends_with(losing_id)));
+    for (i, block) in fixture.successors.iter().enumerate() {
+        if i + 1 != index {
+            assert!(!recovered.keys().any(|key| key.ends_with(&block.hash)));
+        }
+    }
     let binding = ChainBindingV3::new(&fixture.chain, bytes32(&fixture.root)).unwrap();
     let profile = CpuProfile::new(&fixture.chain).unwrap();
     let header_record: Value = serde_json::from_slice(&recovered[HISTORY]).unwrap();
@@ -286,11 +292,43 @@ fn pulsehash_d8_competing_jobs_commit_once_and_replay() {
         assert_eq!(frame.envelope().header, header);
         blocks.push(frame.envelope().clone());
     }
-    let replayed = fixture.image(&blocks, winner);
+    let replayed = fixture.image(&blocks, index);
     for (key, value) in replayed {
         assert_eq!(recovered[&key], value);
     }
     drop(db);
+    blocks
+}
+
+#[test]
+fn pulsehash_d8_competing_jobs_commit_once_and_replay() {
+    let fixture = fixture();
+    let path = fresh_path("race");
+    let writer = Writer::seed(&fixture, &path);
+    // A valid solution cannot override a changed durable history under the
+    // same published tip. Fail before writing anything, then repair the fixture.
+    writer.db.put(HISTORY, b"substitution").unwrap();
+    let altered = scan(&writer.db);
+    assert!(!writer.commit(1, Stop::Never));
+    assert_eq!(scan(&writer.db), altered);
+    writer.db.put(HISTORY, &writer.base[HISTORY]).unwrap();
+    let ready = Barrier::new(2);
+    let race = |index| {
+        ready.wait();
+        writer.commit(index, Stop::Never)
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| race(1));
+        let second = race(2);
+        (first.join().unwrap(), second)
+    });
+    assert_ne!(a, b);
+    let winner = if a { 1 } else { 2 };
+    let expected = fixture.extend(&writer.base, winner);
+    assert_eq!(writer.published.lock().unwrap().as_ref(), Some(&expected));
+    let job = writer.job;
+    drop(writer.db);
+    let blocks = audit(&fixture, &path, winner);
     let current = fixture.pinned(&path, winner);
     for block in &fixture.successors {
         assert!(!current
@@ -304,4 +342,55 @@ fn pulsehash_d8_competing_jobs_commit_once_and_replay() {
     let template = current.build_template(successor).unwrap();
     current.prepare_snapshot_job(&template).unwrap();
     fs::remove_dir_all(&path).unwrap();
+}
+
+const CHILD_STAGE: &str = "PULSEDAG_D8_ATOMIC_CHILD_STAGE";
+
+// Only the parent passes a stage. The child creates a new database in the
+// parent's disposable working directory and never accepts a database path.
+#[test]
+#[ignore = "launched by pulsehash_d8_recovery_across_sync"]
+fn pulsehash_d8_exit_child() {
+    let Ok(stage) = std::env::var(CHILD_STAGE) else {
+        return;
+    };
+    let stop = match stage.as_str() {
+        "before" => Stop::BeforeBatch,
+        "after" => Stop::AfterSync,
+        _ => panic!("unexpected child stage"),
+    };
+    let fixture = fixture();
+    let writer = Writer::seed(&fixture, Path::new("store"));
+    writer.commit(1, stop);
+    panic!("child returned from commit");
+}
+
+#[test]
+fn pulsehash_d8_recovery_across_sync() {
+    let fixture = fixture();
+    for (stage, code, index) in [("before", 86, 0), ("after", 87, 1)] {
+        let dir = fresh_path(stage);
+        fs::create_dir(&dir).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "pulsehash_d8_exit_child"])
+            .env(CHILD_STAGE, stage)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let path = dir.join("store");
+        audit(&fixture, &path, index);
+        let history = fixture.pinned(&path, index);
+        let next = &fixture.successors[0].header;
+        let draft = history.build_template(next.clone());
+        if index == 0 {
+            let job = history.prepare_snapshot_job(&draft.unwrap()).unwrap();
+            assert!(history
+                .accepts_snapshot_submission(&job, &fixture.chain, next)
+                .unwrap());
+        } else {
+            assert!(draft.is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

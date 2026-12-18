@@ -139,6 +139,15 @@ the in-memory view changes. The test reopens RocksDB, compares every key,
 decodes the stored frames and checks full replay against Python's pins.
 Both old shares must then fail and a new job must be possible.
 
+A second test launches two child processes against fresh directories. Each
+uses the same writer and the first valid solution. Exit 86 occurs with the
+batch ready, before submission. The parent must recover generation 1 and
+still accept the original work. Exit 87 occurs after synchronous acknowledgement
+but before publication. The parent must recover generation 2 and reject the
+old parent. Both exits skip Rust destructors. Recovery opens RocksDB with
+write access for WAL replay and checks the whole keyspace and decoded frames.
+This leaves interruption inside the write and physical power loss untested.
+
 Run `python3 scripts/pulsehash_d8_atomic.py` to check the vector. The two
 Rust commands are
 `cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study`
