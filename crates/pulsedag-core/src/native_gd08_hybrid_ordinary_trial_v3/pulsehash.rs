@@ -1,7 +1,7 @@
-//! Bounded, offline matrix/Q64/D=8 monetary replay. The first 32 blocks
-//! at 500 ms precede the first possible maturity. A separate linear
-//! continuation studies release under a fixed-prefix assumption only.
-//! Neither path authorizes storage or chooses a red-block policy.
+//! Offline matrix/Q64/D=8 replay. The pinned K=32 integration identity
+//! enforces eligible-only settlement on a bounded DAG. Historical K=3
+//! comparisons retain both hypotheses. Only a fixed prefix can continue
+//! through the first two maturities. No live storage or startup authority.
 
 use super::*;
 use crate::{
@@ -12,11 +12,14 @@ use crate::{
     },
     native_gd08_order_kernel_v3::order_replayed_study,
     native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
-    pow_v3::pulsehash_cpu_study::CpuProfile,
+    pow_v3::{pulsehash_cpu_study::CpuProfile, K32_SETTLEMENT_CHAIN},
     reward_settlement_v3::{settlement_outpoint_v3, validate_dormant_hybrid_non_genesis_reward_v3},
 };
 
 pub mod maturity;
+
+#[cfg(test)]
+mod settlement_tests;
 
 /// Construct a bounded study from complete bodies only. The prefix is
 /// assumed fixed for this experiment. No finality is inferred from PoW.
@@ -109,10 +112,14 @@ pub(super) fn authenticated_order(
     budget: DormantNativeHybridBodyBudgetV3,
     opening: &[Utxo],
 ) -> Result<DormantGd08OrderPreview, PulseError> {
-    if !(2..=33).contains(&envelopes.len()) {
+    let chain = binding.chain_id();
+    if chain == K32_SETTLEMENT_CHAIN {
+        if !(2..=MAX_DORMANT_V3_DAG_HEADERS).contains(&envelopes.len()) || !opening.is_empty() {
+            return Err(reject("expected bounded K=32 history from zero issuance"));
+        }
+    } else if !(2..=33).contains(&envelopes.len()) {
         return Err(reject("expected 1..32 D=8 blocks after genesis"));
     }
-    let chain = binding.chain_id();
     let genesis = dormant_native_genesis_envelope_v3_ns(chain, genesis_ns)?;
     let root = &genesis.hash;
     if root != &hex::encode(binding.genesis_hash()) || !envelopes.contains_key(root) {
@@ -141,6 +148,11 @@ pub(super) fn project(
     hypothesis: DormantGd08OrdinaryHypothesisV3,
     order: DormantGd08OrderPreview,
 ) -> Result<Projection, PulseError> {
+    if binding.chain_id() == K32_SETTLEMENT_CHAIN
+        && hypothesis != DormantGd08OrdinaryHypothesisV3::EligibleOnly
+    {
+        return Err(reject("K=32 settlement requires eligible-only accounting"));
+    }
     let ordinary = account_ordinary(binding, envelopes, opening, hypothesis, order)?;
     let tip = ordinary
         .ordered

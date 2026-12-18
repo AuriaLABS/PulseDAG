@@ -31,6 +31,7 @@ on:
       - crates/pulsedag-storage/src/pulsehash_history_disk.rs
       - crates/pulsedag-storage/src/root.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
@@ -90,6 +91,7 @@ on:
       - crates/pulsedag-storage/src/pulsehash_history_disk.rs
       - crates/pulsedag-storage/src/root.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
@@ -170,7 +172,11 @@ jobs:
           ).read_text(encoding="utf-8")
           assert rpc_test.read_text(encoding="utf-8").startswith('#![cfg(feature = "pulsehash-study")]\n')
 
+          settlement_tests = core / "native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs"
+          module = settlement_tests.parent.with_suffix(".rs").read_text(encoding="utf-8")
+          assert '#[cfg(test)]\nmod settlement_tests;' in module
           expected = {
+              settlement_tests,
               pow_study,
               core / "native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs",
               fork / "mixed/rocksdb.rs",
@@ -264,7 +270,7 @@ jobs:
           )
           assert frame_tests and "inspect_dormant_native_hybrid_witness_root_v3" not in frame_production
           for symbol, trial_users in (
-              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame}),
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests}),
               ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame}),
           ):
               assert consumers(symbol) == {
@@ -348,13 +354,13 @@ jobs:
               ).read_text(encoding="utf-8"), "hybrid trial must not be called or re-exported by lib.rs"
               projection = hybrid_trial.with_suffix("") / "pulsehash.rs"
               assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in hybrid_trial.read_text(encoding="utf-8")
-              assert consumers("inspect_pulsehash_d8_from_genesis") == {projection, hybrid_trial_tests, race}
+              assert consumers("inspect_pulsehash_d8_from_genesis") == {projection, hybrid_trial_tests, race, settlement_tests}
               assert "\nmod k32;\n" in mixed.read_text(encoding="utf-8")
               assert consumers("order_replayed_study") == {
                   fork / "mixed/k32.rs",
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
-              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc}
+              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc, settlement_tests}
               maturity = projection.with_suffix("") / "maturity.rs"
               assert consumers("FirstMaturity") == {projection, maturity, journal}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}

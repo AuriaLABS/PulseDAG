@@ -16,6 +16,12 @@ use crate::{
     types::BlockId,
 };
 
+/// Reserved offline identity derived by scripts/pulsehash_k32_settlement.py.
+/// Never allow a legacy caller to validate this chain, even in a build
+/// without the PulseHash study. This is not a public network identifier.
+pub const K32_SETTLEMENT_CHAIN: &str =
+    "c3453c5897a7c6517f4db21aa8e82afa49e2dcf534371916ca496c37efbd3f91";
+
 /// A single chain-bound v3 PoW evaluation. Block hash (SHA-256 of the header)
 /// and PoW digest (KHeavyHash of nonce-free v3 preimage + nonce) are distinct
 /// commitments. Neither should be substituted for the other.
@@ -57,6 +63,11 @@ pub fn evaluate_v3_header_pow(
     header: &BlockHeaderV3,
     chain_id: &str,
 ) -> Result<V3HeaderPowEvaluation, PulseError> {
+    if chain_id == K32_SETTLEMENT_CHAIN {
+        return Err(PulseError::InvalidBlock(
+            "legacy v3 proof forbidden for the K=32 PulseHash settlement chain".into(),
+        ));
+    }
     let preimage = v3_pow_preimage_bytes(header, chain_id)?;
     let block_hash = compute_block_hash_v3(header, chain_id)?;
     let pow = canonical_pow_engine().evaluate_pre_pow_bytes_with_nonce(
@@ -232,6 +243,30 @@ mod tests {
             blue_score: 12,
             height: 5,
         }
+    }
+
+    #[test]
+    fn k32_settlement_rejects_legacy_work_even_with_a_valid_old_digest() {
+        let mut h = header(BASE_NS);
+        let seed = v3_pow_preimage_bytes(&h, K32_SETTLEMENT_CHAIN).unwrap();
+        let profile = pulsehash_cpu_study::CpuProfile::new(K32_SETTLEMENT_CHAIN).unwrap();
+        // Find an old-only nonce using the primitive, bypassing neither public verifier.
+        h.nonce = (0..256)
+            .find(|&nonce| {
+                let mut probe = h.clone();
+                probe.nonce = nonce;
+                canonical_pow_engine()
+                    .evaluate_pre_pow_bytes_with_nonce(&seed, nonce, h.difficulty)
+                    .accepted
+                    && !profile
+                        .evaluate_header(&probe, h.difficulty)
+                        .unwrap()
+                        .accepted
+            })
+            .expect("expected an old-only nonce");
+        assert!(evaluate_v3_header_pow(&h, K32_SETTLEMENT_CHAIN).is_err());
+        assert!(verify_v3_header_pow(&h, K32_SETTLEMENT_CHAIN).is_err());
+        assert!(profile.verify_header(&h, h.difficulty).is_err());
     }
 
     #[test]
