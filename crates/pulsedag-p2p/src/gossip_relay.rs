@@ -28,13 +28,18 @@ const TRANSIT_REQUEST_ID_MAX_BYTES: usize = 512;
 /// Longest block hash remembered (the announcement-hash bound).
 const TRANSIT_HASH_MAX_BYTES: usize = 128;
 
-/// A GetBlock seen in transit: peer-addressed requests by request ID and the
-/// requested hash, generic broadcast requests by block hash. Keying a
-/// peer-addressed request by its hash too means an answer carrying another
-/// block cannot consume it.
+/// A GetBlock seen in transit: peer-addressed requests by request ID,
+/// requested hash and requested responder; generic broadcast requests by
+/// block hash. The peer-addressed key mirrors what the requester checks
+/// (`classify_block_data_correlation`), so an answer the requester would
+/// reject (another block, another responder) cannot consume it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TransitGetBlock {
-    RequestId { request_id: String, hash: String },
+    RequestId {
+        request_id: String,
+        hash: String,
+        responder: String,
+    },
     Hash(String),
 }
 
@@ -42,10 +47,16 @@ impl TransitGetBlock {
     fn bounded(self) -> Option<Self> {
         let hash_ok = |hash: &str| !hash.is_empty() && hash.len() <= TRANSIT_HASH_MAX_BYTES;
         let ok = match &self {
-            Self::RequestId { request_id, hash } => {
+            Self::RequestId {
+                request_id,
+                hash,
+                responder,
+            } => {
                 !request_id.is_empty()
                     && request_id.len() <= TRANSIT_REQUEST_ID_MAX_BYTES
                     && hash_ok(hash)
+                    && !responder.is_empty()
+                    && responder.len() <= TRANSIT_HASH_MAX_BYTES
             }
             Self::Hash(hash) => hash_ok(hash),
         };
@@ -138,6 +149,7 @@ mod tests {
         TransitGetBlock::RequestId {
             request_id: value.into(),
             hash: "h".into(),
+            responder: "holder".into(),
         }
     }
 
@@ -204,26 +216,28 @@ mod tests {
             u64::MAX,
         );
         assert!(request_id.len() > 128, "{}", request_id.len());
-        let key = TransitGetBlock::RequestId { request_id, hash };
+        let key = TransitGetBlock::RequestId {
+            request_id,
+            hash,
+            responder: "12D3KooW".repeat(7)[..52].to_string(),
+        };
         let mut transit = TransitGetBlocks::default();
         transit.record(key.clone(), 100);
         assert!(transit.take(&key, 100));
     }
 
     #[test]
-    fn an_answer_with_another_block_does_not_consume_the_request() {
+    fn an_answer_the_requester_would_reject_does_not_consume_the_request() {
         let mut transit = TransitGetBlocks::default();
-        let asked = TransitGetBlock::RequestId {
+        let key = |hash: &str, responder: &str| TransitGetBlock::RequestId {
             request_id: "r".into(),
-            hash: "asked".into(),
+            hash: hash.into(),
+            responder: responder.into(),
         };
-        transit.record(asked.clone(), 100);
-        let other = TransitGetBlock::RequestId {
-            request_id: "r".into(),
-            hash: "other".into(),
-        };
-        assert!(!transit.take(&other, 100));
-        assert!(transit.take(&asked, 100));
+        transit.record(key("asked", "holder"), 100);
+        assert!(!transit.take(&key("other", "holder"), 100));
+        assert!(!transit.take(&key("asked", "someone-else"), 100));
+        assert!(transit.take(&key("asked", "holder"), 100));
     }
 
     #[test]

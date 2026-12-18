@@ -4920,7 +4920,6 @@ fn classify_block_data_correlation(
     }
 }
 
-/// Count a response that cannot complete its request and record the drop.
 /// A dropped BlockData that answers a GetBlock seen in transit is still
 /// forwarded, once per request (#1757).
 fn note_transit_answer(state: &mut InnerState, key: Option<&gossip_relay::TransitGetBlock>) {
@@ -4985,6 +4984,7 @@ impl GossipDispatchMarks {
     }
 }
 
+/// Count a response that cannot complete its request and record the drop.
 fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
     match correlation {
         BlockDataCorrelation::Matches => return,
@@ -6386,11 +6386,17 @@ fn dispatch_network_message_with_transport_peer(
                         .or_default() += 1;
                 }
                 let _ = inbound_tx.send(InboundEvent::GetBlock { hash, request_id });
-            } else if let (Some(request_id), Ok(mut guard)) = (request_id, inner.lock()) {
+            } else if let (Some(request_id), Some(responder), Ok(mut guard)) =
+                (request_id, requested_peer_id, inner.lock())
+            {
                 // Addressed to another peer: its answer may come back through
                 // this node, which must then forward it (#1757).
                 guard.transit_getblocks.record(
-                    gossip_relay::TransitGetBlock::RequestId { request_id, hash },
+                    gossip_relay::TransitGetBlock::RequestId {
+                        request_id,
+                        hash,
+                        responder,
+                    },
                     now_unix(),
                 );
             }
@@ -6429,11 +6435,17 @@ fn dispatch_network_message_with_transport_peer(
                 }
                 let id = message_id_for_block(&block);
                 // The transit request this answer may belong to (#1757).
+                // A peer-addressed answer must be one the requester accepts:
+                // from the requested responder, with the requested hash.
                 let transit_key = match (&request_id, &request_hash) {
-                    (Some(request_id), _) => Some(gossip_relay::TransitGetBlock::RequestId {
-                        request_id: request_id.clone(),
-                        hash: block.hash.clone(),
-                    }),
+                    (Some(request_id), Some(hash)) if hash == &block.hash => {
+                        source_peer.map(|responder| gossip_relay::TransitGetBlock::RequestId {
+                            request_id: request_id.clone(),
+                            hash: hash.clone(),
+                            responder: responder.to_string(),
+                        })
+                    }
+                    (Some(_), _) => None,
                     (None, Some(hash)) if hash == &block.hash => {
                         Some(gossip_relay::TransitGetBlock::Hash(hash.clone()))
                     }
@@ -12609,6 +12621,28 @@ mod inventory_tests {
             &other,
             "holder"
         )));
+        // Nor can answers the requester would reject: from another responder,
+        // or without the requested hash in the envelope.
+        let wrong_responder = block_data_wire(&parent, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &wrong_responder,
+            "intruder"
+        )));
+        let no_request_hash = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(parent.clone()),
+            request_id: Some("req-1".into()),
+            request_hash: None,
+        })
+        .expect("serialize block data");
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &no_request_hash,
+            "holder"
+        )));
 
         let answer = block_data_wire(&parent, Some("req-1"));
         assert!(accepted(relay_verdict_for(
@@ -12639,7 +12673,7 @@ mod inventory_tests {
         )));
         let guard = inner.lock().unwrap();
         assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
-        assert_eq!(guard.gossip_relay_withheld_total, 4);
+        assert_eq!(guard.gossip_relay_withheld_total, 6);
     }
 
     #[test]
