@@ -47,7 +47,7 @@ jobs:
           test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ':!crates/pulsedag-core/src/hybrid_mempool_v3.rs')" = "crates/pulsedag-core/src/lib.rs"
           test "$(git grep -c 'hybrid_mempool_v3' -- crates/pulsedag-core/src/lib.rs)" = "crates/pulsedag-core/src/lib.rs:1"
           # Repeat the dormant validator guard here, where it runs on every change.
-          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/tx_v3.rs"
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/tx_v3.rs"
           candidate="crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
           fork="${candidate%.rs}/pow_pulsehash_v1_fork_study"
           mixed="$fork/mixed.rs"
