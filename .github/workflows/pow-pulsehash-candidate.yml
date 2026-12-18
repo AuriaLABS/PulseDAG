@@ -10,6 +10,8 @@ on:
       - "apps/pulsedagd/src/main.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
+      - "scripts/pulsehash_d8_atomic.py"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
@@ -215,6 +217,14 @@ jobs:
           grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
             ci-evidence/pulsehash/daemon-startup.txt
 
+      - name: Competing D=8 jobs and one synchronous generation
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_d8_atomic.py
+          log=ci-evidence/pulsehash/atomic-d8.txt
+          cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
+          grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"
+
       - name: Accepted-generation snapshot consistency
         run: |
           set -euo pipefail
@@ -244,6 +254,7 @@ jobs:
           set -euo pipefail
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study \
             2>&1 | tee ci-evidence/pulsehash/rpc-study.txt
+          grep -Fxq 'test pulsehash_d8_two_miner_lanes_match_the_atomic_fixture ... ok' ci-evidence/pulsehash/rpc-study.txt
 
       - name: Release benchmark (informational)
         run: |
