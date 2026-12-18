@@ -30,7 +30,7 @@ Claude is already working on algorithm design. Proposed division: Claude — can
 
 - Consensus: `crates/pulsedag-core/src/pow.rs`, `pow_native_kheavyhash.rs`, `pow_protocol.rs`, `pow_v3.rs`, `retarget_v3.rs`; native header verification, work weighting and GHOSTDAG call sites must be traced.
 - Mining: CUDA `kheavyhash.cu` and `kheavyhash_launch.cu`, OpenCL `kheavyhash.cl`, `kheavyhash_matrix.cl`, shared header and host self-tests; CPU and template/RPC call sites require full inventory.
-- Independent vectors: `docs/fixtures/native_v3_kheavyhash_vectors.json`, `scripts/native_v3_kheavyhash_oracle.py`, `scripts/native_v3_ghostdag_kheavyhash_bridge.py`, `.github/workflows/v3-dormant-kheavyhash-oracle.yml`.
+- Independent vectors: `docs/fixtures/native_v3_kheavyhash_vectors.json`, `scripts/native_v3_kheavyhash_oracle.py`, `scripts/native_v3_ghostdag_kheavyhash_bridge.py`, the original `v3-dormant-kheavyhash-oracle.yml` workflow. Its proposed replacement is [the shared PoW and header oracle workflow](../.github/workflows/consensus-pow-oracles.yml), retaining the historical rejection proof.
 - All other fixtures, identity/config/storage seals, daemon and miner code, docs and CI references must be inventoried; this list is a starting point, not exhaustive.
 
 ## Acceptance and migration order
