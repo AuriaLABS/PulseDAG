@@ -39,6 +39,7 @@ use crate::{
 use snapshot::read_dormant_verified_hybrid_checkpoint_bytes as read;
 use zeroize::Zeroizing;
 
+mod k32;
 mod rocksdb;
 
 const RULES: &str = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile.txt");
