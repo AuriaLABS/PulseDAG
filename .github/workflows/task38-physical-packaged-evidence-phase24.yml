@@ -81,27 +81,33 @@ jobs:
           test -s task38-cuda-module/pulsedag-kheavyhash-launch.ptx
           grep -q "pulsedag_generate_matrix_kernel" task38-cuda-module/pulsedag-kheavyhash-launch.ptx
           grep -q "pulsedag_kheavyhash_kernel" task38-cuda-module/pulsedag-kheavyhash-launch.ptx
-          python - <<'PY'
-          import hashlib
+          python -B - <<'PY'
           import json
           import os
           from pathlib import Path
+          from scripts import task38_collect_physical_gpu_evidence as collector
 
-          module = Path("task38-cuda-module/pulsedag-kheavyhash-launch.ptx")
-          source = Path("apps/pulsedag-miner/cuda/kheavyhash_launch.cu")
+          directory = Path("task38-cuda-module")
+          candidate = os.environ["CANDIDATE_SHA"]
           metadata = {
               "schema": "pulsedag-task38-cuda-module-v1",
-              "candidate_sha": os.environ["CANDIDATE_SHA"],
-              "repository": "AuriaLABS/PulseDAG",
-              "source": str(source).replace("\\", "/"),
-              "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-              "sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+              "candidate_sha": candidate,
+              "repository": collector.EXPECTED_REPOSITORY,
+              "source": collector.CUDA_MODULE_SOURCE,
+              **{
+                  key: collector.sha256_file(Path(path))
+                  for key, path in collector.CUDA_SOURCE_FILES.items()
+              },
+              "sha256": collector.sha256_file(directory / collector.CUDA_MODULE_NAME),
               "ptx_arch": "sm_60",
               "compiler_container": "nvidia/cuda:12.9.2-devel-ubuntu24.04",
           }
-          Path("task38-cuda-module/pulsedag-kheavyhash-launch.ptx.json").write_text(
+          (directory / collector.CUDA_MODULE_METADATA_NAME).write_text(
               json.dumps(metadata, indent=2, sort_keys=True) + "\n",
               encoding="utf-8",
+          )
+          collector.validate_cuda_module(
+              directory, candidate, collector.candidate_source_digests(candidate)
           )
           print("candidate_bound_cuda_ptx=PASS")
           PY
@@ -176,22 +182,15 @@ jobs:
           set -euo pipefail
           test -s task38-cuda-module/pulsedag-kheavyhash-launch.ptx
           test -s task38-cuda-module/pulsedag-kheavyhash-launch.ptx.json
-          python - <<'PY'
-          import hashlib
-          import json
+          python -B - <<'PY'
           import os
           from pathlib import Path
+          from scripts import task38_collect_physical_gpu_evidence as collector
 
-          module = Path("task38-cuda-module/pulsedag-kheavyhash-launch.ptx")
-          metadata = json.loads(
-              Path("task38-cuda-module/pulsedag-kheavyhash-launch.ptx.json").read_text(
-                  encoding="utf-8"
-              )
+          candidate = os.environ["CANDIDATE_SHA"]
+          collector.validate_cuda_module(
+              Path("task38-cuda-module"), candidate, collector.candidate_source_digests(candidate)
           )
-          if metadata.get("candidate_sha") != os.environ["CANDIDATE_SHA"]:
-              raise SystemExit("downloaded CUDA PTX candidate SHA mismatch")
-          if metadata.get("sha256") != hashlib.sha256(module.read_bytes()).hexdigest():
-              raise SystemExit("downloaded CUDA PTX SHA256 mismatch")
           print("candidate_bound_cuda_ptx_download=PASS")
           PY
 
@@ -253,6 +252,7 @@ jobs:
             --archive "${archive}" \
             --artifact-manifest "${manifest}" \
             --candidate-sha "${CANDIDATE_SHA}" \
+            --verify-candidate-source \
             --inspect-package
 
       - name: Audit collector non-claims
