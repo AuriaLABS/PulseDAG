@@ -83,21 +83,48 @@ fn node_and_miner_cross_check_matches_exactly() {
     }
 }
 
+// These historical seconds-based vectors used version numbers as raw data.
+// Preserve their exact nonce, digest, outcome and attempt count without
+// authorizing those version tags as identity-free mining templates.
+#[test]
+fn historical_nonce_scans_still_match_raw_node_vectors() {
+    let fixture = pow_fixture::load_official_fixture(env!("CARGO_MANIFEST_DIR"));
+    for vector in fixture.valid_vectors {
+        let mut h = vector.header;
+        let (expected, accepted, tries, hash) = mine_header(h.clone(), 8192);
+        let mut found = false;
+        for nonce in 0..8192 {
+            h.nonce = nonce;
+            if miner_pow_accepts(&h) {
+                found = true;
+                break;
+            }
+        }
+        assert_eq!(h.nonce, expected.nonce, "{}", vector.id);
+        assert_eq!(h.nonce + 1, tries, "{}", vector.id);
+        assert_eq!(found, accepted, "{}", vector.id);
+        assert_eq!(miner_pow_hash_hex(&h), hash, "{}", vector.id);
+    }
+}
+
 #[test]
 fn node_and_miner_nonce_search_determinism_matches() {
     let fixture = pow_fixture::load_official_fixture(env!("CARGO_MANIFEST_DIR"));
 
     for vector in fixture.valid_vectors {
         let max_tries = 8192;
-        let (node_header, node_accepted, node_tries, node_hash) =
-            mine_header(vector.header.clone(), max_tries);
-        let miner_result = pulsedag_miner::mine_header_strided(
-            vector.header.clone(),
-            max_tries,
-            1,
-            vector.header.difficulty,
-        )
-        .expect("miner strided search must succeed");
+        let mut h = vector.header;
+        if h.version != pulsedag_core::BLOCK_HEADER_VERSION_V1 {
+            assert!(
+                pulsedag_miner::mine_header_strided(h.clone(), max_tries, 1, h.difficulty).is_err()
+            );
+            // Also compare the same parents and difficulty on the v1 CPU path.
+            h.version = pulsedag_core::BLOCK_HEADER_VERSION_V1;
+        }
+        let (node_header, node_accepted, node_tries, node_hash) = mine_header(h.clone(), max_tries);
+        let bits = h.difficulty;
+        let miner_result = pulsedag_miner::mine_header_strided(h, max_tries, 1, bits)
+            .expect("miner strided search must succeed");
 
         assert_eq!(
             miner_result.header.nonce, node_header.nonce,
