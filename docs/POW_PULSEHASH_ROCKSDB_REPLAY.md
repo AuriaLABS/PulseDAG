@@ -55,10 +55,22 @@ Regenerate the additional pins with OpenSSL 3.5 using
 After Rust has verified the recovered bytes and signatures, the runner feeds
 the ordinary spends from the recovered checkpoint and suffix to the
 [GD-08 accounting oracle](../scripts/native_v3_gd08_utxo_accounting_oracle.py).
+The test-only Rust bridge also runs the hybrid GD-08 accounting code from
+[#1765](https://github.com/AuriaLABS/PulseDAG/pull/1765) on those same bodies.
+It reconstructs the bound genesis, verifies the hybrid commitments and derives
+the GHOSTDAG graph using only the matrix Q64 D=8 verifier. It requires the
+same result when the bodies arrive in reverse order. A missing tip, duplicate
+block or modified spend must fail. The original provisional PoW fixture in
+#1765 is separate and cannot be selected by this bridge.
+
 The Python mixed study supplies the exact non-genesis roles and block IDs
 used to reproduce the pinned order digests at slots 16 and 32. The accounting
 check compares the accepted IDs, skipped IDs and reasons, fee per block,
-balances, final outpoint and UTXO root for both hypotheses.
+balances, final outpoint and UTXO root for both hypotheses. The report must
+match Rust on every field, including block roles, heights and the order
+digest. Both architecture logs retain the four compact Rust reports under
+`GD08_D8_REPORT`. The comparison must reject changes to the report's order,
+digest, fee attribution or red exclusion reason.
 
 | Recovered view | Accepted slots (regular / competing) | Fees | Balance |
 | --- | --- | --- | --- |

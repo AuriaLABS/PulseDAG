@@ -57,7 +57,41 @@ def compare(blocks, rows, pin, conflict):
                         total_fee=len(winners), balance=last["amount"], opening_balance=100,
                         state_root=root, final_rows=[last])
         require(reports[hypothesis] == expected, f"D=8 accounting mismatch for {hypothesis}")
-    return len(winners), last["amount"], root
+    return reports
+
+
+def compare_rust(report, reports, blocks, rows, pin):
+    count = len(rows)
+    expected = {
+        "order_digest": pin["checkpoint_order" if count == 16 else "final_order"],
+        "ordered": [[name, role, blocks[slot - 1]["header"]["height"]]
+                    for slot, name, role in rows],
+        **reports,
+    }
+    # Keep JSON booleans distinct from integer 0 and 1.
+    require(json.dumps(report, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "D=8 Rust and Python ordinary accounting differ")
+
+
+def check_rust_mutations(report, reports, blocks, rows, pin):
+    def reject(label, changed):
+        try:
+            compare_rust(changed, reports, blocks, rows, pin)
+        except ValueError:
+            return
+        raise RuntimeError(f"ignored Rust result change: {label}")
+
+    bad = copy.deepcopy(report)
+    bad["ordered"].reverse()
+    reject("order", bad)
+    reject("digest", dict(report, order_digest="00" * 32))
+    bad = copy.deepcopy(report)
+    bad["all_envelopes"]["fees_by_block"][-1][1] += 1
+    reject("fee", bad)
+    bad = copy.deepcopy(report)
+    bad["eligible_only"]["skipped"][-1][1] = "unavailable-input"
+    reject("red exclusion reason", bad)
+    print("PASS D8 Rust report rejected order, digest, fee and exclusion mutations")
 
 
 def check_mutations(blocks, rows, pin):
@@ -101,7 +135,16 @@ def check_restored(restored):
         blocks.extend(json.loads((folder / f"block-{n}").read_bytes()) for n in range(17, 33))
         require(all(b["chain_id"] == pin["chain"] for b in blocks), "foreign chain")
         for count in (16, 32):
-            fees, balance, root = compare(blocks, orders[count], pin, conflict)
+            reports = compare(blocks, orders[count], pin, conflict)
+            rust = json.loads((folder / f"gd08-{count}.json").read_bytes())
+            compare_rust(rust, reports, blocks, orders[count], pin)
+            if conflict and count == 32:
+                check_rust_mutations(rust, reports, blocks, orders[count], pin)
+            payload = json.dumps(rust, sort_keys=True, separators=(",", ":"))
+            print(f"GD08_D8_REPORT {index} {count} {payload}")
+            summary = reports["all_envelopes"]
+            fees, balance, root = summary["total_fee"], summary["balance"], summary["state_root"]
+            print(f"PASS D8 Rust/Python history={index} slots={count} order={rust['order_digest']}")
             print(f"PASS D8 accounting history={index} slots={count} hypotheses=2 "
                   f"fees={fees} balance={balance} root={root}")
         if conflict:
