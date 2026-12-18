@@ -24,6 +24,7 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
@@ -76,6 +77,7 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
@@ -327,6 +329,10 @@ jobs:
               assert consumers("order_replayed_study") == {
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
+              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests}
+              maturity = projection.with_suffix("") / "maturity.rs"
+              assert consumers("FirstMaturity") == {projection, maturity}
+              assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"

@@ -784,6 +784,138 @@ fn pulsehash_d8_pre_maturity_requires_zero_genesis_and_all_branch_roots() {
     assert!(error.to_string().contains("unknown input provenance"));
 }
 
+/// Only the immutable fork is multiparent. Re-mine every suffix proof on
+/// both clocks, including all rejected candidates at the release boundary.
+#[cfg(feature = "pulsehash-study")]
+#[test]
+fn pulsehash_d8_first_mature_hybrid_spend() {
+    use crate::pow_v3::pulsehash_cpu_study::CpuProfile;
+    use crate::reward_settlement_v3::settlement_outpoint_v3;
+    use crate::tx_v3::compute_wtxid_v3;
+    use pulsehash::start_first_maturity_study as start;
+
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"
+    ))
+    .unwrap();
+    let chain = pins["chain"].as_str().unwrap();
+    let ns = pins["start"].as_u64().unwrap();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
+    assert_eq!(pins["genesis"], genesis.hash);
+    let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
+    let binding = ChainBindingV3::new(chain, hash).unwrap();
+    let empty = genesis.header.state_root.clone();
+    let key = signer(17);
+    assert_eq!(pins["address"], key.address);
+    let profile = CpuProfile::new(chain).unwrap();
+    let build = |mut parents: Vec<BlockId>, height, nonce, state_root, tx: Option<Transaction>| {
+        parents.sort();
+        let mut claim = claim_for(&binding, nonce);
+        claim.outputs[0].address = key.address.clone();
+        claim.txid = compute_reward_claim_id_v3_bin(&claim, &binding).unwrap();
+        let mut transactions = vec![claim];
+        transactions.extend(tx);
+        let mut header = BlockHeaderV3 {
+            version: BLOCK_HEADER_VERSION_V3,
+            parents,
+            timestamp_ns: ns + height * 500_000_000,
+            difficulty: BITS,
+            nonce: 0,
+            merkle_root: inspect_dormant_native_hybrid_witness_root_v3(
+                &transactions,
+                &binding,
+                budget(),
+            )
+            .unwrap(),
+            state_root,
+            blue_score: if height == 1 { 1 } else { height + 3 },
+            height,
+        };
+        let job = profile.prepare(&header, BITS).unwrap();
+        header.nonce = (0..4096).find(|n| job.meets_target(*n)).unwrap();
+        BlockEnvelopeV3 {
+            chain_id: chain.to_owned(),
+            hash: compute_block_hash_v3(&header, chain).unwrap(),
+            header,
+            transactions,
+        }
+    };
+    let mut blocks = BTreeMap::new();
+    for nonce in 1..=5 {
+        let block = build(vec![genesis.hash.clone()], 1, nonce, empty.clone(), None);
+        blocks.insert(block.hash.clone(), block);
+    }
+    let parents: Vec<_> = blocks.keys().cloned().collect();
+    let first = &blocks[&parents[0]];
+    let claim = &first.transactions[0].txid;
+    let coin = Utxo {
+        outpoint: settlement_outpoint_v3(chain, &first.hash, claim),
+        address: key.address.clone(),
+        amount: 366_296_897,
+        height: 1,
+        coinbase: true,
+    };
+    let signed = |tamper| spend(&binding, &[(&coin, &key)], &key, 1, 8801, tamper);
+    let tx = signed(Tamper::None);
+    assert_eq!(pins["spend"][0], tx.txid);
+    assert_eq!(pins["spend"][1], compute_wtxid_v3(&tx, &binding).unwrap());
+    blocks.insert(genesis.hash.clone(), genesis);
+    let join = build(parents, 2, 6, empty.clone(), None);
+    let tip = join.hash.clone();
+    assert_eq!(pins["join"], tip);
+    blocks.insert(tip.clone(), join);
+    assert!(start(&binding, ns + 1, &tip, &blocks, ALL).is_err());
+    for (policy, name, initial) in [(ALL, "all_envelopes", 6), (ELIGIBLE, "eligible_only", 5)] {
+        let mut study = start(&binding, ns, &tip, &blocks, policy).unwrap();
+        assert_eq!(study.boundary().score, initial);
+        let mut transcript = Sha256::new();
+        let edges = &pins[name]["edges"];
+        for score in initial + 1..=7202 {
+            let prior = study.boundary().clone();
+            let height = prior.height + 1;
+            let make = |r, t| build(vec![prior.tip.clone()], height, height + 4, r, t);
+            let edge = &edges[score.saturating_sub(7200) as usize];
+            let root = edge["root"].as_str().unwrap().to_owned();
+            if score == 7201 {
+                assert!(study.coins().is_empty());
+                let early = make(root.clone(), Some(tx.clone()));
+                let error = study.append(&early).unwrap_err();
+                assert!(error.to_string().contains("missing or ineligible UTXO"));
+                let wrong = make(empty.clone(), None);
+                let error = study.append(&wrong).unwrap_err();
+                assert!(error.to_string().contains("root mismatch"));
+                assert_eq!(study.boundary(), &prior);
+                assert!(study.coins().is_empty());
+            }
+            if score == 7202 {
+                let mature = &study.coins()[&coin.outpoint];
+                assert!(mature.coinbase);
+                assert_eq!(mature.amount, coin.amount);
+                for fault in [Tamper::Ed25519Component, Tamper::MlDsaComponent] {
+                    let forged = make(root.clone(), Some(signed(fault)));
+                    assert!(study.append(&forged).is_err());
+                    assert_eq!(study.boundary(), &prior);
+                    assert!(study.coins().contains_key(&coin.outpoint));
+                }
+            }
+            let block = make(root, (score == 7202).then(|| tx.clone()));
+            study.append(&block).unwrap();
+            transcript.update(hex::decode(&block.hash).unwrap());
+            if score >= 7200 {
+                assert_eq!(&json!(study.boundary()), edge);
+            }
+        }
+        let digest = hex::encode(transcript.finalize());
+        assert_eq!(pins[name]["transcript"], digest);
+        assert!(!study.coins().contains_key(&coin.outpoint));
+        assert_eq!(study.coins().len(), 2);
+        let end = study.boundary().clone();
+        let error = study.append(&blocks[&tip]).unwrap_err();
+        assert!(error.to_string().contains("outside first two maturities"));
+        assert_eq!(study.boundary(), &end);
+    }
+}
+
 /// Test-only accounting over both authenticated views of each D=8 restart.
 /// Recompute the graph from the actual recovered bodies. No legacy proof
 /// selector or caller-provided classifications enter this path.
