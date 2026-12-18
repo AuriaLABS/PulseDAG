@@ -6,11 +6,13 @@ The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two
 
 The current owner decision supersedes historical selection-pending wording in the dated research protocol below. It authorizes replacement implementation, not runtime activation or a claim that outstanding technical review is complete.
 
-## Current migration checkpoint — 2026-12-17
+## Current migration checkpoint — 2026-12-18
 
-[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. Post-merge CI is separate. This does not switch legacy consensus callers or authorize monetary acceptance.
+[#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. All 32 post-merge workflows subsequently passed. This does not switch legacy consensus callers or authorize monetary acceptance.
 
-Next implement authenticated proof selection and complete hybrid GD-08 evaluation, accepted-state decoding and serialized committing writer, then live RPC/miner validation and migration of remaining consumers. Keep #1628/#1466 open and all launch guards unchanged. See the [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
+Merged #1759 adds gated hybrid-frame validation; #1764 proves byte-exact signed D=8 suffix recovery across a disposable RocksDB process restart on both architectures; #1766 cross-checks restored ordinary-spend accounting against the independent #1699 oracle. These tests are integrated through `bc68c86e4379298c578da2c95f5ad1d3430a162b`. See [the scoped evidence table](POW_PULSEHASH_SELECTION_REVIEW.md#hybrid-frame-decoding-and-signed-recovery-evidence--2026-12-18). No study history selects the production red policy or proves rewards, issuance, maturity, accepted-state root or power-loss durability.
+
+Next integrate authenticated production proof/profile selection, complete hybrid GD-08 economic evaluation and verified-frame consumption within the serialized authoritative writer, then live RPC/miner validation and migration of remaining consumers. Keep #1628/#1466 open and all launch guards unchanged. See the [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract).
 
 ## Coordination
 

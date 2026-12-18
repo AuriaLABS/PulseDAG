@@ -233,6 +233,25 @@ The selected proof specification digest is `70347c83b67766b02625b5d289c86b4b6546
 [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) merged at
 `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. The existing PulseHash CPU profile now exposes explicit `evaluate_header` and `verify_header` methods sharing the CPU-job digest path. The verifier requires locally derived expected compact bits and makes no legacy fallback attempt. Regression tests cover independently pinned header digests, miner/verifier agreement, malformed or wrong-target headers and old-valid/PulseHash-invalid proof.
 
-All 44 observed PR workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including [x86-64/ARM64 verifier, wallet, daemon, RPC–miner and RocksDB restart](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012). Codex reported no findings at the preceding functional head; the final delta was verified to be rustfmt-only. Post-merge CI was still running at reconciliation; these candidate counts are not launch evidence.
+All 44 observed PR workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`, including [x86-64/ARM64 verifier, wallet, daemon, RPC–miner and RocksDB restart](https://github.com/AuriaLABS/PulseDAG/actions/runs/49920973012). Codex reported no findings at the preceding functional head; the final delta was verified to be rustfmt-only. All 32 post-merge workflows subsequently passed (see #1466); these counts are not launch evidence.
 
-The API remains under the existing test/pulsehash-study gate. Legacy callers remain unswitched. Next: connect the selected verifier and authenticated profile to the complete GD-08 monetary evaluator and accepted-storage decoding, then serialize current-job validation, atomic commit and publication as specified above. A verified header alone cannot establish valid transactions, supply, monetary state or accepted membership. No live RPC admission or public activation is granted.
+The API remains under the existing test/pulsehash-study gate. Legacy canonical callers remain unswitched. The bounded storage-frame decoder and offline replay steps below are integrated; next connect the authenticated production profile and verified frames to complete GD-08 monetary evaluation, then serialize current-job validation, atomic commit and publication as specified above. A verified header alone cannot establish valid transactions, supply, monetary state or accepted membership. No live RPC admission or public activation is granted.
+
+## Hybrid frame decoding and signed recovery evidence — 2026-12-18
+
+The following merged results extend the selected-proof offline evidence baseline through `bc68c86e4379298c578da2c95f5ad1d3430a162b`. The production admission contract above remains open.
+
+| Integrated change | Exact evidence and scope | Not established |
+| --- | --- | --- |
+| [#1759](https://github.com/AuriaLABS/PulseDAG/pull/1759), merge `1f148ea5900abf6510def362c6c535ee609d4d8e` | Gated `PulseHashHybridEnvelopeFrame` decoder checks bounded strict framing, trusted caller binding, witness commitment, amountless reward claim, expected compact bits, proof and hybrid spend authorization. [32 PR workflows, 44 checks](https://github.com/AuriaLABS/PulseDAG/actions/runs/50159856640), 17 post-merge workflows passed. | Authenticated production manifest, UTXO ownership, reward/issuance, accepted membership or live writer. |
+| [#1764](https://github.com/AuriaLABS/PulseDAG/pull/1764), merge `eb5c692d878390ab14658f3a823639b8ace0f6b5` | Two pinned matrix Q64 D=8 study histories; total 32 suffix frames across slots 17–32, signed spends at 17 and 32. After sync commit, process exit and read-only reopen, verified profile, target, parent chain and byte-exact envelopes before replay. [Both architectures](https://github.com/AuriaLABS/PulseDAG/actions/runs/50161587784) matched 55 result lines; 6/6 PR and 12/12 post-merge workflows. | Production process-kill/power-loss durability, trusted accepted checkpoint, supply or reward settlement. |
+| [#1766](https://github.com/AuriaLABS/PulseDAG/pull/1766), merge `bc68c86e4379298c578da2c95f5ad1d3430a162b` | Independent #1699 Python ordinary-spend accounting compares the exact restored envelopes, GD-08 order/roles, accepted/skipped sets, reasons, fees, balances and final rows/roots. Both study policies leave 99/97 of 100 synthetic units at slots 16/32; the red-dependent exclusion reason differs. [x86-64/ARM64](https://github.com/AuriaLABS/PulseDAG/actions/runs/50173481442) agree across 60 result lines and reject fee, root, order and role mutations; 5/5 PR and 5/5 post-merge workflows. | Choice of red policy, production issuance, rewards/maturity, complete monetary evaluator or accepted-state authority. |
+
+Reproduce the offline frame and recovery checks:
+
+```sh
+cargo test --locked -p pulsedag-storage --features pulsehash-study --lib pulsehash_frame_
+python3 scripts/test_pulsehash_rocksdb.py
+```
+
+The caller still supplies a profile, chain/genesis binding, expected target and budget. A valid frame is not a trusted monetary transition. The #1702 mined ordinary-spend corpus PR #1765 remains open; its provisional proof and diagnostic hypotheses must not be interpreted as the selected public economic policy. The remaining P0/T0 work is authenticated production identity, complete approved-proof multiparent economic evaluation (including ownership, issuance, reward maturity and roots), serialized atomic accepted-state publication, live RPC/miner admission and legacy removal. No GO.
