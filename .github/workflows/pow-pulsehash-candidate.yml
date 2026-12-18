@@ -57,6 +57,8 @@ on:
       - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs"
+      - "scripts/pulsehash_d8_k32.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
@@ -143,6 +145,7 @@ jobs:
             python3 -ES scripts/pulsehash_identity_study.py
             python3 -ES scripts/pulsehash_fork_study.py
             python3 -ES scripts/pulsehash_mixed_study.py
+            python3 -ES scripts/pulsehash_d8_k32.py
           )
       - name: Matrix-free diagnostic vectors
         run: |
@@ -179,6 +182,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+          python3 -O scripts/pulsehash_d8_k32.py | tee ci-evidence/pulsehash/k32.txt
+          grep -Fq '::k32::d8_k32_matches_independent_header_and_order_vectors ... ok' ci-evidence/pulsehash/rust-tests.txt
+          grep -Fq '::k32::d8_k32_checks_red_proof_score_target_ancestry_and_parent_limit ... ok' ci-evidence/pulsehash/rust-tests.txt
 
       - name: Selected PulseHash header verifier
         run: |
