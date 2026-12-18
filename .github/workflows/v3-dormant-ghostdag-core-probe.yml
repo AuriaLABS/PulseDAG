@@ -8,6 +8,7 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs
+      - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
       - crates/pulsedag-rpc/src/lib.rs
@@ -67,6 +68,7 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs
+      - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
       - crates/pulsedag-rpc/src/lib.rs
@@ -353,7 +355,9 @@ jobs:
               projection = hybrid_trial.with_suffix("") / "pulsehash.rs"
               assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in hybrid_trial.read_text(encoding="utf-8")
               assert consumers("inspect_pulsehash_d8_from_genesis") == {projection, hybrid_trial_tests, race, settlement_tests}
+              assert "\nmod k32;\n" in mixed.read_text(encoding="utf-8")
               assert consumers("order_replayed_study") == {
+                  fork / "mixed/k32.rs",
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
               assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc, settlement_tests}
