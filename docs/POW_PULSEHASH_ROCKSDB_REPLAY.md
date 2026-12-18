@@ -83,6 +83,37 @@ to a red exclusion under `eligible_only`. Both yield the same root in this
 fixture. The check cannot choose a red policy. It assumes one mature test
 output and excludes all reward claims and issuance.
 
+## First maturity from an empty genesis
+
+A separate in-memory experiment fixes the verified five-sibling fork
+at its join under trial K=3. It replays every selected child through
+economic position 7,202. Each child has one parent. The D=8 window uses
+only the selected ancestry. Each proof, claim, witness root and spendable
+root is checked before advancing. There is no opening coin, supplied
+score, finality signal, rollback or database restoration in this test.
+
+Under the trial rule, spends see the parent state. Releases enter the
+closing view after ordinary spends. The first claim earns its subsidy at
+position 1. Its age first reaches 3,600 economic seconds at position
+7,201. A valid spend at that same position fails. At 7,202 it pays one
+atom in fees and the second claim matures. The fee goes back into the
+reserve. The spendable balance plus the reserve equals issuance.
+
+| Score | Height including red | Height excluding red | Issued atoms | Reserved atoms | Spendable atoms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7,200 | 7,196 | 7,197 | 2,637,337,660,648 | 2,637,337,660,648 | 0 |
+| 7,201 | 7,197 | 7,198 | 2,637,703,957,546 | 2,637,337,660,649 | 366,296,897 |
+| 7,202 | 7,198 | 7,199 | 2,638,070,254,443 | 2,637,337,660,650 | 732,593,793 |
+
+Run `python3 scripts/pulsehash_d8_maturity.py` to re-mine both transcripts
+from the pinned owner and transaction IDs. Regeneration with `--emit`
+uses OpenSSL 3.5 and public test seeds. Rust regenerates and checks the
+Ed25519 and ML-DSA-65 spend in
+`cargo test --locked -p pulsedag-core --features pulsehash-study --lib pulsehash_d8_first_mature_hybrid_spend`.
+Both implementations compare the SHA-256 digest of the concatenated raw
+suffix block IDs and all six boundary reports. The height difference
+depends on the red rule. Neither alternative is approved for deployment.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the

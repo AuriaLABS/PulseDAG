@@ -66,6 +66,8 @@ on:
       - "scripts/pulsehash_rocksdb_accounting.py"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
+      - "scripts/pulsehash_d8_maturity.py"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
@@ -164,6 +166,15 @@ jobs:
           log=ci-evidence/pulsehash/zero-genesis.txt
           cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
           grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+
+      - name: D=8 zero-issuance fork through the first mature spend
+        run: |
+          set -euo pipefail
+          test_name=pulsehash_d8_first_mature_hybrid_spend
+          log=ci-evidence/pulsehash/first-maturity.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
+          grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+          python3 scripts/pulsehash_d8_maturity.py | tee -a "$log"
 
       - name: PulseHash hybrid storage frames
         run: |
