@@ -204,8 +204,8 @@ def bits_valid(bits):
 def _header_encoder():
     """Reuse the repository's independent v3 header encoder (no Rust code)."""
     import importlib.util
-    path = Path(__file__).resolve().parent / "native_v3_kheavyhash_oracle.py"
-    spec = importlib.util.spec_from_file_location("native_v3_kheavyhash_oracle", path)
+    path = Path(__file__).resolve().parent / "native_v3_header_hash_oracle.py"
+    spec = importlib.util.spec_from_file_location("native_v3_header_hash_oracle", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -215,7 +215,7 @@ def evaluate_header(enc, matrix, header, chain_id, target_hex):
     """Consensus-style check: shape/encoding gate, then digest <= target."""
     try:
         study_id(chain_id)
-        pre = enc.canonical_header(header, chain_id, include_nonce=False)
+        pre = enc.canonical_material(header, chain_id, include_nonce=False)
     except ValueError as exc:
         return {"accepted": False, "reason": f"header rejected: {exc}"}
     d = digest(matrix, pre, header["nonce"])
@@ -245,10 +245,9 @@ def generate_consensus(out_path):
     valid = dict(base, nonce=nonce)
     d = int(evaluate_header(enc, m, valid, chain, easy)["digest"], 16)
     exact, below = f"{d:064x}", f"{d - 1:064x}"
-    kh = enc.kheavy_stages
-    old = next(n for n in range(1 << 20)
-               if int(kh(enc.canonical_header(dict(base, nonce=n), chain, False), n)["kheavyhash"], 16)
-               <= int(easy, 16) and not ok(dict(base, nonce=n)))
+    # Frozen cross-algorithm rejection vector. Its old-proof provenance is
+    # rechecked in the historical oracle job. PulseHash never loads that engine.
+    old = 52
     cases = [
         ("valid-work", valid, chain, easy, True),
         ("target-boundary-equal", valid, chain, exact, True),
@@ -264,7 +263,8 @@ def generate_consensus(out_path):
     for name, header, cid, target, expect in cases:
         mm = m if cid == chain else m_other
         r = evaluate_header(enc, mm, header, cid, target)
-        assert r["accepted"] == expect, (name, r)
+        if r["accepted"] != expect:
+            raise ValueError(f"unexpected validation for {name}: {r}")
         out.append(dict(name=name, chain_id=cid, header=header, target=target,
                         expect="accept" if expect else "reject", **r))
     doc = dict(algorithm="pulsehash-v1.1",
@@ -293,7 +293,7 @@ def generate_bits(out_path):
         row = {"bits_valid": bits_valid(bits), "target": target.hex()}
         if not row["bits_valid"]:
             return dict(row, accepted=False, reason="noncanonical or out-of-bounds compact bits")
-        pre = enc.canonical_header(header, cid, include_nonce=False)
+        pre = enc.canonical_material(header, cid, include_nonce=False)
         d = digest(mm, pre, header["nonce"])
         ok = meets_target(d, target)
         return dict(row, accepted=ok, reason="work meets target" if ok else "work above target",
@@ -323,7 +323,8 @@ def generate_bits(out_path):
     out = []
     for name, header, cid, expect in cases:
         r = evaluate(header, cid, m)
-        assert r["accepted"] == expect, (name, r)
+        if r["accepted"] != expect:
+            raise ValueError(f"unexpected validation for {name}: {r}")
         out.append(dict(name=name, chain_id=cid, header=header,
                         expect="accept" if expect else "reject", **r))
     both = dict(base, nonce=n_both)
@@ -337,14 +338,16 @@ def generate_bits(out_path):
     }
     for cid, mm in ((chain, m), (other, m_other)):
         r = evaluate(both, cid, mm)
-        assert r["accepted"], cid
+        if not r["accepted"]:
+            raise ValueError(f"expected shared work on {cid}")
         identity["chains"][cid] = {
             "digest": r["digest"],
             "accepted": True,
-            "block_hash_v3": hashlib.sha256(enc.canonical_header(both, cid, include_nonce=True)).hexdigest(),
+            "block_hash_v3": hashlib.sha256(enc.canonical_material(both, cid, include_nonce=True)).hexdigest(),
         }
     a, b = (identity["chains"][c]["block_hash_v3"] for c in (chain, other))
-    assert a != b
+    if a == b:
+        raise ValueError("two chains produced the same block identity")
     doc = dict(algorithm="pulsehash-v1.1",
                kind="consensus vectors: header difficulty bits -> target -> PulseHash validation",
                generator="scripts/pulsehash_v1_1_oracle.py --generate-bits",
@@ -370,7 +373,7 @@ def bits_self_test(path):
         good = target.hex() == case["target"] and bits_valid(bits) == case["bits_valid"]
         if case["bits_valid"]:
             mm = cache.setdefault(cid, chain_matrix(cid))
-            d = digest(mm, enc.canonical_header(h, cid, include_nonce=False), h["nonce"])
+            d = digest(mm, enc.canonical_material(h, cid, include_nonce=False), h["nonce"])
             good &= d.hex() == case["digest"] and meets_target(d, target) == (case["expect"] == "accept")
         else:
             good &= case["expect"] == "reject"
@@ -379,8 +382,8 @@ def bits_self_test(path):
     ident = doc["identity"]
     for cid, row in ident["chains"].items():
         mm = cache.setdefault(cid, chain_matrix(cid))
-        d = digest(mm, enc.canonical_header(ident["header"], cid, include_nonce=False), ident["header"]["nonce"])
-        bh = hashlib.sha256(enc.canonical_header(ident["header"], cid, include_nonce=True)).hexdigest()
+        d = digest(mm, enc.canonical_material(ident["header"], cid, include_nonce=False), ident["header"]["nonce"])
+        bh = hashlib.sha256(enc.canonical_material(ident["header"], cid, include_nonce=True)).hexdigest()
         good = d.hex() == row["digest"] and meets_target(d, target_from_bits(ident["header"]["difficulty"])) \
             and bh == row["block_hash_v3"]
         failures += not good
@@ -394,6 +397,7 @@ def consensus_self_test(path):
         m = cache.setdefault(case["chain_id"], chain_matrix(case["chain_id"]))
         r = evaluate_header(enc, m, case["header"], case["chain_id"], case["target"])
         good = (("accept" if r["accepted"] else "reject") == case["expect"]
+                and r.get("pre_pow_hex") == case.get("pre_pow_hex")
                 and r.get("digest") == case.get("digest"))
         failures += not good
         print(f"{'PASS' if good else 'FAIL'} {case['name']}: {case['expect']} ({r['reason']})")

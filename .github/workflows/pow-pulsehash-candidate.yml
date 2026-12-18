@@ -71,7 +71,8 @@ on:
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
-      - "scripts/native_v3_kheavyhash_oracle.py"
+      - "scripts/native_v3_header_hash_oracle.py"
+      - "docs/fixtures/native_v3_header_hash_vectors.json"
       - ".github/workflows/pow-pulsehash-candidate.yml"
   workflow_dispatch:
 
@@ -114,6 +115,25 @@ jobs:
             --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
             | tee ci-evidence/pulsehash/oracle.txt
 
+      - name: Regenerate PulseHash vectors without the legacy oracle
+        run: |
+          set -euo pipefail
+          python3 scripts/native_v3_header_hash_oracle.py --self-test docs/fixtures/native_v3_header_hash_vectors.json
+          study=$(mktemp -d)
+          trap 'rm -rf "$study"' EXIT
+          mkdir -p "$study/scripts" "$study/docs/fixtures"
+          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py "$study/scripts/"
+          cp docs/fixtures/pulsehash_v1_1_* "$study/docs/fixtures/"
+          (
+            cd "$study"
+            python3 -ES scripts/pulsehash_v1_1_oracle.py --generate-consensus consensus.json
+            python3 -ES scripts/pulsehash_v1_1_oracle.py --generate-bits bits.json
+            cmp consensus.json docs/fixtures/pulsehash_v1_1_consensus_vectors.json
+            cmp bits.json docs/fixtures/pulsehash_v1_1_bits_vectors.json
+            python3 -ES scripts/pulsehash_identity_study.py
+            python3 -ES scripts/pulsehash_fork_study.py
+            python3 -ES scripts/pulsehash_mixed_study.py
+          )
       - name: Matrix-free diagnostic vectors
         run: |
           set -euo pipefail
