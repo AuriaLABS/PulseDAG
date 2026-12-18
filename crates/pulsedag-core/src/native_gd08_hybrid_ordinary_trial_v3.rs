@@ -15,6 +15,9 @@
 //! committed header state roots, select a monetary policy or authorize block
 //! admission, mining, P2P, startup or contracts. The returned root covers the
 //! ordinary-spend prefix only and must not be compared with an issuance root.
+//!
+//! The separate pulsehash-study module replays the selected proof from
+//! zero issuance and projects pre-maturity rewards. It has no live callers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -331,6 +334,9 @@ fn outputs(tx: &Transaction, height: u64) -> Result<Vec<(OutPoint, Utxo)>, Pulse
         })
         .collect()
 }
+
+#[cfg(feature = "pulsehash-study")]
+pub mod pulsehash;
 
 #[cfg(all(test, feature = "pulsehash-study"))]
 pub(crate) use tests::replay_pulsehash_d8;

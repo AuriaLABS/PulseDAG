@@ -66,6 +66,7 @@ on:
       - "scripts/pulsehash_rocksdb_accounting.py"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
@@ -156,6 +157,14 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
           grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
 
+      - name: D=8 zero-issuance multiparent replay
+        run: |
+          set -euo pipefail
+          test_name=pulsehash_d8_pre_maturity_requires_zero_genesis_and_all_branch_roots
+          log=ci-evidence/pulsehash/zero-genesis.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
+          grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+
       - name: PulseHash hybrid storage frames
         run: |
           set -euo pipefail
@@ -178,6 +187,9 @@ jobs:
           test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
           test "$(grep -c '^PASS D8 Rust/Python history=' "$log")" -eq 4
           test "$(grep -c '^GD08_D8_REPORT ' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_CLAIM ' "$log")" -eq 192
+          test "$(grep -c '^PASS D8 rewards history=' "$log")" -eq 8
+          grep -Fxq 'PASS D8 rewards rejected claim, beneficiary, outpoint, ordinal, maturity and supply mutations' "$log"
           grep -Fxq 'PASS D8 Rust report rejected order, digest, fee and exclusion mutations' "$log"
           grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
 
@@ -276,6 +288,9 @@ jobs:
           test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
           test "$(grep -c '^PASS D8 Rust/Python history=' "$log")" -eq 4
           test "$(grep -c '^GD08_D8_REPORT ' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_CLAIM ' "$log")" -eq 192
+          test "$(grep -c '^PASS D8 rewards history=' "$log")" -eq 8
+          grep -Fxq 'PASS D8 rewards rejected claim, beneficiary, outpoint, ordinal, maturity and supply mutations' "$log"
           grep -Fxq 'PASS D8 Rust report rejected order, digest, fee and exclusion mutations' "$log"
           grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
       - uses: actions/upload-artifact@v4

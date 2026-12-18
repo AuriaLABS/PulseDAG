@@ -23,6 +23,7 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
@@ -73,6 +74,7 @@ on:
       - crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs
+      - crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs
       - crates/pulsedag-core/src/native_gd08_reward_preview_v3.rs
       - crates/pulsedag-core/src/native_gd08_signed_utxo_trial_v3.rs
       - crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs
@@ -154,7 +156,7 @@ jobs:
 
           expected = {
               pow_study,
-              core / "native_gd08_hybrid_ordinary_trial_v3/tests.rs",
+              core / "native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs",
               fork / "mixed/rocksdb.rs",
               rpc_study,
               rpc_test,
@@ -315,7 +317,13 @@ jobs:
               assert "inspect_dormant_native_gd08_hybrid_ordinary_trial" not in Path(
                   "crates/pulsedag-core/src/lib.rs"
               ).read_text(encoding="utf-8"), "hybrid trial must not be called or re-exported by lib.rs"
-              allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests})
+              projection = hybrid_trial.with_suffix("") / "pulsehash.rs"
+              assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in hybrid_trial.read_text(encoding="utf-8")
+              assert consumers("inspect_pulsehash_d8_from_genesis") == {projection, hybrid_trial_tests}
+              assert consumers("order_replayed_study") == {
+                  core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
+              }
+              allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"
           )

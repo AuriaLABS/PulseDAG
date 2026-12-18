@@ -83,6 +83,44 @@ to a red exclusion under `eligible_only`. Both yield the same root in this
 fixture. The check cannot choose a red policy. It assumes one mature test
 output and excludes all reward claims and issuance.
 
+## Pending rewards before the first maturity
+
+The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
+locally pinned binding and genesis time, the tip, complete bodies and an
+explicit hypothesis. It reconstructs the frozen genesis and accepts no
+opening UTXOs. Up to 32 blocks at 500 ms cannot mature any reward. Every
+branch must therefore commit the empty spendable root. A five-sibling
+test at trial K=3 checks a join with one red, a re-mined branch with a
+false root, a foreign genesis time and a signed spend of a fictitious coin.
+
+Only the test exchange uses the fixture's synthetic opening of 100 atoms.
+It runs the same reward calculation on each recovered ordinary report.
+The two hypotheses couple ordinary eligibility and monetary time for this
+comparison. Under `eligible_only`, each red claim still has to validate but
+receives no score, subsidy, fees, maturity time or settlement outpoint.
+All eligible reserves remain pending. A fee moves value from a spendable
+output to a reserve without increasing issuance.
+
+| View | Hypothesis | Score | Issued atoms | Reserved atoms | Spendable fixture atoms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 16 | All | 16 | 5,860,750,356 | 5,860,750,357 | 99 |
+| 16 | Selected and blue | 14 | 5,128,156,562 | 5,128,156,563 | 99 |
+| 32 | All | 32 | 11,721,500,713 | 11,721,500,716 | 97 |
+| 32 | Selected and blue | 30 | 10,988,906,919 | 10,988,906,922 | 97 |
+
+The table gives the expected results for both histories. Python reconstructs
+each amountless claim from its fixture slot and binding, derives its block-bound
+outpoint and interpolates the first six-hour emission quantum in integers.
+The comparison covers 192 positions across two histories, two views and two
+hypotheses. Each log retains the positions under `GD08_D8_CLAIM`.
+Run `python3 scripts/test_pulsehash_rocksdb.py` for the exchange and
+`cargo test --locked -p pulsedag-core --features pulsehash-study --lib pulsehash_d8_pre_maturity`
+for zero-genesis replay.
+
+These projections cannot select the red policy, validate finality, spend a
+mature reward or authorize a write to accepted storage. No live RPC, mining
+or launch gate changes.
+
 ## Restart and replay
 
 1. The core test exports the exact hybrid-signed 16-envelope snapshot and the
