@@ -1,12 +1,14 @@
 # Native v3 decisions for integration · 18 December 2026
 
-**Revision 1 · Decision checkpoint open for protocol-owner approval.** The owner selected PulseHash on 16 December and requires hybrid monetary authorization from genesis. The remaining choices below form one proposed implementation baseline. It grants no public network identity, activation or consensus freeze. The [freeze RFC](NATIVE_V3_GHOSTDAG_POLICY_FREEZE_RFC.md) requires a separate approval against exact bytes and evidence. Record the revision and its SHA-256 in [#1466](https://github.com/AuriaLABS/PulseDAG/issues/1466) and [#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601) when approved.
+**Decision checkpoint complete for v3 integration.** On 18 December 2026 the protocol owner approved [revision 1](https://github.com/AuriaLABS/PulseDAG/blob/d50d000c2c6ad664d4b2d87c1a2a2615f28dba03/docs/NATIVE_V3_DECISIONS_20261218.md) for GD-01 through GD-08 and PQ-01/02/04. The [consensus](https://github.com/AuriaLABS/PulseDAG/issues/1466), [settlement](https://github.com/AuriaLABS/PulseDAG/issues/1410) and [hybrid authorization](https://github.com/AuriaLABS/PulseDAG/issues/1601) records refer to the same revision. The SHA-256 of that original UTF-8 document with LF endings is `077e19fcdc8148b476d8d1af6a7dc8cfb21d6476842397fcdad382dbe17a113b`. This status update preserves the rules below.
+
+The integration baseline uses PulseHash matrix v1.1 Q64 D=8, selected on 16 December, and mandatory hybrid authorization from genesis. K=32, eight parents and the 128-header comparison budget are experimental. The [freeze RFC](NATIVE_V3_GHOSTDAG_POLICY_FREEZE_RFC.md) still requires measured bounds, a final public identity, versioned protocol bytes, independent evidence and separate approval. This decision grants no deployment, mining or activation authority.
 
 The evidence baseline is [main at 9b8e849e](https://github.com/AuriaLABS/PulseDAG/tree/9b8e849e7aae0e5758ea016b0ed8ce97eb7411aa), tree `fdd1927220e174b6a6039c3546ea5b173c75ad3b`. [#1789](https://github.com/AuriaLABS/PulseDAG/pull/1789) adds separate test evidence at `6cb3e91ff4fc759795d06a7756df83b0ba97beeb`. The code on main still enforces the existing startup guards.
 
 ## Consensus choices
 
-| ID | Proposed integration rule | Rationale and limits |
+| ID | Approved integration rule | Rationale and limits |
 | --- | --- | --- |
 | GD-01 | Start with a new v3 identity and unmined, zero-issuance genesis. Bind the network label, proof digest, canonical rule/configuration digest and genesis recipe before deriving the effective chain ID. Hash the resulting genesis separately. Verify all fields against a trusted local manifest on startup and reopen. | Avoid a circular genesis commitment, inherited v1/v2 metadata and peer-selected rules. Use the [acyclic recipe](POW_PULSEHASH_IDENTITY_STUDY.md). Bind K, bounds, monetary policy, settlement, codec and authorization in the final configuration. Public values and signing authority remain open. |
 | GD-02 | Test **K=32**, 1–8 distinct ascending direct parent IDs forming an antichain, with at most 128 headers including genesis for the bounded comparison. Missing data defers evaluation. Reject malformed, redundant, contradictory or over-limit input in that harness. Never accept a partial graph. | Two parents suffice to reach the K boundary. The earlier 34-sibling test exceeds this frontier. Keep the existing K=3 fixture identity separate. Size the public merge-set, graph traversal, memory and CPU budgets from measured propagation and adversarial tests. |
@@ -34,7 +36,7 @@ The evidence baseline is [main at 9b8e849e](https://github.com/AuriaLABS/PulseDA
 
 ## Hybrid authorization and dependencies
 
-| Decision | Chosen direction for review | Evidence and remaining work |
+| Decision | Approved for integration | Evidence and remaining work |
 | --- | --- | --- |
 | PQ-01 | Require strict Ed25519 **and** pure ML-DSA-65 on identical D9 bytes from genesis, empty ML-DSA context. Check structure first, Ed25519 next, then ML-DSA. Require canonical `pulseq1` recipients. | Either component alone permits a downgrade. Keep replay, foreign-binding, weak-key, altered-message and component-failure negatives. Every monetary ingress still needs one verified implementation. |
 | PQ-02 | Retain exact `fips204 = 0.5.1`, defaults disabled, feature `ml-dsa-65`, and `ed25519-dalek = 3.0.0`. Keep one Rust verifier. Use OpenSSL as an independent test implementation only. | The explicit pure interface, reproducible seed vectors, fixed features and [#1746](https://github.com/AuriaLABS/PulseDAG/pull/1746) remediation support this choice. Introducing a second admission backend would require a new equivalence review. Recheck advisories, secret handling, timing and provenance at release. |
@@ -65,7 +67,7 @@ The [full-tree inventory](../scripts/pow_dependency_inventory.py) covers 1,103 t
 
 Five serial Rust release benchmarks passed on one Linux x86-64 Xeon Platinum 8573C with Rust 1.91.0. The paired Q64 matrix measurement gave median 1,446 ns per header and 849 µs per 32-header graph across 40 batches. The paired study used its historical D=2 fixtures. These timings do not benchmark the D=8 monetary path. These are component timings. There was no power counter. Energy, real propagation, work concentration and the [PQ-13 assumptions](POW_PULSEHASH_PQ13_STUDY.md) still need review.
 
-**Schedule assessment.** Retain 15 January for reference and hybrid vectors. The 12 February integration milestone is at risk until identity and monetary rules are approved, the nine native calls are migrated, and a single serialized writer can switch and recover arbitrary validated branches. The 26 February recovery target depends on full-vs-pruned agreement. Keep 31 March conditional on all T0 evidence and a separate [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) decision. Testnet and mainnet remain NO-GO, monetary mining OFF and contracts INACTIVE.
+**Schedule assessment.** Retain 15 January for reference and hybrid vectors. The 12 February integration milestone is at risk until public identity and rule bytes are frozen, the nine native calls are migrated, and a single serialized writer can switch and recover arbitrary validated branches. The 26 February recovery target depends on full-vs-pruned agreement. Keep 31 March conditional on all T0 evidence and a separate [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) decision. Testnet and mainnet remain NO-GO, monetary mining OFF and contracts INACTIVE.
 
 ## Reproduce
 
