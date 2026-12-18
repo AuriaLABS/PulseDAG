@@ -100,6 +100,121 @@ fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, 
     }
 }
 
+// Keep the signed message and the Ed25519 component. Use the same public
+// test seed as the Python exchange with a different ML-DSA signing input.
+fn signed_siblings(
+    signed: &BlockEnvelopeV3,
+    binding: &ChainBindingV3,
+) -> (BlockEnvelopeV3, BlockEnvelopeV3) {
+    use pulsedag_core::{
+        hybrid_authorization::HYBRID_AUTH_FIPS_CONTEXT,
+        ml_dsa_65,
+        pow_v3::pulsehash_cpu_study::CpuProfile,
+        pqc::{decode_hybrid_signature_v1, encode_hybrid_signature_v1},
+        tx_v3::{compute_txid_v3, compute_wtxid_v3, signing_message_v3},
+    };
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_k32_witness.json"
+    ))
+    .unwrap();
+    let original = &signed.transactions[1];
+    let message = signing_message_v3(original, binding).unwrap();
+    let old = decode_hybrid_signature_v1(&original.inputs[0].signature).unwrap();
+    let (_, secret) = ml_dsa_65::keygen_from_seed(&[17 ^ 0x5a; 32]);
+    let pq =
+        ml_dsa_65::sign_with_rnd(&secret, &[0x35; 32], &message, HYBRID_AUTH_FIPS_CONTEXT).unwrap();
+    assert_ne!(old.ml_dsa_65, pq.as_slice());
+    let mut sibling = signed.clone();
+    let tx = &mut sibling.transactions[1];
+    tx.inputs[0].signature = encode_hybrid_signature_v1(&old.ed25519, &pq).unwrap();
+    assert_eq!(signing_message_v3(tx, binding).unwrap(), message);
+    assert_eq!(compute_txid_v3(tx, binding).unwrap(), original.txid);
+    assert_eq!(pins["txid"], original.txid);
+    let witness = compute_wtxid_v3(tx, binding).unwrap();
+    assert_ne!(witness, compute_wtxid_v3(original, binding).unwrap());
+    assert_eq!(pins["wtxid"], witness);
+    // Let admission independently recompute the Python commitment. Swapping
+    // the witnesses below must fail even when the proof and txid still match.
+    sibling.header.merkle_root = pins["root"].as_str().unwrap().to_owned();
+    assert_ne!(sibling.header.merkle_root, signed.header.merkle_root);
+    let profile = CpuProfile::new(binding.chain_id()).unwrap();
+    let solve = |name: &str| {
+        let mut block = sibling.clone();
+        block.header.nonce = pins[name][0].as_u64().unwrap();
+        let proof = profile
+            .evaluate_header(&block.header, block.header.difficulty)
+            .unwrap();
+        assert!(proof.accepted);
+        assert_eq!(pins[name][1], proof.block_hash);
+        block.hash = proof.block_hash;
+        block
+    };
+    let (lower, higher) = (solve("lower"), solve("higher"));
+    assert!(lower.hash < signed.hash && signed.hash < higher.hash);
+    (lower, higher)
+}
+
+fn check_witness_switch<'a>(
+    path: &Path,
+    binding: &ChainBindingV3,
+    suffix: &[BlockEnvelopeV3],
+    create: impl Fn() -> PulseHashMaturityJournal<'a>,
+    recover: impl Fn(&[BlockEnvelopeV3]) -> Result<PulseHashMaturityJournal<'a>, String>,
+) {
+    let release = &suffix[0];
+    let signed = &suffix[1];
+    let (lower, higher) = signed_siblings(signed, binding);
+    let head = |journal: &PulseHashMaturityJournal<'_>| -> Value {
+        serde_json::from_slice(&journal.db.get("head").unwrap().unwrap()).unwrap()
+    };
+    for (old, winner) in [(signed, &lower), (&higher, signed)] {
+        let journal = create();
+        let parent = journal
+            .submit(&journal.boundary().unwrap(), release)
+            .unwrap();
+        let prior = journal.submit(&parent, old).unwrap();
+        let coins = head(&journal)["coins"].clone();
+        assert_eq!(coins.as_array().unwrap().len(), 2);
+        assert_eq!(prior.fees, 1);
+        drop(journal);
+        let history = [release.clone(), old.clone(), winner.clone()];
+        let journal = recover(&history[..2]).unwrap();
+        // Same txid, valid signature, valid header proof, wrong witness commitment.
+        let mut mixed = winner.clone();
+        mixed.transactions = old.transactions.clone();
+        let error = journal.replace_terminal(&prior, &mixed).unwrap_err();
+        assert!(error.contains("witness root mismatch"));
+        assert_eq!(journal.boundary().unwrap(), prior);
+        assert_eq!(head(&journal)["generation"], 3);
+        let receipt = journal.replace_terminal(&prior, winner).unwrap();
+        let mut expected = prior;
+        expected.tip.clone_from(&winner.hash);
+        assert_eq!(receipt, expected);
+        drop(journal);
+        assert!(recover(&[release.clone(), winner.clone()]).is_err());
+        let journal = recover(&history).unwrap();
+        assert_eq!(journal.boundary().unwrap(), expected);
+        assert_eq!(head(&journal)["generation"], 4);
+        assert_eq!(head(&journal)["coins"], coins);
+        for prefix in ["body", "member"] {
+            assert!(journal
+                .db
+                .get(format!("{prefix}/{}", old.hash))
+                .unwrap()
+                .is_none());
+        }
+        let key = format!("body/{}", winner.hash);
+        assert_eq!(
+            journal.db.get(&key).unwrap().unwrap(),
+            encode(winner).unwrap()
+        );
+        journal.db.put(&key, encode(&mixed).unwrap()).unwrap();
+        drop(journal);
+        assert!(matches!(recover(&history), Err(e) if e.contains("differs from replay")));
+        fs::remove_dir_all(path).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "requires the Python K=32 settlement exchange"]
 fn k32_settlement_survives_atomic_reopen() {
@@ -151,7 +266,15 @@ fn k32_settlement_survives_atomic_reopen() {
         check(view.boundary(), 0);
         view
     };
-    let journal = PulseHashMaturityJournal::create(&path, replay()).unwrap();
+    let opening = replay();
+    check_witness_switch(
+        &path,
+        &binding,
+        suffix,
+        || PulseHashMaturityJournal::create(&path, opening.clone()).unwrap(),
+        |history| PulseHashMaturityJournal::recover(&path, opening.clone(), history),
+    );
+    let journal = PulseHashMaturityJournal::create(&path, opening).unwrap();
     let base = journal.boundary().unwrap();
     let release = journal.submit(&base, &suffix[0]).unwrap();
     check(&release, 1);
