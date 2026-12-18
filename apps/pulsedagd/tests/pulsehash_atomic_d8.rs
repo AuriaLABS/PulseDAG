@@ -132,8 +132,14 @@ impl Fixture {
         assert_eq!(meta, self.pins[index]);
         for claim in result.rewards.positions {
             let value = json!([
-                claim.claim, claim.beneficiary, claim.score, claim.settlement_txid,
-                claim.subsidy, claim.fees, claim.reserve, claim.economic_maturity_ns
+                claim.claim,
+                claim.beneficiary,
+                claim.score,
+                claim.settlement_txid,
+                claim.subsidy,
+                claim.fees,
+                claim.reserve,
+                claim.economic_maturity_ns
             ]);
             rows.insert(
                 format!("reserve/{}", claim.block),
