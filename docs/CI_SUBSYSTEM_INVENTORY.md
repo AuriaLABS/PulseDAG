@@ -1,10 +1,17 @@
 # CI consolidation inventory — ENG-03 (#1623)
 
 The [2026-12-18 baseline](https://github.com/AuriaLABS/PulseDAG/tree/91b7e930379c0938a201b0baa29873caedb4e0e9/.github/workflows)
-contains 160 workflow files and 188 job definitions. This proposal groups 26 files into three.
-The resulting tree has 137 workflow files and 168 job definitions before matrix expansion.
-Six workflows match every PR into `main`, down from nine. These counts describe the YAML.
-Actual runs depend on changed paths, repository settings and the event.
+contains 160 workflow files and 188 job definitions. The first GetBlock and
+Task39 migration grouped 26 files into three in [#1773](https://github.com/AuriaLABS/PulseDAG/pull/1773).
+The table below records that historical proposal. It predates the GPU merges and
+the separately added hybrid-domain check.
+
+At [6c26f7c](https://github.com/AuriaLABS/PulseDAG/commit/6c26f7c0a31f1e1465015dc42732b146ceb2cb7b),
+main contains 118 workflows and 162 job definitions before matrix expansion.
+The native GetBlock follow-up below projects 116 workflow files and 160 job
+definitions. Six workflows still match every PR into `main`. All three scheduled
+and five reusable definitions are unchanged. Actual runs depend on changed
+paths, repository settings and the event.
 
 | Primary subsystem | Baseline | Proposed |
 | --- | ---: | ---: |
@@ -91,6 +98,44 @@ be cancelled. Manual runs and retries keep their own concurrency groups.
   summary, too few tests, ignored tests or a nonzero Cargo exit. The two groups
   share the Noise and response-channel probes so each can run independently.
 
+## Native-v3 GetBlock candidates and recovery (follow-up)
+
+The separate [native P2P workflow](../.github/workflows/network-native-getblock-p2p.yml)
+groups the remaining small candidate-only probes. The accepted reader and
+32-envelope Noise integration remain independent because they build the daemon
+and RocksDB and the latter exercises five peers and exported recovery state.
+
+| Old file | Old job | Replacement job |
+| --- | --- | --- |
+| `v3-native-getblock-candidate-inert.yml` | `native-v3-getblock-candidate` | `native-v3-correlation` |
+| `v3-native-getblock-correlation-inert.yml` | `native-v3-correlation` | `native-v3-correlation` |
+| `v3-native-noise-pull-coordinator-inert.yml` | `native-v3-noise-coordinator` | `native-v3-correlation` |
+
+- A manual run of the replacement executes all five distinct useful selectors.
+  PRs against any base retain the union of the three old path filters, with
+  additional coverage of the shared guard inputs, lockfile and P2P manifest.
+  The two heavyweight workflows retain their original routes and also watch
+  changes to the guard implementations. No push or schedule is added.
+- The [driver](../scripts/run_native_getblock_tests.sh) keeps independent log
+  groups and requires at least 4 candidate, 4 correlation, 11 recovery, 4
+  controller and 1 real two-Swarm passing tests. The candidate filter runs
+  against the library containing the four tests. The strict all-targets Clippy
+  check continues to cover integration targets. All five scopes execute even
+  if one fails. A zero, short, ignored, duplicate, interrupted or failed result
+  fails the job. The 45-minute timeout allows the combined scopes.
+- The three native groups use [shared source guards](../scripts/check_native_getblock_inert.py)
+  based on the existing direct-GetBlock activation check. Forbidden imports or
+  calls, missing or undecodable input files, an absent accepted-reader module
+  and enabled public configuration fail closed. Explicit reads replace the
+  old negated greps, whose failures could be hidden by later commands. The
+  guard is a source-level regression only.
+- The unaffected accepted-reader and Noise-32 Rust, lockfile and recovery
+  evidence commands stay byte-for-byte identical. The full five-peer and
+  restart evidence still runs on a separate runner.
+- This remains a proposed migration until the candidate CI and review pass.
+  Compare job names, dispatch callers, effective branch rules and actual
+  runtime before removing the three old entry points from main.
+
 ## Task39 replay and storage
 
 [Task39 replay](../.github/workflows/task39-replay.yml) always runs the four jobs
@@ -111,7 +156,10 @@ cadence evidence workflows remain separate.
 | `task39-snapshot-prune.yml` | `snapshot-prune` | `snapshot-prune` | 4096 | 4096 | 120 |
 | `task39-parallel-valid.yml` | `production-valid-parallel` | `parallel` | 1024 | 4096 | 360 |
 
-## File inventory
+## Historical inventory after the first GetBlock and Task39 proposal
+
+The archived counts and paths in this section illustrate that proposal. Use the
+tracked workflow directory at the exact candidate SHA for current counts.
 
 ### Security / release / operations (18)
 
