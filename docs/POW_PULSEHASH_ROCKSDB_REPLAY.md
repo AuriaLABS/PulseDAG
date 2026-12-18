@@ -218,7 +218,7 @@ spend, production database writer or crash-durability claim.
 ## Two-process HTTP and durable receipt
 
 Run `python3 scripts/test_pulsehash_d8_loopback.py` from the repository root.
-This compiles two opt-in Rust tests. The daemon test binds an ephemeral port
+This compiles two opt-in test binaries. The daemon test binds an ephemeral port
 on 127.0.0.1. A separate miner test connects directly with redirects and
 proxies disabled. Only this test process registers the one-generation route.
 The regular node, public RPC, network configuration and mining flags stay
@@ -247,9 +247,31 @@ then returns 410. After shutdown the daemon reopens the database, checks all
 rows and replays the frames. The harness requires the HTTP receipt and the
 recovered tip to match the same independently pinned successor.
 
-This checks a bounded, claim-only D=8 fixture before maturity. A public
-endpoint, a continuous job publisher, authenticated production parameters,
-mature spends and unrestricted candidate admission remain outside the test.
+This first pair checks a bounded, claim-only D=8 fixture before maturity.
+
+### First signed spend across two loopback sessions
+
+The same runner then starts two new daemon and CPU worker pairs in sequence.
+The first daemon replays the eligible-only example to 7,200 and creates a
+private journal. Its successor must recover the release at 7,201 from that
+directory and a separate genesis replay. Only then can it offer the signed
+spend at 7,202. Each daemon preflights the entire proposed block against an
+independent replay. These are pinned, already solved example bodies.
+
+The miner receives a zero-nonce header. The correlation key for this
+separate fixture is `maturity-v1/<prior-score>/<zero-nonce-block-id>`.
+The block ID commits to the chain, parent, target and both roots. Python
+computes the key independently. The server retains the body and validates
+the proof, the expected block ID and the journal transition before sending
+the receipt. Only the fixture solution at each position is admissible.
+
+Each worker searches from zero. The first valid nonces are 5 and 2.
+Injected transactions and invalid work must fail. Concurrent identical
+submissions must yield one 201 and one 409, and a retry must return 409.
+The second daemon must also reject the first worker's original submission.
+Each reopened tip must equal the HTTP receipt and the Python block ID.
+No public endpoint, continuous publisher, authenticated production
+parameters or general monetary admission are enabled by this test.
 
 ## Restart and replay
 

@@ -14,6 +14,7 @@ on:
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
+      - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/tx_v3.rs
       # Frozen witness-root framing (PQ-04 §2.1 item 4) depends on these.
@@ -71,6 +72,7 @@ on:
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
+      - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/tx_v3.rs
       # Frozen witness-root framing (PQ-04 §2.1 item 4) depends on these.
@@ -319,6 +321,9 @@ jobs:
                                   | consumers("inspect_dormant_native_gd08_hybrid_ordinary_trial"))
               race = Path("apps/pulsedagd/tests/pulsehash_atomic_d8.rs")
               assert race.read_text(encoding="utf-8").startswith('#![cfg(feature = "pulsehash-study")]\n')
+              maturity_rpc = race.with_suffix("") / "maturity.rs"
+              assert '#[path = "pulsehash_atomic_d8/maturity.rs"]\nmod maturity;' in race.read_text()
+              assert '#[tokio::test]\n#[ignore' in maturity_rpc.read_text()
               exchange = fork / "mixed/rocksdb.rs"
               assert '#[cfg(all(test, feature = "pulsehash-study"))]\npub(crate) use tests::replay_pulsehash_d8;' in hybrid_trial.read_text(encoding="utf-8")
               assert '#[cfg(feature = "pulsehash-study")]\npub(crate) fn replay_pulsehash_d8(' in hybrid_trial_tests.read_text(encoding="utf-8")
@@ -331,8 +336,8 @@ jobs:
               storage_root = storage / "root.rs"
               assert '#[cfg(feature = "pulsehash-study")]\nmod pulsehash_history_disk;' in storage_root.read_text()
               assert '#[cfg(test)]\nmod tests;' in journal.read_text()
-              assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test}
-              allowed_hybrid.update({journal, journal_test})
+              assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test, maturity_rpc}
+              allowed_hybrid.update({journal, journal_test, maturity_rpc})
               assert hybrid_consumers <= allowed_hybrid, (
                   f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"
               )
@@ -345,7 +350,7 @@ jobs:
               assert consumers("order_replayed_study") == {
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
-              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test}
+              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc}
               maturity = projection.with_suffix("") / "maturity.rs"
               assert consumers("FirstMaturity") == {projection, maturity, journal}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}

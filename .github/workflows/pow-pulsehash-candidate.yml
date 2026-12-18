@@ -11,6 +11,7 @@ on:
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/loopback.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
@@ -306,6 +307,9 @@ jobs:
           log=ci-evidence/pulsehash/loopback-d8.txt
           python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
           grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
+          for score in 7201 7202; do
+            grep -Exq "PASS D8 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
+          done
 
       - name: Release benchmark (informational)
         run: |
