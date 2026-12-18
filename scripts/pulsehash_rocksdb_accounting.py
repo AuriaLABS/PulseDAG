@@ -1,7 +1,7 @@
-"""Cross-check ordinary spends in the two restored matrix Q64 D=8 fixtures.
+"""Cross-check ordinary spends and pending rewards in the two restored matrix Q64 D=8 fixtures.
 
 Run only after the Rust replay has checked the signed checkpoint, witnesses,
-PoW, state and exact recovered bodies. No rewards or maturity decisions.
+PoW, state and exact recovered bodies. No settlement or spend authorization.
 """
 import copy
 import hashlib
@@ -60,17 +60,68 @@ def compare(blocks, rows, pin, conflict):
     return reports
 
 
+def early_supply(score):
+    # All fixtures lie inside the first six-hour quantum (43,200 half-seconds).
+    # Normalize the first Q64 step once, then interpolate with integer division.
+    require(type(score) is int and 0 <= score <= 32, "beyond D=8 preview")
+    one = 1 << 64
+    step = one - 18_443_825_056_137_834_748
+    span = one - 9_223_372_036_854_774_856
+    first_quantum = (50_000_000_000_000_000 * step) // span
+    return first_quantum * score // 43_200
+
+
+def reward_schedules(reports, blocks, rows, pin):
+    binding = study.lp(pin["chain"].encode()) + bytes.fromhex(pin["genesis"])
+    schedules = {}
+    for mode in ("all_envelopes", "eligible_only"):
+        ordinary = reports[mode]
+        fees = dict(ordinary["fees_by_block"])
+        positions = []
+        score = 0
+        for slot, block_id, role in rows:
+            expected = study.claim(binding, slot)
+            actual = blocks[slot - 1]["transactions"][0]
+            require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                    "restored claim differs from independent hybrid record")
+            txid = expected["txid"]
+            recipient = expected["outputs"][0]["address"]
+            pos = dict(block=block_id, claim=txid, beneficiary=recipient, score=None,
+                       settlement_txid=None, subsidy=0, fees=fees[block_id], reserve=0,
+                       economic_maturity_ns=None)
+            if mode == "eligible_only" and role == "MergeRed":
+                require(fees[block_id] == 0, "red exclusion retained fees")
+            else:
+                score += 1
+                subsidy = early_supply(score) - early_supply(score - 1)
+                fields = ("PulseDAG:reward-settlement-outpoint:v3", pin["chain"], block_id, txid)
+                settlement = hashlib.sha256(b"".join(oracle.lp(x) for x in fields)).hexdigest()
+                pos.update(score=score, settlement_txid=settlement, subsidy=subsidy,
+                           reserve=subsidy + fees[block_id],
+                           economic_maturity_ns=(7200 + score) * 500_000_000)
+            positions.append(pos)
+        require(score == len(rows) - (2 if mode == "eligible_only" else 0),
+                "unexpected D=8 red-block count")
+        reserve = sum(p["reserve"] for p in positions)
+        require(ordinary["balance"] + reserve == ordinary["opening_balance"] + early_supply(score),
+                "D=8 ordinary balance plus reserves violates conservation")
+        schedules[mode] = dict(positions=positions, economic_score=score,
+                               issued_atoms=early_supply(score), reserved_atoms=reserve)
+    return schedules
+
+
 def compare_rust(report, reports, blocks, rows, pin):
     count = len(rows)
     expected = {
         "order_digest": pin["checkpoint_order" if count == 16 else "final_order"],
         "ordered": [[name, role, blocks[slot - 1]["header"]["height"]]
                     for slot, name, role in rows],
+        "rewards": reward_schedules(reports, blocks, rows, pin),
         **reports,
     }
     # Keep JSON booleans distinct from integer 0 and 1.
     require(json.dumps(report, sort_keys=True) == json.dumps(expected, sort_keys=True),
-            "D=8 Rust and Python ordinary accounting differ")
+            "D=8 Rust and Python accounting differ")
 
 
 def check_rust_mutations(report, reports, blocks, rows, pin):
@@ -91,6 +142,21 @@ def check_rust_mutations(report, reports, blocks, rows, pin):
     bad = copy.deepcopy(report)
     bad["eligible_only"]["skipped"][-1][1] = "unavailable-input"
     reject("red exclusion reason", bad)
+    for field in ("claim", "beneficiary", "settlement_txid", "subsidy", "fees", "reserve",
+                  "economic_maturity_ns"):
+        bad = copy.deepcopy(report)
+        pos = bad["rewards"]["all_envelopes"]["positions"][-1]
+        pos[field] = pos[field] + 1 if type(pos[field]) is int else "00" * 32
+        reject(field, bad)
+    bad = copy.deepcopy(report)
+    red = next(i for i, row in enumerate(rows) if row[2] == "MergeRed")
+    bad["rewards"]["eligible_only"]["positions"][red]["score"] = red + 1
+    reject("red ordinal", bad)
+    for field in ("issued_atoms", "reserved_atoms", "economic_score"):
+        bad = copy.deepcopy(report)
+        bad["rewards"]["eligible_only"][field] += 1
+        reject(field, bad)
+    print("PASS D8 rewards rejected claim, beneficiary, outpoint, ordinal, maturity and supply mutations")
     print("PASS D8 Rust report rejected order, digest, fee and exclusion mutations")
 
 
@@ -140,6 +206,15 @@ def check_restored(restored):
             compare_rust(rust, reports, blocks, orders[count], pin)
             if conflict and count == 32:
                 check_rust_mutations(rust, reports, blocks, orders[count], pin)
+            # Keep each position on its own line so CI cannot truncate a large report.
+            schedules = rust.pop("rewards")
+            for mode, rewards in schedules.items():
+                for position in rewards["positions"]:
+                    record = json.dumps(position, sort_keys=True, separators=(",", ":"))
+                    print(f"GD08_D8_CLAIM {index} {count} {mode} {record}")
+                print(f"PASS D8 rewards history={index} slots={count} mode={mode} "
+                      f"score={rewards['economic_score']} issued={rewards['issued_atoms']} "
+                      f"reserved={rewards['reserved_atoms']}")
             payload = json.dumps(rust, sort_keys=True, separators=(",", ":"))
             print(f"GD08_D8_REPORT {index} {count} {payload}")
             summary = reports["all_envelopes"]
