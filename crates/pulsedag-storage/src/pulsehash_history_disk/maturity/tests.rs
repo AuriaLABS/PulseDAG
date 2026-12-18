@@ -7,7 +7,34 @@ use pulsedag_core::{
     ChainBindingV3,
 };
 use serde_json::Value;
-use std::thread;
+use std::{cell::Cell, process::Command, thread};
+
+pub(super) const BEFORE_BATCH: i32 = 86;
+pub(super) const AFTER_SYNC: i32 = 87;
+const CHILD_STAGE: &str = "PULSEDAG_MATURITY_CHILD_STAGE";
+const CHILD_INDEX: &str = "PULSEDAG_MATURITY_CHILD_INDEX";
+const TEST: &str =
+    "pulsehash_history_disk::maturity::tests::first_mature_spend_survives_atomic_reopen";
+
+thread_local! {
+    static STOP: Cell<i32> = const { Cell::new(0) };
+}
+
+pub(super) fn stop_if_armed(stage: i32) {
+    if STOP.get() == stage {
+        std::process::exit(stage);
+    }
+}
+
+fn interrupt(index: usize, stage: i32) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", TEST])
+        .env(CHILD_INDEX, index.to_string())
+        .env(CHILD_STAGE, stage.to_string())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(stage));
+}
 
 #[test]
 #[ignore = "requires the Python D=8 maturity exchange"]
@@ -48,6 +75,47 @@ fn first_mature_spend_survives_atomic_reopen() {
         view
     };
     let suffix = &blocks[7201..];
+    let interrupted = Path::new(&source).with_extension("interrupted.rocks");
+    let recover = |n| PulseHashMaturityJournal::recover(&interrupted, replay(), &suffix[..n]);
+    if let Ok(value) = std::env::var(CHILD_STAGE) {
+        let stage: i32 = value.parse().unwrap();
+        let index: usize = std::env::var(CHILD_INDEX).unwrap().parse().unwrap();
+        assert!(matches!(stage, BEFORE_BATCH | AFTER_SYNC));
+        assert!(index < suffix.len());
+        let journal = recover(index).unwrap();
+        let base = journal.boundary().unwrap();
+        STOP.set(stage);
+        journal.submit(&base, &suffix[index]).unwrap();
+        panic!("child returned from a submission that should have terminated it");
+    }
+
+    // Abrupt exits bypass Rust destructors. Keep the parent off the DB until
+    // the child is gone and require the complete old or new generation.
+    drop(PulseHashMaturityJournal::create(&interrupted, replay()).unwrap());
+    for index in 0..suffix.len() {
+        let mut previous = None;
+        for stage in [BEFORE_BATCH, AFTER_SYNC] {
+            interrupt(index, stage);
+            let count = index + usize::from(stage == AFTER_SYNC);
+            let other = if count == index { index + 1 } else { index };
+            assert!(recover(other).is_err());
+            let journal = recover(count).unwrap();
+            let edge = journal.boundary().unwrap();
+            assert_eq!(edges[count]["tip"], edge.tip);
+            assert_eq!(edges[count]["root"], edge.root);
+            assert_eq!(edge.balance + edge.reserved, edge.issued);
+            assert_eq!(edge.fees, u64::from(count == 2));
+            if stage == BEFORE_BATCH {
+                previous = Some(edge);
+            } else {
+                let retry = journal.submit(previous.as_ref().unwrap(), &suffix[index]);
+                assert!(retry.unwrap_err().contains("stale"));
+                assert_eq!(journal.boundary().unwrap(), edge);
+            }
+        }
+    }
+    fs::remove_dir_all(&interrupted).unwrap();
+
     let opening = replay();
     let base = opening.boundary().clone();
     let journal = PulseHashMaturityJournal::create(&path, opening).unwrap();

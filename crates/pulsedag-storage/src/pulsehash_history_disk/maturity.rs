@@ -162,7 +162,11 @@ impl<'a> PulseHashMaturityJournal<'a> {
             }
             return Err(error);
         }
+        #[cfg(test)]
+        tests::stop_if_armed(tests::BEFORE_BATCH);
         state.persist(&self.db)?;
+        #[cfg(test)]
+        tests::stop_if_armed(tests::AFTER_SYNC);
         let receipt = state.view.boundary().clone();
         *published = Some(state);
         Ok(receipt)
