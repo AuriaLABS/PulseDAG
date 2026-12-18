@@ -10,6 +10,7 @@ import native_v3_gd08_utxo_accounting_oracle as oracle
 import pulsehash_mixed_study as s
 
 PINS = s.FIXTURES / "pulsehash_v1_1_maturity_d8.json"
+SIBLINGS = s.FIXTURES / "pulsehash_v1_1_maturity_siblings_d8.json"
 
 
 def supply(score):
@@ -140,6 +141,49 @@ def build(owner, *, keys=None, spend=None, export=None):
                 join=join, spend=spend, all_envelopes=replay(6), eligible_only=replay(5))
 
 
+def terminal_siblings(blocks, pins):
+    """Mine claim-only children on either side of the signed child's ID."""
+    chain = pins["chain"]
+    signed = blocks[-1]
+    claim = signed["transactions"][0]
+    coins = {}
+    # The first two rewards are still unspent on the alternative branch.
+    ordered = sorted(blocks[:5], key=lambda block: block["hash"])
+    for score, block in enumerate(ordered[:2], 1):
+        tx = block["transactions"][0]
+        fields = ("PulseDAG:reward-settlement-outpoint:v3", chain, block["hash"], tx["txid"])
+        txid = s.sha(b"".join(oracle.lp(field) for field in fields)).hex()
+        coins[txid, 0] = oracle.row(txid, 0, tx["outputs"][0]["address"],
+                                    supply(score) - supply(score - 1), True, 1)
+    root = oracle.state_root(coins)
+    balance = sum(coin["amount"] for coin in coins.values())
+    edge = pins["eligible_only"]["edges"][-1]
+    if balance != edge["balance"] + 1 or root == edge["root"]:
+        raise ValueError("unexpected claim-only state")
+    matrix = s.chain_matrix(chain)
+    merkle = s.witness_root([claim["txid"]])
+
+    def solve(state, lower):
+        header = dict(signed["header"], state_root=state, merkle_root=merkle)
+        pre = s.canonical_header(header, chain, False)
+        for nonce in range(4096):
+            proof = s.digest(matrix, pre, nonce)
+            if int.from_bytes(proof, "big") > s.target(header["difficulty"]):
+                continue
+            header["nonce"] = nonce
+            block = s.sha(s.canonical_header(header, chain, True)).hex()
+            if block != signed["hash"] and (block < signed["hash"]) == lower:
+                return dict(nonce=nonce, hash=block, state_root=state)
+        raise ValueError("no sibling in fixture budget")
+
+    # The negative control has valid work and wins the ID tie, but commits
+    # the signed spend's root in a body that contains no spend.
+    return dict(parent=blocks[-2]["hash"], signed=signed["hash"], merkle_root=merkle,
+                balance=balance, reserved=supply(7202) - balance, fees=0,
+                lower=solve(root, True), higher=solve(root, False),
+                wrong_root=solve(edge["root"], True))
+
+
 def generate(export=None):
     # Fixed, public test seeds. OpenSSL 3.5+ is needed only for regeneration.
     with tempfile.TemporaryDirectory() as tmp:
@@ -157,7 +201,8 @@ if __name__ == "__main__":
         if generate(exchange) != json.loads(PINS.read_text(encoding="utf-8")):
             raise ValueError("unexpected signed spend or transcript")
         print(json.dumps(exchange["tx"], indent=2))
-    elif not sys.argv[1:] or (len(sys.argv) == 3 and sys.argv[1] == "--exchange"):
+    elif not sys.argv[1:] or sys.argv[1:] == ["--emit-siblings"] or (
+            len(sys.argv) == 3 and sys.argv[1] == "--exchange"):
         pins = json.loads(PINS.read_text(encoding="utf-8"))
         exchange = None
         if sys.argv[1:]:
@@ -172,8 +217,14 @@ if __name__ == "__main__":
                 raise ValueError("expected six fork blocks and 7197 selected children")
             if [b["hash"] for b in blocks[-3:]] != [e["tip"] for e in pins["eligible_only"]["edges"]]:
                 raise ValueError("maturity exchange tips")
+            siblings = json.dumps(terminal_siblings(blocks, pins), indent=2) + "\n"
+            if sys.argv[1:] == ["--emit-siblings"]:
+                sys.stdout.write(siblings)
+                sys.exit(0)
+            if siblings != SIBLINGS.read_text(encoding="utf-8"):
+                raise ValueError("D=8 sibling commitments differ from replay")
             with Path(sys.argv[2]).open("x", encoding="utf-8") as file:
                 json.dump(blocks, file, separators=(",", ":"))
         print("PASS D8 maturity both clocks and six boundary states")
     else:
-        raise SystemExit("use --emit, --emit-spend, --exchange FILE or no arguments")
+        raise SystemExit("use --emit, --emit-spend, --emit-siblings, --exchange FILE or no arguments")

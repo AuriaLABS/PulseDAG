@@ -160,4 +160,116 @@ fn first_mature_spend_survives_atomic_reopen() {
     drop(journal);
     assert!(PulseHashMaturityJournal::recover(&path, replay(), suffix).is_err());
     fs::remove_dir_all(&path).unwrap();
+
+    check_terminal_switches(
+        &path,
+        suffix,
+        &edges[2],
+        || PulseHashMaturityJournal::create(&path, replay()).unwrap(),
+        |history| PulseHashMaturityJournal::recover(&path, replay(), history),
+    );
+}
+
+fn check_terminal_switches<'a>(
+    path: &Path,
+    suffix: &[BlockEnvelopeV3],
+    spend: &Value,
+    create: impl Fn() -> PulseHashMaturityJournal<'a>,
+    recover: impl Fn(&[BlockEnvelopeV3]) -> Result<PulseHashMaturityJournal<'a>, String>,
+) {
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_maturity_siblings_d8.json"
+    ))
+    .unwrap();
+    let release = &suffix[0];
+    let signed = &suffix[1];
+    assert_eq!(pins["parent"], release.hash);
+    assert_eq!(pins["signed"], signed.hash);
+    let sibling = |name: &str| {
+        let mut block = signed.clone();
+        block.transactions.truncate(1);
+        block.header.merkle_root = pins["merkle_root"].as_str().unwrap().into();
+        block.header.state_root = pins[name]["state_root"].as_str().unwrap().into();
+        block.header.nonce = pins[name]["nonce"].as_u64().unwrap();
+        block.hash = pins[name]["hash"].as_str().unwrap().into();
+        block
+    };
+    let lower = sibling("lower");
+    let higher = sibling("higher");
+    let wrong = sibling("wrong_root");
+    assert!(wrong.hash < lower.hash && lower.hash < signed.hash && signed.hash < higher.hash);
+
+    // The same parent can either restore the spent coin or spend it. Neither
+    // the displaced fee nor an output from the old branch may carry over.
+    for (old, winner, expected) in [(signed, &lower, &pins), (&higher, signed, spend)] {
+        let journal = create();
+        let opening = journal.boundary().unwrap();
+        let first = journal.submit(&opening, release).unwrap();
+        assert!(journal.replace_terminal(&first, winner).is_err());
+        let prior = journal.submit(&first, old).unwrap();
+        drop(journal);
+        let history = [release.clone(), old.clone(), winner.clone()];
+        let journal = recover(&history[..2]).unwrap();
+        let reject = |block| journal.replace_terminal(&prior, block).unwrap_err();
+        assert!(reject(&wrong).contains("root mismatch"));
+        assert!(reject(&higher).contains("does not win"));
+        assert!(reject(release).contains("direct selected child"));
+        assert!(journal.submit(&prior, winner).is_err());
+        assert_eq!(journal.boundary().unwrap(), prior);
+        let receipt = thread::scope(|scope| {
+            let a = scope.spawn(|| journal.replace_terminal(&prior, winner));
+            let b = scope.spawn(|| journal.replace_terminal(&prior, winner));
+            match (a.join().unwrap(), b.join().unwrap()) {
+                (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => {
+                    assert!(error.contains("stale"));
+                    edge
+                }
+                other => panic!("expected exactly one branch switch, got {other:?}"),
+            }
+        });
+        assert_eq!(receipt.tip, winner.hash);
+        assert_eq!(receipt.root, winner.header.state_root);
+        assert_ne!(receipt.root, prior.root);
+        assert_eq!(receipt.score, prior.score);
+        assert_eq!(receipt.issued, prior.issued);
+        assert_eq!(receipt.balance, expected["balance"]);
+        assert_eq!(receipt.fees, expected["fees"]);
+        assert_eq!(receipt.reserved, expected["reserved"]);
+        assert_eq!(receipt.balance + receipt.reserved, receipt.issued);
+        drop(journal);
+
+        assert!(recover(&history[..2]).is_err());
+        assert!(recover(&[release.clone(), winner.clone()]).is_err());
+        if old.hash == signed.hash {
+            // Same generation, winning tip and UTXOs, different displaced ID.
+            let substituted = [release.clone(), higher.clone(), winner.clone()];
+            assert!(matches!(recover(&substituted), Err(e) if e.contains("differs from replay")));
+        }
+        let journal = recover(&history).unwrap();
+        assert_eq!(journal.boundary().unwrap(), receipt);
+        assert!(journal.replace_terminal(&receipt, &lower).is_err());
+        let db = &journal.db;
+        let head: Value = serde_json::from_slice(&db.get("head").unwrap().unwrap()).unwrap();
+        assert_eq!(head["generation"], 4);
+        assert_eq!(head["tip"], winner.hash);
+        assert_eq!(db.get("displaced").unwrap().unwrap(), old.hash.as_bytes());
+        for prefix in ["member", "body"] {
+            assert!(db.get(format!("{prefix}/{}", old.hash)).unwrap().is_none());
+            assert!(db
+                .get(format!("{prefix}/{}", winner.hash))
+                .unwrap()
+                .is_some());
+        }
+        let coins = head["coins"].as_array().unwrap();
+        let tx = &signed.transactions[1];
+        let original = &tx.inputs[0].previous_output.txid;
+        let has = |id: &str| coins.iter().any(|c| c["outpoint"]["txid"] == id);
+        assert_eq!(coins.len(), 2);
+        assert_eq!(has(original), winner.hash != signed.hash);
+        assert_eq!(has(&tx.txid), winner.hash == signed.hash);
+        db.put(format!("member/{}", old.hash), [1]).unwrap();
+        drop(journal);
+        assert!(recover(&history).is_err());
+        fs::remove_dir_all(path).unwrap();
+    }
 }

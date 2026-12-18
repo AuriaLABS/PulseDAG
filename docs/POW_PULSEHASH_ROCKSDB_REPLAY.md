@@ -191,6 +191,38 @@ These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
 
+## Competing children at the first spend
+
+The first-maturity storage test above also reopens the release at 7,201
+and its first child at 7,202. One explicit `replace_terminal` call can
+replace that child with a preferred sibling. The writer retains the
+verified parent and evaluates the new body from that parent. Both children
+must have the same parent, expected target, height and blue score. Their
+Q64 work is equal, so the smaller verified block ID wins the study tie.
+Regular submissions cannot request this switch.
+
+| Winning body at 7,202 | Spendable atoms | Reserved atoms | Fee included in reserve |
+| --- | ---: | ---: | ---: |
+| Claim and signed spend | 732,593,793 | 2,637,337,660,650 | 1 |
+| Claim only | 732,593,794 | 2,637,337,660,649 | 0 |
+
+Both outcomes conserve 2,638,070,254,443 atoms. Each switch advances the
+local generation from 3 to 4 at the same economic position. One synchronous
+batch removes the displaced body and membership, records the displaced ID
+and replaces the head, UTXOs and journal entry. Reopening requires a fresh
+replay through 7,200 followed by the release, displaced child and winner in
+commit order. Supplying only the final chain or a different displaced ID
+fails the audit.
+
+The [sibling vectors](fixtures/pulsehash_v1_1_maturity_siblings_d8.json)
+are checked during `--exchange`. Regenerate them with
+`python3 scripts/pulsehash_d8_maturity.py --emit-siblings`. The two
+claim-only IDs straddle the signed ID. A third child wins the ID comparison
+and has valid work but commits the wrong UTXO root. The test checks both
+directions of the switch, competing retries and an extra membership key.
+This bounded study cannot select among arbitrary branches, establish
+finality, roll back a checkpoint or write production state.
+
 ## Competing solutions from the same generation
 
 The [independent vector](fixtures/pulsehash_v1_1_atomic_d8.json) starts at

@@ -1,0 +1,23 @@
+{
+  "parent": "b9579a16528eebeb92971d19e3a03f2264438287064e09ed6029ebe9a7a25a3e",
+  "signed": "4b1a9922e9df2ecc486466c47b4d4168a4994cd6497af700dacfdec8b923f0fe",
+  "merkle_root": "100dd506edc458d592a250fd9b8e6ab077889194cf5a2ac53a7dc14225beb5a1",
+  "balance": 732593794,
+  "reserved": 2637337660649,
+  "fees": 0,
+  "lower": {
+    "nonce": 0,
+    "hash": "1d9d55cd7c7a20994a8df07c4b8a2c0b0a747236ade3a029771bc9f512a0d238",
+    "state_root": "1251312f6b9793e124f95f303e4e7f7e62668df89be6dcd2cbc3d4d88afb90a4"
+  },
+  "higher": {
+    "nonce": 1,
+    "hash": "cd4d6b7d01861ca7d4817b3392247d0b083d3f2ffc0ba77de1c084c076a673f8",
+    "state_root": "1251312f6b9793e124f95f303e4e7f7e62668df89be6dcd2cbc3d4d88afb90a4"
+  },
+  "wrong_root": {
+    "nonce": 33,
+    "hash": "14a27e27bd7ad9fbd7d33f49d86e2545280a282f7473b41b4fce6a0f52697d36",
+    "state_root": "9002030ecfedb8e8101c9e421a88f8d392536ff0e52e90675b9022f9bf474906"
+  }
+}

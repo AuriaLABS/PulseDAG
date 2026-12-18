@@ -6,7 +6,7 @@ use super::*;
 use crate::retarget_v3::{
     expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 const LAST_SCORE: u64 = 7_202;
 
@@ -23,9 +23,12 @@ pub struct Boundary {
     pub fees: u64,
 }
 
+/// Fork a verified parent without accepting caller-supplied coins or history.
+/// Only the immutable chain profile is shared between the two views.
+#[derive(Clone)]
 pub struct FirstMaturity<'a> {
     binding: &'a ChainBindingV3,
-    profile: CpuProfile,
+    profile: Arc<CpuProfile>,
     samples: Vec<V3RetargetSample>,
     blue_score: u64,
     seen: BTreeSet<String>,
@@ -88,7 +91,7 @@ impl<'a> FirstMaturity<'a> {
         let header = &blocks[tip].header;
         Ok(Self {
             binding,
-            profile: CpuProfile::new(binding.chain_id())?,
+            profile: Arc::new(CpuProfile::new(binding.chain_id())?),
             samples,
             blue_score: header.blue_score,
             seen,

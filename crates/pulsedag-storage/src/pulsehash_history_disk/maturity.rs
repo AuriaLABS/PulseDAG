@@ -1,5 +1,5 @@
-//! A separate two-block journal over the verified offline fork. The caller
-//! must rederive the opening from genesis and separately pin the recovery tip.
+//! A separate two-position journal over the verified offline fork. The caller
+//! must rederive the opening from genesis and pin the full sequence of commits.
 //! Never opened on an accepted-state database.
 
 use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
@@ -22,12 +22,12 @@ fn message(error: impl std::fmt::Display) -> String {
 
 // One complete live view includes both the regular and coinbase outputs.
 // No independent in-memory counter is used to calculate supply.
-fn record(view: &FirstMaturity<'_>) -> Result<Vec<u8>, String> {
+fn record(view: &FirstMaturity<'_>, generation: u64) -> Result<Vec<u8>, String> {
     let edge = view.boundary();
     let coins: Vec<_> = view.coins().values().collect();
     serde_json::to_vec(&json!({
         "schema": "pulsehash-d8-maturity-study-v1",
-        "generation": edge.score - OPENING + 1,
+        "generation": generation,
         "score": edge.score, "tip": edge.tip, "height": edge.height,
         "root": edge.root, "balance": edge.balance, "issued": edge.issued,
         "fees": edge.fees, "reserved": edge.reserved, "coins": coins
@@ -35,8 +35,16 @@ fn record(view: &FirstMaturity<'_>) -> Result<Vec<u8>, String> {
     .map_err(message)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Extend,
+    ReplaceTerminal,
+}
+
 struct State<'a> {
     view: FirstMaturity<'a>,
+    release: Option<FirstMaturity<'a>>,
+    generation: u64,
     rows: Rows,
 }
 
@@ -45,28 +53,72 @@ impl<'a> State<'a> {
         if view.boundary().score != OPENING || !view.coins().is_empty() {
             return Err("expected the verified view immediately before maturity".into());
         }
-        let bytes = record(&view)?;
+        let bytes = record(&view, 1)?;
         let rows = Rows::from([
             ("head".into(), bytes.clone()),
             (format!("journal/{OPENING}"), bytes),
         ]);
-        Ok(Self { view, rows })
+        Ok(Self {
+            view,
+            release: None,
+            generation: 1,
+            rows,
+        })
     }
 
-    fn extend(&mut self, block: &BlockEnvelopeV3, body: Vec<u8>) -> Result<(), String> {
-        self.view.append(block).map_err(message)?;
-        let bytes = record(&self.view)?;
-        let edge = self.view.boundary();
+    fn advance(
+        &mut self,
+        step: Step,
+        block: &BlockEnvelopeV3,
+        body: Vec<u8>,
+    ) -> Result<(), String> {
+        let parent = match step {
+            Step::Extend => &self.view,
+            Step::ReplaceTerminal => self
+                .release
+                .as_ref()
+                .ok_or("no replaceable terminal child")?,
+        };
+        // Both children must independently pass the same parent's D=8 target,
+        // height, blue score and monetary checks. Only the ID can break this tie.
+        let mut next = parent.clone();
+        next.append(block).map_err(message)?;
+        let prior = self.view.boundary();
+        let edge = next.boundary();
+        if step == Step::ReplaceTerminal && edge.tip >= prior.tip {
+            return Err("terminal sibling does not win the tie".into());
+        }
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or("generation overflow")?;
+        let bytes = record(&next, generation)?;
+        if step == Step::ReplaceTerminal {
+            self.rows.remove(&format!("body/{}", prior.tip));
+            self.rows.remove(&format!("member/{}", prior.tip));
+            self.rows
+                .insert("displaced".into(), prior.tip.as_bytes().to_vec());
+        }
         self.rows.insert(format!("body/{}", edge.tip), body);
         self.rows.insert(format!("member/{}", edge.tip), vec![1]);
         self.rows
             .insert(format!("journal/{}", edge.score), bytes.clone());
         self.rows.insert("head".into(), bytes);
+        // Retain exactly one rollback point. Consuming it prevents a second
+        // switch and makes the old base permanently stale in this study.
+        let previous = std::mem::replace(&mut self.view, next);
+        self.release = (previous.boundary().score == OPENING + 1).then_some(previous);
+        self.generation = generation;
         Ok(())
     }
 
     fn persist(&self, db: &DB) -> Result<(), String> {
         let mut batch = WriteBatch::default();
+        if let Some(displaced) = self.rows.get("displaced") {
+            for prefix in [b"body/".as_slice(), b"member/"] {
+                batch.delete([prefix, displaced.as_slice()].concat());
+            }
+        }
         for (key, value) in &self.rows {
             batch.put(key.as_bytes(), value);
         }
@@ -114,19 +166,25 @@ impl<'a> PulseHashMaturityJournal<'a> {
         })
     }
 
-    /// Supply the independently expected suffix, in order, and a fresh
-    /// genesis replay through 7,200. Database rows cannot authorize a tip.
+    /// Supply a fresh replay through 7,200 and the independent commit order.
+    /// After a switch this is [release, displaced child, winning sibling].
+    /// Replaying just the winning chain must fail the generation audit.
     pub fn recover(
         path: &Path,
         opening: FirstMaturity<'a>,
         suffix: &[BlockEnvelopeV3],
     ) -> Result<Self, String> {
-        if suffix.len() > 2 {
+        if suffix.len() > 3 {
             return Err("maturity suffix exceeds the study limit".into());
         }
         let mut state = State::new(opening)?;
-        for block in suffix {
-            state.extend(block, encode(block)?)?;
+        for (index, block) in suffix.iter().enumerate() {
+            let step = if index == 2 {
+                Step::ReplaceTerminal
+            } else {
+                Step::Extend
+            };
+            state.advance(step, block, encode(block)?)?;
         }
         let db = DB::open(&Options::default(), path.join(STORE)).map_err(message)?;
         state.audit(&db)?;
@@ -146,6 +204,25 @@ impl<'a> PulseHashMaturityJournal<'a> {
     /// The caller can propose a child and identify its base. Only the
     /// evaluator computes the closing state. No rows enter through this API.
     pub fn submit(&self, base: &Boundary, block: &BlockEnvelopeV3) -> Result<Boundary, String> {
+        self.commit(base, block, Step::Extend)
+    }
+
+    /// Replace the first child of the 7,201 release once, under the offline
+    /// equal-work tie rule. An ordinary submission never triggers rollback.
+    pub fn replace_terminal(
+        &self,
+        base: &Boundary,
+        sibling: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
+        self.commit(base, sibling, Step::ReplaceTerminal)
+    }
+
+    fn commit(
+        &self,
+        base: &Boundary,
+        block: &BlockEnvelopeV3,
+        step: Step,
+    ) -> Result<Boundary, String> {
         let mut published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
         let current = published.as_ref().ok_or("maturity writer requires audit")?;
         if current.view.boundary() != base {
@@ -154,12 +231,9 @@ impl<'a> PulseHashMaturityJournal<'a> {
         let body = encode(block)?;
         let mut state = published.take().ok_or("maturity writer requires audit")?;
         state.audit(&self.db)?;
-        if let Err(error) = state.extend(block, body) {
-            // The evaluator leaves the view untouched on validation failure.
-            // A later serialization failure is uncertain and stays disabled.
-            if state.view.boundary() == base {
-                *published = Some(state);
-            }
+        if let Err(error) = state.advance(step, block, body) {
+            // All fallible preparation precedes mutation of the writer state.
+            *published = Some(state);
             return Err(error);
         }
         #[cfg(test)]
