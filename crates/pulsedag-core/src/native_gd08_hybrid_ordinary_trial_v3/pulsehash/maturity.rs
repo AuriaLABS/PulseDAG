@@ -3,13 +3,21 @@
 //! Only verified pairs above a shared 7,200 tip can be compared here.
 
 use super::*;
+use crate::block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3;
 use crate::header_v3::compute_block_hash_v3;
+use crate::protocol::BLOCK_HEADER_VERSION_V3;
 use crate::retarget_v3::{
     expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
 };
 use std::{collections::VecDeque, sync::Arc};
 
 const LAST_SCORE: u64 = 7_202;
+
+struct StagedCoins {
+    live: BTreeMap<OutPoint, Utxo>,
+    released: usize,
+    released_atoms: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -177,6 +185,48 @@ impl<'a> FirstMaturity<'a> {
         }
     }
 
+    /// Derive the selected child from the verified view and local body.
+    /// Neither a parent nor a target, score or root comes from a worker.
+    pub fn build_draft(
+        &self,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<BlockEnvelopeV3, PulseError> {
+        if !self.eligible_only || !(1..=2).contains(&transactions.len()) {
+            return Err(reject("expected eligible claim and optional spend"));
+        }
+        let merkle_root = inspect_dormant_native_hybrid_witness_root_v3(
+            &transactions,
+            self.binding,
+            DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
+        )?;
+        let header = BlockHeaderV3 {
+            version: BLOCK_HEADER_VERSION_V3,
+            parents: vec![self.current.tip.clone()],
+            timestamp_ns,
+            difficulty: self.next_bits()?,
+            nonce: 0,
+            merkle_root,
+            // Validate the envelope on a disposable header before deriving
+            // the closing root. No provisional hash is retained or published.
+            state_root: self.current.root.clone(),
+            blue_score: add(self.blue_score, 1)?,
+            height: add(self.current.height, 1)?,
+        };
+        let score = self.next_score(&header)?;
+        let mut block = BlockEnvelopeV3 {
+            chain_id: self.binding.chain_id().to_owned(),
+            hash: compute_block_hash_v3(&header, self.binding.chain_id())?,
+            header,
+            transactions,
+        };
+        reward_claim(&block, self.binding)?;
+        let staged = self.stage_coins(&block, score)?;
+        block.header.state_root = live_root(&staged.live)?;
+        block.hash.clear();
+        Ok(block)
+    }
+
     /// Preflight an unsolved draft against a disposable copy. No unmined
     /// view escapes this method. A solved block must still go through append.
     pub fn prepare_job_id(
@@ -249,6 +299,10 @@ impl<'a> FirstMaturity<'a> {
     }
 
     fn next_header(&self, header: &BlockHeaderV3) -> Result<(u64, u32), PulseError> {
+        Ok((self.next_score(header)?, self.next_bits()?))
+    }
+
+    fn next_score(&self, header: &BlockHeaderV3) -> Result<u64, PulseError> {
         let prior = &self.current;
         let score = add(prior.score, 1)?;
         let cadence = &PRODUCTION_CADENCE_V3;
@@ -264,18 +318,51 @@ impl<'a> FirstMaturity<'a> {
         {
             return Err(reject("expected a direct selected child"));
         }
-        let bits = expected_difficulty_for_pulsehash_d8_window_ns(&self.samples)
-            .map_err(|e| reject(format!("{e:?}")))?
-            .expected_bits;
-        Ok((score, bits))
+        Ok(score)
+    }
+
+    fn next_bits(&self) -> Result<u32, PulseError> {
+        Ok(
+            expected_difficulty_for_pulsehash_d8_window_ns(&self.samples)
+                .map_err(|e| reject(format!("{e:?}")))?
+                .expected_bits,
+        )
+    }
+
+    fn stage_coins(&self, block: &BlockEnvelopeV3, score: u64) -> Result<StagedCoins, PulseError> {
+        let cadence = &PRODUCTION_CADENCE_V3;
+        let mut live = self.live.clone();
+        stage_linear_spends(block, self.binding, &mut live)?;
+        let mut released_atoms = 0;
+        let mut released = 0;
+        for (origin, coin) in &self.pending {
+            if !economic_maturity_reached(*origin, score, cadence)
+                .map_err(|e| reject(e.to_string()))?
+            {
+                break;
+            }
+            if live.insert(coin.outpoint.clone(), coin.clone()).is_some() {
+                return Err(reject("duplicate mature outpoint"));
+            }
+            released_atoms = add(released_atoms, coin.amount)?;
+            released += 1;
+        }
+        Ok(StagedCoins {
+            live,
+            released,
+            released_atoms,
+        })
     }
 
     fn apply_child(&mut self, block: &BlockEnvelopeV3, score: u64) -> Result<(), PulseError> {
         let prior = &self.current;
         let header = &block.header;
         let cadence = &PRODUCTION_CADENCE_V3;
-        let mut live = self.live.clone();
-        stage_linear_spends(block, self.binding, &mut live)?;
+        let StagedCoins {
+            live,
+            released,
+            released_atoms,
+        } = self.stage_coins(block, score)?;
         let claim = reward_claim(block, self.binding)?;
         let settlement = settlement_outpoint_v3(self.binding.chain_id(), &block.hash, &claim.txid);
         let spend = ordinary(block)?.first();
@@ -287,22 +374,9 @@ impl<'a> FirstMaturity<'a> {
         let fee = spend.map_or(0, |tx| tx.fee);
         let subsidy = subsidy_atoms_for_score(score, cadence).map_err(|e| reject(e.to_string()))?;
         let issued = add(prior.issued, subsidy)?;
-        let mut reserved = add(prior.reserved, add(subsidy, fee)?)?;
-        let mut released = 0;
-        for (origin, coin) in &self.pending {
-            if !economic_maturity_reached(*origin, score, cadence)
-                .map_err(|e| reject(e.to_string()))?
-            {
-                break;
-            }
-            if live.insert(coin.outpoint.clone(), coin.clone()).is_some() {
-                return Err(reject("duplicate mature outpoint"));
-            }
-            reserved = reserved
-                .checked_sub(coin.amount)
-                .ok_or_else(|| reject("reserve underflow"))?;
-            released += 1;
-        }
+        let reserved = add(prior.reserved, add(subsidy, fee)?)?
+            .checked_sub(released_atoms)
+            .ok_or_else(|| reject("reserve underflow"))?;
         let balance = live
             .values()
             .try_fold(0, |sum, coin| add(sum, coin.amount))?;
