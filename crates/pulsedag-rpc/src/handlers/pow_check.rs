@@ -21,21 +21,22 @@ pub async fn post_pow_check_header(
     Json(req): Json<PowCheckHeaderRequest>,
 ) -> Json<ApiResponse<PowCheckHeaderData>> {
     let pow = pulsedag_core::pow_validation_result(&req.header);
+    let engine = super::pow::evaluated_engine(pow.hash_hex.as_deref());
     let hash_hex = pow.hash_hex.unwrap_or_default();
     let score_u64 = pow.score_u64.unwrap_or(0);
     let target_u64 = pow.target_u64;
     let accepted = pow.accepted;
 
     Json(ApiResponse::ok(PowCheckHeaderData {
-        declared_algorithm: pulsedag_core::selected_pow_name().to_string(),
-        effective_mode: "dev-surrogate-target-check".to_string(),
+        declared_algorithm: pow.algorithm.to_string(),
+        effective_mode: engine.to_string(),
         hash_hex,
         score_u64,
         target_u64,
         accepted,
         notes: vec![
-            "This is a development acceptance check for the PoW pipeline".to_string(),
-            "It is useful for flow testing but is not final kHeavyHash consensus logic".to_string(),
+            "Core compares the full hash and target. The two u64 fields are summaries.".to_string(),
+            "An empty digest means core rejected the header encoding before hashing.".to_string(),
         ],
     }))
 }

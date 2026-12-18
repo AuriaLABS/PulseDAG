@@ -718,8 +718,9 @@ pub async fn post_mining_template<S: RpcStateLike>(
         ),
     );
 
+    let engine = pulsedag_core::canonical_pow_engine();
     let metrics_hint = PowMetricsData {
-        algorithm: pulsedag_core::selected_pow_name().to_string(),
+        algorithm: engine.algorithm_name().to_string(),
         best_height: chain.dag.best_height,
         window_size: snapshot.policy.window_size,
         observed_block_count: snapshot.observed_block_count,
@@ -736,8 +737,8 @@ pub async fn post_mining_template<S: RpcStateLike>(
     Json(ApiResponse::ok(MiningTemplateData {
         protocol_version: MINING_PROTOCOL_VERSION,
         mode: "external-miner-template".to_string(),
-        algorithm: "kHeavyHash".to_string(),
-        pow_engine: "kaspa-kheavyhash".to_string(),
+        algorithm: engine.algorithm_name().to_string(),
+        pow_engine: engine.engine_name().to_string(),
         miner_address: req.miner_address,
         template_id,
         selected_tip,
@@ -1151,6 +1152,10 @@ mod tests {
         let template = response
             .data
             .unwrap_or_else(|| panic!("template expected: {:?}", response.error));
+        let engine = pulsedag_core::canonical_pow_engine();
+        assert_eq!(template.algorithm, engine.algorithm_name());
+        assert_eq!(template.pow_engine, engine.engine_name());
+        assert_eq!(template.metrics_hint.algorithm, template.algorithm);
         let included = template.block.transactions.len() - 1;
         assert!(included > 0 && included < ordered.len());
         pulsedag_core::block_size::validate_block_size_budget(&template.block)
