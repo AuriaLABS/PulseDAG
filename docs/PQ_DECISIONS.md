@@ -17,6 +17,10 @@ None of this is a protocol freeze. Public testnet and mainnet are NO-GO, monetar
 mining is OFF, contracts are INACTIVE, and every v3 path below is dormant. The
 internal PQC-specific security review (PQ-12) is still required. Per the owner decision in #1601 on 2026-12-11, external human audit/sign-off is optional, not a mandatory PQ-12 gate; findings closure, exact-candidate evidence and residual-risk disclosure remain required before mainnet.
 
+## Integration decision of 18 December 2026
+
+The protocol owner approved [revision 1](NATIVE_V3_DECISIONS_20261218.md) for PQ-01, PQ-02 and PQ-04. Require strict Ed25519 and pure ML-DSA-65 together from genesis, retain the exact `fips204` 0.5.1 pin and use the bounded D8 wire and chain/genesis-bound D9 signature message. The implementation status below remains separate. Public resource limits, PQ-12 and activation remain open.
+
 ## Status legend
 
 - **Implemented**: on `main`, with tests; still dormant and not frozen.

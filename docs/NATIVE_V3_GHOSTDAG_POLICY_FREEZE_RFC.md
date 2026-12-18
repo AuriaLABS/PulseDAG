@@ -30,7 +30,9 @@ The above use **local diagnostic caps** of 128 reachable headers, 2,048 edges an
 - `BlockHeaderV3` commits to nanosecond timestamp, parent hashes, compact target (`difficulty`), nonce, `blue_score` and height. Canonical v3 header hash and chain-bound KHeavyHash work digest are different artifacts. `pow_v3::validate_v3_pow_target` rejects noncanonical or out-of-bounds compact targets. A valid digest does not prove correct selected-parent or cumulative work.
 - The current `network_block_v3`/`state_replay_v3` legacy-block pathways are **not** a native-v3 acceptance/replay pipeline. **Startup defense is merged (#1313, `d74a749b517aec5a9aaa508b4b8ad4e621110bec`):** explicit `PULSEDAG_PROTOCOL_CONSENSUS_MODE=monetary_v3` is rejected by the startup mode parser **before** `Storage::open`; a previously persisted monetary activation sidecar (or malformed record) is rejected **immediately after** opening RocksDB, **before** any snapshot command, chain/runtime restore, P2P/RPC or mining. Its real-RocksDB regression and 20/20 exact-head CI passed. It would be incorrect to claim that stored sidecars are rejected before the database is opened; the guard is explicitly post-open. It would also be incorrect to claim this safety fix activates or implements native 500ms consensus. Historical PR #1276 is **CLOSED UNMERGED** and supplies no production-runtime readiness evidence.
 
-## Mandatory versioned protocol decisions (not yet approved)
+## Mandatory decisions for the public protocol freeze
+
+On 18 December 2026 the protocol owner approved [GD-01 through GD-08, revision 1](NATIVE_V3_DECISIONS_20261218.md) for v3 integration. K=32 and up to eight parents remain trial parameters. The table tracks the separate public protocol freeze and its evidence. The earlier unscaled work and KHeavyHash examples below are historical controls.
 
 | ID | Decision requiring explicit protocol-owner approval | Completion artifact |
 | --- | --- | --- |
@@ -45,11 +47,11 @@ The above use **local diagnostic caps** of 128 reachable headers, 2,048 edges an
 | V3-GD-09 | Production DoS budgets, orphan and out-of-order arrival behavior, on-disk schema identities, atomic restoration and network admission order | 500ms ≥25-node/16-miner adversarial evidence and restart/rollback tests |
 | V3-GD-10 | Exact-release security evidence, proven native-v3 production runtime and formal launch authorization; no mandatory outside-auditor sign-off | Exact source/tree/artifact identity, tested native 500ms runtime and security/reachability evidence; #781 formal GO (historical #1276 closed unmerged) |
 
-**Freeze requires the named protocol owner to record and approve, for each ID, a chosen rule, alternative rejected, rationale, exact spec hash/revision, reproducible cross-implementation vectors and evidence of verification.** An external auditor is not required for this record. Until the owner explicitly approves the protocol rules and evidence, all IDs remain open. Work on purely diagnostic helpers may continue without adopting unresolved policy.
+**Freeze requires the named protocol owner to record and approve, for each ID, a chosen rule, alternative rejected, rationale, exact spec hash/revision, reproducible cross-implementation vectors and evidence of verification.** An external auditor is not required for this record. All freeze entries remain open pending explicit approval of the release rules and evidence. Integration can proceed under the approved baseline with the startup guards intact.
 
 ## GD-08 decision register: economic ordinal and red blocks
 
-Status: **OPEN, not a frozen consensus rule**. The existing all-position sibling trial (#1548, #1550, #1554) and the new authenticated-order schedule comparison (#1557) are evidence for evaluating alternatives, not approval.
+**Approved for integration on 18 December 2026.** Selected and blue positions alone apply ordinary transactions, advance economic time and earn rewards and accepted fees. Validate red blocks in full and exclude their transactions from settlement. Release a surviving reward after 7,200 eligible intervals, after processing spends at that position. Recompute the affected suffix on reorganization. The all-position trials (#1548, #1550, #1554, #1557) remain comparison evidence.
 
 | Candidate | Economic ordinal | Scheduled subsidy | Main risk |
 | --- | --- | --- | --- |
@@ -58,11 +60,11 @@ Status: **OPEN, not a frozen consensus rule**. The existing all-position sibling
 
 Both candidates use the same frozen zero-issuance genesis, integer emission curve and cadence input; neither uses header height as economic time. For an actual authenticated K=0 sibling merge with two prefix blocks, two competing siblings and one join, the first alternative has five non-genesis economic positions, the second four. The proposal must bind the selected alternative to an explicit policy/version, rather than rely on a default. The approved economic schedule must conserve the exact cumulative issuance at its canonical score; fees are transfers, never new issuance.
 
-Before approval in #1410:
+Evidence still needed for the public freeze under [#1410](https://github.com/AuriaLABS/PulseDAG/issues/1410)
 
 - Compare independently derived order, eligible positions, exact issuance, fee ownership and UTXO/reward roots for genuine nested multiparent DAGs, with K boundary cases and permuted arrivals.
-- Decide explicitly whether red ordinary transactions are evaluated or excluded, and if evaluated, which eligible miner receives their accepted fees. Rejected/duplicate transfers earn zero fees; no implicit burn, treasury allocation or fee creation.
-- Define deterministic conflict/reorg semantics and the mature-prefix finality boundary; checkpoint authentication must commit to policy, order, state, pending reward and rollback boundary. Reject pruned history without independently authenticated authority.
+- Verify that red, rejected and duplicate transfers earn zero fees and cannot create spendable outputs. Confirm fee attribution when the same transaction appears on competing branches.
+- Verify deterministic conflict handling and reorganizations across maturity. Checkpoint authentication must commit to policy, order, state, pending reward and rollback boundary. Reject pruned history without independently authenticated authority.
 - Benchmark red-heavy and adversarial DAGs against the 500 ms economic-time target. A supply cap alone does not prove emission timing or incentive safety.
 - Record the protocol-owner decision, rationale, exact versioned bytes and independent vectors. No authorization for testnet runtime or mining is implied.
 
@@ -102,4 +104,4 @@ The fixture covers fork/join, redundant and single-parent cases; validates expec
 
 **Planned stage after the previously listed implementation steps:** Complete exact-head local/CI safety gates first; freeze native-v3 policy/identity and testnet-only fail-closed runtime separately. After `GO_PUBLIC_TESTNET` (not before), run the first live monetary-v3 mining **on the public testnet** and collect real block production, fees/rewards, canonical replay, P2P/fork/prune/rejoin, security/adversarial and long-run evidence for at least 30 consecutive meaningful days. Only after additional final mainnet tests and a distinct `GO_V3_MAINNET` may an independently network-bound production protocol start. Neither launch is authorized today; this unapproved RFC still freezes no GD-01..10 constants.
 
-**Do not merge a later PR that treats this unapproved RFC as the chosen policy.** It becomes normative only after a separate explicit freeze decision and protocol version/hash are recorded on #1309.
+**Do not merge a later PR that treats this unapproved RFC as the chosen policy.** It becomes normative only after a separate explicit freeze decision and protocol version/hash are recorded on [#1466](https://github.com/AuriaLABS/PulseDAG/issues/1466), which supersedes #1309.
