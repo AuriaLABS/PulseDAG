@@ -54,6 +54,21 @@ Before editing consensus code, freeze a single initial-v3 protocol contract cove
 
 
 
+## Implementation slices in review
+
+All work below is in draft pull requests and remains unmerged. CI has not been run as part of this cleanup pass.
+
+| PR | Scope | State |
+|---|---|---|
+| [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817) | Set the software release to 1.0.0, reconcile release-facing docs/tooling, and move observability assets to the 1.0.0 path while preserving protocol-sensitive chain and monetary identifiers. | Draft; 51 files changed; CI pending. |
+| [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | Extract daemon test modules from `apps/pulsedagd/src/main.rs`. | Draft; tests not run. |
+| [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | Extract P2P tests and move memory runtime/status models into focused modules. | Draft; tests not run. |
+| [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | Extract storage tests from the main storage module. | Draft; tests not run. |
+| [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | Extract miner tests from the CLI entrypoint. | Draft; tests not run. |
+| [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | Extract RPC runtime tests and move event/SSE handlers into a focused module. | Draft; tests not run. |
+
+These are separate review units, not evidence that the v3-only migration is complete. The startup/genesis/consensus/P2P/wallet/miner/storage/replay blockers above still need implementation against one frozen protocol-v3 contract.
+
 ## Cleanup rules
 
 1. Preserve the current `main` history. Do not rewrite or force-push the repository to make it look newly created.
