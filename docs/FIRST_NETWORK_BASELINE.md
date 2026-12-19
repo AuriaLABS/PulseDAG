@@ -1,6 +1,6 @@
 # PulseDAG first-network baseline
 
-PulseDAG has no previously deployed network. The first public network is native v3 testnet, followed by independently authorized mainnet. Software version v3.0.0 is not a network migration.
+PulseDAG has no previously deployed network. The first public network is native v3 testnet, followed by independently authorized mainnet. Software version 1.0.0 uses the initial native protocol v3; this is not a network migration.
 
 ## Active authority
 

@@ -8,7 +8,7 @@ Source thesis: `ROADMAP_V3_0_0.md` Task P1
 
 This document defines PulseClock v1. It does **not** authorize consensus activation, Task31 identity change, high cadence, covenant execution, or `contracts_enabled=true`.
 
-On v2.4.0 and on a future v3.0.0 genesis until an explicit activation contract exists, PulseClock is an observational / application-planning primitive. Consensus validation must not reject a valid GHOSTDAG block solely because a PulseClock consumer disagrees with wall-clock time.
+On v2.4.0 and on the v1.0.0 genesis using initial protocol v3 until an explicit activation contract exists, PulseClock is an observational / application-planning primitive. Consensus validation must not reject a valid GHOSTDAG block solely because a PulseClock consumer disagrees with wall-clock time.
 
 ## Purpose
 

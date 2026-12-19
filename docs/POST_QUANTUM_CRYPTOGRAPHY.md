@@ -2,7 +2,7 @@
 
 Status: **foundation / not consensus-activated**
 
-This document defines the mandatory hybrid authorization target for the first public network (v3.0.0). No prior network exists, so there is no historical migration or public classical-only path. The current primitives are not active consensus verification. Tracking: [#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601).
+This document defines the mandatory hybrid authorization target for the first public network (software release 1.0.0, protocol v3). No prior network exists, so there is no historical migration or public classical-only path. The current primitives are not active consensus verification. Tracking: [#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601).
 
 ## Threat model
 

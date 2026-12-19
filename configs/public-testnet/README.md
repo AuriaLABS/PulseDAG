@@ -1,4 +1,4 @@
-# v3.0.0 public-testnet package templates
+# v1.0.0 public-testnet package templates (initial protocol v3)
 
 These files are **pre-GO templates**, not launch configuration and not a frozen public network identity.
 

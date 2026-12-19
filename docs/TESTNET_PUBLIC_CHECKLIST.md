@@ -29,4 +29,4 @@ PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-can
 
 ## Separate mainnet gate
 
-A T1 pass or 30 days of operation never authorizes mainnet or contracts. Meet every M0 gate, including distinct mainnet identity, final production security and bounded contract core READY but INACTIVE; contracts stay INACTIVE throughout v3.0.0. Separate GO_V3_MAINNET required.
+A T1 pass or 30 days of operation never authorizes mainnet or contracts. Meet every M0 gate, including distinct mainnet identity, final production security and bounded contract core READY but INACTIVE; contracts stay INACTIVE throughout software release 1.0.0 using protocol v3. Separate GO_V3_MAINNET required.
