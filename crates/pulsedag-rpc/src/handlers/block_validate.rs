@@ -30,6 +30,9 @@ pub async fn post_block_validate<S: RpcStateLike>(
 
     let chain_handle = state.chain();
     let chain = chain_handle.read().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     let mut simulated = chain.clone();
     drop(chain);
 
