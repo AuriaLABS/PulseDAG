@@ -311,6 +311,11 @@ fn validate_compact_block_announcement_shape_inner_v1(
             announcement.header.version,
         ));
     }
+    // Reject before reconstruction can fall back to requesting the full body.
+    if let Some(chain_id) = chain_id {
+        pulsedag_core::pow_protocol::check_seconds_pow_chain(chain_id)
+            .map_err(|error| CompactRelayErrorV1::InvalidProofOfWork(error.to_string()))?;
+    }
     validate_header_parents(&announcement.header)?;
     if announcement.header.timestamp == 0 {
         return Err(CompactRelayErrorV1::ZeroHeaderTimestamp);
@@ -939,6 +944,36 @@ mod tests {
                 announcement.header.parents[0].clone()
             ))
         );
+    }
+
+    #[test]
+    fn pulsehash_reservations_stop_legacy_compact_relay_before_reconstruction() {
+        let chain = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN;
+        let block = block(&["coinbase", "tx-a"]);
+        let ad = build_compact_block_announcement_for_chain_v1(&block, CHAIN_ID).unwrap();
+        assert!(validate_compact_block_announcement_v1(&ad).is_ok());
+        assert!(build_compact_block_announcement_for_chain_v1(&block, chain).is_err());
+        assert!(matches!(
+            validate_compact_block_announcement_for_chain_v1(&ad, chain),
+            Err(CompactRelayErrorV1::InvalidProofOfWork(_))
+        ));
+        for have in [known(&block, &[0]), known(&block, &[0, 1])] {
+            assert!(matches!(
+                plan_compact_block_reconstruction_for_chain_v1(&ad, &have, chain),
+                Err(CompactRelayErrorV1::InvalidProofOfWork(_))
+            ));
+        }
+        let mut mismatched = ad;
+        mismatched.txids[1] = "different-tx".to_owned();
+        let empty = HashMap::new();
+        assert!(matches!(
+            plan_compact_block_reconstruction_for_chain_v1(&mismatched, &empty, CHAIN_ID),
+            Ok(CompactBlockReconstructionPlanV1::FullBlockFallback { .. })
+        ));
+        assert!(matches!(
+            plan_compact_block_reconstruction_for_chain_v1(&mismatched, &empty, chain),
+            Err(CompactRelayErrorV1::InvalidProofOfWork(_))
+        ));
     }
 
     #[test]
