@@ -314,7 +314,7 @@ def main() -> None:
     require(
         "scripts/private_testnet/runtime_metrics_exporter.py",
         'DEFAULT_INVENTORY = Path("ops/observability/v3.0.0/metrics-inventory.json")',
-        '"v3.0.0"',
+        '"v1.0.0"',
     )
 
     require(
@@ -357,3 +357,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+100755 6dd152c7b3331d454950d329911c6c6c0c4049b8 0	scripts/validate_v3_0_0_public_hardening.py
