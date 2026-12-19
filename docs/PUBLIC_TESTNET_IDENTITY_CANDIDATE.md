@@ -38,7 +38,7 @@ Until items 1–3 are final, no effective chain ID or genesis hash exists for th
 
 ## Acyclic derivation, manifest and isolation contract
 
-Follow the framing in [POW_PULSEHASH_IDENTITY_STUDY.md](POW_PULSEHASH_IDENTITY_STUDY.md), with an explicitly versioned production-testnet domain. Freeze that domain and the canonical encoder before hashing; do not silently reuse the study domain as production authority.
+Follow the framing in [POW_PULSEHASH_IDENTITY_STUDY.md](POW_PULSEHASH_IDENTITY_STUDY.md), with an explicitly versioned production-testnet domain. The proposed production-testnet domain is PulseDAG/PulseHash/pre-genesis-public-testnet/v1; it is a candidate string, not an already approved identity value. Freeze this exact literal and the canonical encoder before hashing; do not silently reuse the study domain as production authority.
 
 1. Canonicalize a versioned config containing the proposed network label, exact PulseHash specification and D=8 work-rule digests, frozen GHOSTDAG/GD-08/authorization/codec rules, cadence, timestamp policy and resource bounds. Specify field order, widths, endianness and text encoding. Exclude the derived ID, final genesis hash, manifest signature and all post-genesis state.
 2. Compute the config digest from those exact canonical bytes.
