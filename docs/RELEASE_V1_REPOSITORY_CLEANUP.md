@@ -21,7 +21,7 @@ Snapshot: main at 49d3073cdc3cd3ad9b165909eddc03487aebefa1, using the recursive 
 | Test/fixture path matches | 225 | Broad path heuristic; each result still needs classification. |
 | Paths containing v2_2_ | 27 | Historical naming is a review signal, not proof that its regression coverage is obsolete. |
 
-The repository already has cleanup standards, a cleanup-candidate scanner, a strict hygiene checker and a version-surface audit. The active version is still pinned to v3.0.0 by VERSION, Cargo.toml, README, VERSION_MATRIX and the version audit. The audit explicitly fails any other release version. A partial text replacement would leave the repository inconsistent.
+The repository already has cleanup standards, a cleanup-candidate scanner, a strict hygiene checker and a version-surface audit. The active version is still pinned to v3.0.0 by VERSION, Cargo.toml, README, VERSION_MATRIX and the version audit. The audit explicitly fails any other release version. A partial text replacement would leave the repository inconsistent. A repository code search finds 81 files containing the literal v3.0.0 and 30 files with explicit preflight/control checks for it, spanning release docs, workflows, scripts, configs and runtime diagnostics. Those hits require classification: a literal 3.0.0 can also be an unrelated dependency version or protocol label, so do not global-replace it.
 
 The active cleanup guidance says to classify historical material first, preserve relevant regression tests, keep supported behavior documented, and remove temporary/generated material. Follow that policy for the 1.0.0 transition.
 
