@@ -1,6 +1,6 @@
 # Native v3 public-testnet identity candidate
 
-**Status: CANDIDATE / NOT FROZEN / NOT LAUNCH-READY.** This document proposes one coherent public-testnet profile for review. It does not create a network identity, enable mining, or authorize deployment.
+**Status: CANDIDATE / NOT FROZEN / NOT LAUNCH-READY.** This document proposes one coherent public-testnet profile for review. It does not create a network identity, enable mining, or authorize deployment. The owner’s current software release target is **1.0.0**. “Native v3” below names the proposed protocol/header family and must not be read as a decision to ship software version 3.0.0.
 
 ## Decisions already recorded
 
