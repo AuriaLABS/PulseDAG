@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use pulsedag_core::{
     compute_txid, compute_txid_v2, signing_message, signing_message_v2, types::Transaction,
     TRANSACTION_VERSION_V2,
@@ -160,7 +160,7 @@ pub fn verify_wallet_protocol_authorization_v1(
         })?;
     let message = wallet_protocol_authorization_message_v1(binding, transaction)?;
     verifying_key
-        .verify(&message, &Signature::from_bytes(&signature))
+        .verify_strict(&message, &Signature::from_bytes(&signature))
         .map_err(|_| WalletPlanError::InvalidPlanField {
             field: "protocol_authorization_v1.signature",
             reason: "does not authorize the bound protocol identity",

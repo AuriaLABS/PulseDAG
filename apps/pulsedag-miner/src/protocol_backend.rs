@@ -50,7 +50,15 @@ pub fn verify_backend_result_for_protocol(
     target_bits: u32,
     identity: &ProtocolActivationIdentity,
 ) -> Result<BackendVerification> {
-    let work = build_protocol_pow_work(header, target_bits, Some(identity))?;
+    verify_for_identity(header, target_bits, Some(identity))
+}
+
+pub(super) fn verify_for_identity(
+    header: &BlockHeader,
+    target_bits: u32,
+    identity: Option<&ProtocolActivationIdentity>,
+) -> Result<BackendVerification> {
+    let work = build_protocol_pow_work(header, target_bits, identity)?;
     let attempt = work.evaluate_nonce(header.nonce);
     Ok(BackendVerification {
         accepted: attempt.comparison.accepted(),
@@ -198,11 +206,17 @@ pub fn mine_header_strided_for_protocol(
     target_bits: u32,
     identity: &ProtocolActivationIdentity,
 ) -> Result<NonceSearchResult> {
-    let work = Arc::new(build_protocol_pow_work(
-        &header,
-        target_bits,
-        Some(identity),
-    )?);
+    mine_for_identity(header, max_tries, threads, target_bits, Some(identity))
+}
+
+pub(super) fn mine_for_identity(
+    header: BlockHeader,
+    max_tries: u64,
+    threads: usize,
+    target_bits: u32,
+    identity: Option<&ProtocolActivationIdentity>,
+) -> Result<NonceSearchResult> {
+    let work = Arc::new(build_protocol_pow_work(&header, target_bits, identity)?);
     let max_tries = max_tries.max(1);
     let effective_threads = protocol_nonce_lane_count(max_tries, threads);
     let found = Arc::new(AtomicBool::new(false));
@@ -512,6 +526,57 @@ mod tests {
             sample as f64 / new_secs.max(f64::MIN_POSITIVE),
             old_secs / new_secs.max(f64::MIN_POSITIVE),
         );
+    }
+
+    const NOT_LEGACY_V1: [u32; 4] = [
+        pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3,
+        BLOCK_HEADER_VERSION_V2,
+        0,
+        u32::MAX,
+    ];
+
+    #[test]
+    fn pulsehash_reservations_stop_cpu_search_and_recheck() {
+        let chain = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN;
+        let mut legacy = legacy_identity();
+        legacy.chain_id = chain.into();
+        for identity in [legacy, activated_identity(chain)] {
+            let h = header(identity.block_header_protocol_version, 1);
+            let search = mine_header_strided_for_protocol(h.clone(), 1, 1, 1, &identity);
+            let check = verify_backend_result_for_protocol(&h, 1, &identity);
+            assert!(search.unwrap_err().to_string().contains("PulseHash"));
+            assert!(check.unwrap_err().to_string().contains("PulseHash"));
+        }
+    }
+
+    #[test]
+    fn unbound_search_rejects_non_v1_before_hashing() {
+        for version in NOT_LEGACY_V1 {
+            let h = header(version, 1);
+            let expected = build_protocol_pow_work(&h, 1, None)
+                .unwrap_err()
+                .to_string();
+            let err = mine_header_strided(h, 1, 1, 1).unwrap_err();
+            assert_eq!(err.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn unbound_verification_rejects_non_v1_even_if_the_backend_reports_success() {
+        for version in NOT_LEGACY_V1 {
+            let result = NonceSearchResult {
+                header: header(version, 1),
+                accepted: true,
+                tries: 1,
+                final_hash_hex: "00".repeat(32),
+            };
+            let expected = build_protocol_pow_work(&result.header, 1, None)
+                .unwrap_err()
+                .to_string();
+            let err = crate::verify_backend_search_result(&result, 1).unwrap_err();
+            assert_eq!(err.to_string(), expected);
+            assert!(crate::miner_pow_accepts_target_bits(&result.header, 1).is_err());
+        }
     }
 
     #[test]

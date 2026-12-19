@@ -55,6 +55,10 @@ Do not commit:
 
 See `docs/REPOSITORY_STANDARDS.md` for the complete structure and cleanup policy.
 
+## Native-v3 development priority
+
+POW-01 (#1628) remains P0/T0. Preserve one selected PulseHash matrix v1.1 / Q64 / D=8 replacement profile; do not introduce legacy admission or another engine. Keep wallet authorization hybrid from genesis, accepted-state transitions deterministic and serialized, and production guards fail-closed. Coordinate work against exact main SHA, avoid overlapping branches, and distinguish integrated, test-only and release-validated evidence. See [developer guide](docs/DEVELOPER_GUIDE_V3.md).
+
 ## Required validation
 
 Run the checks relevant to the change. The normal baseline is:

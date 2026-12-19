@@ -13,6 +13,14 @@ Current guardrails:
 - active release/readiness CI must identify v3.0.0;
 - PulseDAG has no previously deployed network; no legacy network compatibility is required.
 
+## Start here
+
+- [Technical whitepaper draft](WHITEPAPER_DRAFT.md) — architecture, economics, evidence and open decisions; not a released specification.
+- [Developer guide](DEVELOPER_GUIDE_V3.md) — locked builds, focused offline checks and review handoff.
+- [Native operator quickstart](runbooks/V3_OPERATOR_QUICKSTART.md) — staged preparation and post-GO procedure.
+- [Native wallet guide](WALLET_GUIDE_V3.md) — hybrid authorization and custody boundaries.
+- [Release preparation packet](release/PUBLIC_TESTNET_RELEASE_PACKET.md) — pending exact artifacts, identity and announcement; no GO.
+
 ## First-network authority
 
 - [`FIRST_NETWORK_BASELINE.md`](FIRST_NETWORK_BASELINE.md)
@@ -20,6 +28,8 @@ Current guardrails:
 - [`runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md`](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md)
 
 ## Current v3.0.0 authority
+
+The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting and pre-maturity reserve checks (#1752, #1759, #1764, #1766, #1769, #1770). These do not establish production monetary authority. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
 
 - [`ROADMAP_V3_0_0.md`](ROADMAP_V3_0_0.md)
 - [`ROADMAP_V3_0_LONG_LIVED_CORE.md`](ROADMAP_V3_0_LONG_LIVED_CORE.md)
@@ -35,11 +45,14 @@ Transaction/header v2 documents remain protocol-component specifications inside 
 
 - [`INSTALL_BINARIES.md`](INSTALL_BINARIES.md)
 
-- [`RUNBOOK.md`](RUNBOOK.md)
+- [Runbook index](runbooks/INDEX.md)
+- [`RUNBOOK.md`](RUNBOOK.md) — historical prototype command examples
 - [`API_V1.md`](API_V1.md)
 - [`PUBLIC_SAFE_RPC.md`](PUBLIC_SAFE_RPC.md)
-- [`POW_SPEC_FINAL.md`](POW_SPEC_FINAL.md)
-- [`POW_CURRENT_PATH.md`](POW_CURRENT_PATH.md)
+- [`POW_PULSEHASH_SELECTION_REVIEW.md`](POW_PULSEHASH_SELECTION_REVIEW.md) — selected profile, exact evidence and accepted-state contract
+- [`NATIVE_POW_REPLACEMENT_PLAN.md`](NATIVE_POW_REPLACEMENT_PLAN.md) — canonical migration plan
+- [`POW_SPEC_FINAL.md`](POW_SPEC_FINAL.md) — historical v2.2.10 specification, not first-network authority
+- [`POW_CURRENT_PATH.md`](POW_CURRENT_PATH.md) — historical v2.4.0 audit guide, not current operator instructions
 
 ## Evidence and launch gates
 

@@ -1,5 +1,6 @@
 mod bootnodes;
 mod getblock;
+mod gossip_relay;
 mod inbound_admission;
 mod inbound_bounds;
 mod live_compact_relay_v1;
@@ -654,6 +655,11 @@ pub struct P2pStatus {
     /// New inbound blocks dropped because the network-wide unique-block
     /// budget for the current window was exhausted.
     pub inbound_unique_block_budget_shed_total: u64,
+    /// Gossip messages this node dropped and therefore did not forward (#1757).
+    pub gossip_relay_withheld_total: u64,
+    /// Dropped answers to GetBlock requests seen in transit, forwarded anyway
+    /// so multi-hop recovery keeps working (#1757).
+    pub gossip_relay_transit_answers_forwarded_total: u64,
     /// Dependency GetBlock registrations committed: the GetBlock was queued
     /// and the registration kept (refreshes included). A failed send counts
     /// nothing, although it still consumes a registration id.
@@ -1107,6 +1113,12 @@ struct InnerState {
     inbound_unique_block_window_started_unix: u64,
     inbound_unique_block_window_count: usize,
     inbound_unique_block_budget_shed_total: u64,
+    /// GetBlock requests seen in transit, answerable once each (#1757).
+    transit_getblocks: gossip_relay::TransitGetBlocks,
+    /// Set by dispatch when it dropped an answer to a transit request.
+    gossip_relay_transit_answer: bool,
+    gossip_relay_withheld_total: u64,
+    gossip_relay_transit_answers_forwarded_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -1505,11 +1517,11 @@ impl P2pHandle for MemoryP2pHandle {
             .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
         let tx_id = message_id_for_tx(tx);
         if !should_relay_outbound_tx(&mut inner, &tx_id, now_unix()) {
-            inner.last_drop_reason = Some("duplicate_tx_outbound".into());
+            note_drop_reason(&mut inner, "duplicate_tx_outbound".into());
             return Ok(());
         }
         if !admit_tx_relay_under_budget(&mut inner, &tx_id, tx.fee, now_unix()) {
-            inner.last_drop_reason = Some("tx_budget_suppressed".into());
+            note_drop_reason(&mut inner, "tx_budget_suppressed".into());
             return Ok(());
         }
         record_outbound_tx_relay(&mut inner, &tx_id, now_unix());
@@ -1532,7 +1544,7 @@ impl P2pHandle for MemoryP2pHandle {
             .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
         let block_id = message_id_for_block(block);
         if !should_relay_outbound_block(&mut inner, &block_id, now_unix()) {
-            inner.last_drop_reason = Some("duplicate_block_outbound".into());
+            note_drop_reason(&mut inner, "duplicate_block_outbound".into());
             return Ok(());
         }
         inner.known_block_hashes.insert(block.hash.clone());
@@ -2063,6 +2075,9 @@ impl P2pHandle for MemoryP2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -3407,7 +3422,7 @@ fn record_prepared_block_publish_v1(
 fn queue_backpressure_reject(state: &mut InnerState, reason: &str) -> bool {
     if state.queued_messages >= OUTBOUND_QUEUE_SOFT_CAP {
         state.queue_backpressure_drops = state.queue_backpressure_drops.saturating_add(1);
-        state.last_drop_reason = Some(reason.to_string());
+        note_drop_reason(state, reason.to_string());
         return true;
     }
     false
@@ -4584,6 +4599,76 @@ fn classify_block_data_correlation(
     }
 }
 
+/// Record why this node dropped something. On the swarm task this also marks
+/// the gossip message being dispatched as dropped, so it is not forwarded
+/// (#1757); the mark is thread-local, so a drop another task records at the
+/// same time (an outbound broadcast) cannot affect this message's verdict.
+fn note_drop_reason(state: &mut InnerState, reason: String) {
+    state.last_drop_reason = Some(reason);
+    gossip_relay::note_dispatch_drop();
+}
+
+/// A dropped BlockData that answers a GetBlock seen in transit is still
+/// forwarded, once per request (#1757).
+fn note_transit_answer(state: &mut InnerState, key: Option<&gossip_relay::TransitGetBlock>) {
+    if key.is_some_and(|key| state.transit_getblocks.take(key, now_unix())) {
+        state.gossip_relay_transit_answer = true;
+    }
+}
+
+/// What dispatch did with one gossip message, used to decide whether
+/// gossipsub may forward it (#1757). Dispatch runs synchronously on the swarm
+/// task; every drop it records sets a thread-local mark, which other tasks
+/// (outbound broadcasts) cannot touch. The shed and rate-limit counters are
+/// only ever advanced by inbound dispatch.
+struct GossipDispatchMarks {
+    shed_total: u64,
+    rate_limited_total: u64,
+}
+
+impl GossipDispatchMarks {
+    fn take(inner: &Arc<Mutex<InnerState>>) -> Self {
+        gossip_relay::reset_dispatch_drop();
+        let Ok(mut guard) = inner.lock() else {
+            return Self {
+                shed_total: u64::MAX,
+                rate_limited_total: u64::MAX,
+            };
+        };
+        guard.gossip_relay_transit_answer = false;
+        Self {
+            shed_total: guard.inbound_unique_block_budget_shed_total,
+            rate_limited_total: guard.peer_message_rate_limited_count,
+        }
+    }
+
+    /// Forward what this node kept, and answers to transit requests even
+    /// when it dropped them. Anything else it shed, rate-limited, refused at
+    /// a full inbound queue or dropped is ignored: not forwarded, and the
+    /// sender is not penalised by gossipsub, since shedding is local.
+    fn relay_verdict(self, inner: &Arc<Mutex<InnerState>>) -> gossipsub::MessageAcceptance {
+        let marked = gossip_relay::take_dispatch_drop();
+        let Ok(mut guard) = inner.lock() else {
+            return gossipsub::MessageAcceptance::Ignore;
+        };
+        let dropped = marked
+            || guard.inbound_unique_block_budget_shed_total != self.shed_total
+            || guard.peer_message_rate_limited_count != self.rate_limited_total;
+        let transit_answer = std::mem::take(&mut guard.gossip_relay_transit_answer);
+        if !dropped {
+            gossipsub::MessageAcceptance::Accept
+        } else if transit_answer {
+            guard.gossip_relay_transit_answers_forwarded_total = guard
+                .gossip_relay_transit_answers_forwarded_total
+                .saturating_add(1);
+            gossipsub::MessageAcceptance::Accept
+        } else {
+            guard.gossip_relay_withheld_total = guard.gossip_relay_withheld_total.saturating_add(1);
+            gossipsub::MessageAcceptance::Ignore
+        }
+    }
+}
+
 /// Count a response that cannot complete its request and record the drop.
 fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
     match correlation {
@@ -4603,7 +4688,7 @@ fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCo
                 state.unknown_request_response_total.saturating_add(1);
         }
     }
-    state.last_drop_reason = Some("uncorrelated_block_data_response".into());
+    note_drop_reason(state, "uncorrelated_block_data_response".into());
 }
 
 /// Record an inbound block rejected before queueing and penalise its sender.
@@ -4617,7 +4702,7 @@ fn record_invalid_inbound_block(
     };
     guard.blocks_received = guard.blocks_received.saturating_add(1);
     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
-    guard.last_drop_reason = Some(drop_reason);
+    note_drop_reason(&mut guard, drop_reason);
     if let Some(peer) = source_peer {
         score_peer_message_outcome(
             &mut guard,
@@ -4831,7 +4916,7 @@ fn inbound_queue_admits_block(guard: &mut InnerState, block: &Block) -> bool {
         return true;
     }
     account.note_shed(weight);
-    guard.last_drop_reason = Some("inbound_queue_full".into());
+    note_drop_reason(guard, "inbound_queue_full".into());
     false
 }
 
@@ -5109,7 +5194,7 @@ fn dispatch_network_message_with_transport_peer(
         if let Ok(mut guard) = inner.lock() {
             guard.inbound_oversized_rejected_total =
                 guard.inbound_oversized_rejected_total.saturating_add(1);
-            guard.last_drop_reason = Some("oversized_for_message_kind".into());
+            note_drop_reason(&mut guard, "oversized_for_message_kind".into());
             if let Some(peer) = source_peer.or(transport_peer) {
                 score_peer_message_outcome(
                     &mut guard,
@@ -5136,7 +5221,7 @@ fn dispatch_network_message_with_transport_peer(
         Err(_) => {
             if let Ok(mut guard) = inner.lock() {
                 guard.inbound_decode_failed += 1;
-                guard.last_drop_reason = Some("decode_failed".into());
+                note_drop_reason(&mut guard, "decode_failed".into());
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
                         &mut guard,
@@ -5169,7 +5254,7 @@ fn dispatch_network_message_with_transport_peer(
             msg_kind,
             requested_blockdata,
         ) {
-            guard.last_drop_reason = Some("peer_inbound_rate_limited".into());
+            note_drop_reason(&mut guard, "peer_inbound_rate_limited".into());
             refresh_connected_peers_from_health(&mut guard);
             persist_peer_state_if_configured(&guard);
             return;
@@ -5185,7 +5270,7 @@ fn dispatch_network_message_with_transport_peer(
             msg_kind,
             requested_blockdata,
         ) {
-            guard.last_drop_reason = Some("transport_peer_inbound_rate_limited".into());
+            note_drop_reason(&mut guard, "transport_peer_inbound_rate_limited".into());
             refresh_connected_peers_from_health(&mut guard);
             persist_peer_state_if_configured(&guard);
             return;
@@ -5200,7 +5285,10 @@ fn dispatch_network_message_with_transport_peer(
         &msg,
     ) {
         if let Ok(mut guard) = inner.lock() {
-            guard.last_drop_reason = Some("direct_getblock_legacy_gossip_ingress_rejected".into());
+            note_drop_reason(
+                &mut guard,
+                "direct_getblock_legacy_gossip_ingress_rejected".into(),
+            );
         }
         return;
     }
@@ -5213,7 +5301,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_tx".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_tx".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5231,7 +5319,7 @@ fn dispatch_network_message_with_transport_peer(
                 if let Ok(mut guard) = inner.lock() {
                     guard.tx_inbound_received = guard.tx_inbound_received.saturating_add(1);
                     guard.tx_inbound_invalid = guard.tx_inbound_invalid.saturating_add(1);
-                    guard.last_drop_reason = Some("tx_message_too_large".into());
+                    note_drop_reason(&mut guard, "tx_message_too_large".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5250,7 +5338,7 @@ fn dispatch_network_message_with_transport_peer(
                 guard.tx_inbound_received = guard.tx_inbound_received.saturating_add(1);
                 if !admit_inbound_tx_rate(&mut guard, now_unix()) {
                     guard.tx_inbound_invalid = guard.tx_inbound_invalid.saturating_add(1);
-                    guard.last_drop_reason = Some("tx_inbound_rate_limited".into());
+                    note_drop_reason(&mut guard, "tx_inbound_rate_limited".into());
                     return;
                 }
                 if !mark_inbound_tx_seen(
@@ -5262,7 +5350,7 @@ fn dispatch_network_message_with_transport_peer(
                 ) {
                     guard.inbound_duplicates_suppressed += 1;
                     guard.tx_inbound_duplicate = guard.tx_inbound_duplicate.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_tx".into());
+                    note_drop_reason(&mut guard, "duplicate_tx".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5284,7 +5372,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5326,7 +5414,7 @@ fn dispatch_network_message_with_transport_peer(
                     guard.inbound_duplicates_suppressed += 1;
                     guard.duplicate_blocks_received =
                         guard.duplicate_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_block".into());
+                    note_drop_reason(&mut guard, "duplicate_block".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5351,7 +5439,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_announce".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_announce".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5368,7 +5456,7 @@ fn dispatch_network_message_with_transport_peer(
             if !validate_block_announcement_hash(&hash) {
                 if let Ok(mut guard) = inner.lock() {
                     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("invalid_block_announce_hash".into());
+                    note_drop_reason(&mut guard, "invalid_block_announce_hash".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5388,7 +5476,7 @@ fn dispatch_network_message_with_transport_peer(
                     guard.inbound_duplicates_suppressed += 1;
                     guard.duplicate_blocks_received =
                         guard.duplicate_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_block_announce".into());
+                    note_drop_reason(&mut guard, "duplicate_block_announce".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5408,7 +5496,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_inv_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_inv_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5433,7 +5521,7 @@ fn dispatch_network_message_with_transport_peer(
                 guard.inbound_messages += 1;
                 guard.last_message_kind = Some("inv-block".into());
                 if oversized {
-                    guard.last_drop_reason = Some("inv_block_oversized_capped".into());
+                    note_drop_reason(&mut guard, "inv_block_oversized_capped".into());
                 }
                 for hash in capped_hashes {
                     let id = format!("block-inv:{}", hash);
@@ -5450,7 +5538,7 @@ fn dispatch_network_message_with_transport_peer(
                         continue;
                     }
                     if requested.len() >= MAX_INV_BLOCK_REQUEST_FANOUT {
-                        guard.last_drop_reason = Some("inv_block_request_fanout_capped".into());
+                        note_drop_reason(&mut guard, "inv_block_request_fanout_capped".into());
                         continue;
                     }
                     if mark_inbound_block_seen(
@@ -5502,7 +5590,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5557,7 +5645,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5595,7 +5683,7 @@ fn dispatch_network_message_with_transport_peer(
                     {
                         guard.invalid_blocks_received =
                             guard.invalid_blocks_received.saturating_add(1);
-                        guard.last_drop_reason = Some("invalid_header_hash".into());
+                        note_drop_reason(&mut guard, "invalid_header_hash".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5638,7 +5726,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_tips".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_tips".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5688,7 +5776,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_tips".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_tips".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5735,7 +5823,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("protocol_sync_decode_failed".into());
+                        note_drop_reason(&mut guard, "protocol_sync_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5768,7 +5856,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("fast_sync_decode_failed".into());
+                        note_drop_reason(&mut guard, "fast_sync_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5801,7 +5889,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("compact_relay_decode_failed".into());
+                        note_drop_reason(&mut guard, "compact_relay_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5828,7 +5916,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_block_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_block_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5855,7 +5943,7 @@ fn dispatch_network_message_with_transport_peer(
                     .saturating_add(hashes.len() as u64);
                 guard.last_message_kind = Some("get-block-headers".into());
                 if oversized {
-                    guard.last_drop_reason = Some("get_block_headers_oversized_capped".into());
+                    note_drop_reason(&mut guard, "get_block_headers_oversized_capped".into());
                 }
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
@@ -5872,7 +5960,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5902,7 +5990,7 @@ fn dispatch_network_message_with_transport_peer(
                     .saturating_add(headers.len() as u64);
                 guard.last_message_kind = Some("block-headers".into());
                 if oversized {
-                    guard.last_drop_reason = Some("block_headers_oversized_capped".into());
+                    note_drop_reason(&mut guard, "block_headers_oversized_capped".into());
                 }
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
@@ -5926,7 +6014,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5949,6 +6037,16 @@ fn dispatch_network_message_with_transport_peer(
                         &mut guard,
                         peer,
                         PeerMessageOutcome::ValidRelay,
+                        now_unix(),
+                    );
+                }
+            }
+            if requested_peer_id.is_none() && validate_block_announcement_hash(&hash) {
+                // A broadcast request: any node may answer, and the answer can
+                // cross this node on its way back (#1757).
+                if let Ok(mut guard) = inner.lock() {
+                    guard.transit_getblocks.record(
+                        gossip_relay::TransitGetBlock::Hash(hash.clone()),
                         now_unix(),
                     );
                 }
@@ -5976,6 +6074,19 @@ fn dispatch_network_message_with_transport_peer(
                         .or_default() += 1;
                 }
                 let _ = inbound_tx.send(InboundEvent::GetBlock { hash, request_id });
+            } else if let (Some(request_id), Some(responder), Ok(mut guard)) =
+                (request_id, requested_peer_id, inner.lock())
+            {
+                // Addressed to another peer: its answer may come back through
+                // this node, which must then forward it (#1757).
+                guard.transit_getblocks.record(
+                    gossip_relay::TransitGetBlock::RequestId {
+                        request_id,
+                        hash,
+                        responder,
+                    },
+                    now_unix(),
+                );
             }
         }
         NetworkMessage::BlockData {
@@ -5987,7 +6098,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_data".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_data".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -6011,6 +6122,27 @@ fn dispatch_network_message_with_transport_peer(
                     return;
                 }
                 let id = message_id_for_block(&block);
+                // The transit request this answer may belong to (#1757).
+                // A peer-addressed answer must be one the requester accepts:
+                // from the requested responder, with the requested hash.
+                let transit_key = match (&request_id, &request_hash) {
+                    (Some(request_id), Some(hash)) if hash == &block.hash => {
+                        source_peer.map(|responder| gossip_relay::TransitGetBlock::RequestId {
+                            request_id: request_id.clone(),
+                            hash: hash.clone(),
+                            responder: responder.to_string(),
+                        })
+                    }
+                    (Some(_), _) => None,
+                    (None, Some(hash)) if hash == &block.hash => {
+                        Some(gossip_relay::TransitGetBlock::Hash(hash.clone()))
+                    }
+                    _ => None,
+                }
+                // Only content bound to its hash may consume a transit
+                // request: a forged body would use up the single answer and
+                // block the genuine one.
+                .filter(|_| inbound_block_content_is_bound(&block, &chain_id));
                 // Set when this answer is delivered only because of a generic
                 // registration while the ordinary budget was exhausted.
                 let mut exempt_saturated_delivery = false;
@@ -6023,6 +6155,7 @@ fn dispatch_network_message_with_transport_peer(
                     if !inbound_block_recently_seen(&guard, &id, now_unix())
                         && !inbound_queue_admits_block(&mut guard, &block)
                     {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
                         return;
                     }
                     let mut correlated_request = false;
@@ -6036,6 +6169,9 @@ fn dispatch_network_message_with_transport_peer(
                         );
                         if correlation != BlockDataCorrelation::Matches {
                             note_uncorrelated_block_data(&mut guard, correlation);
+                            if correlation == BlockDataCorrelation::UnknownRequest {
+                                note_transit_answer(&mut guard, transit_key.as_ref());
+                            }
                             return;
                         }
                         if let Some(outstanding) =
@@ -6073,6 +6209,7 @@ fn dispatch_network_message_with_transport_peer(
                         && !inbound_block_recently_seen(&guard, &id, now)
                         && !admit_inbound_unique_block(&mut guard, now)
                     {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
                         return;
                     }
                     if requested_generic {
@@ -6095,7 +6232,10 @@ fn dispatch_network_message_with_transport_peer(
                             guard.duplicate_blocks_received.saturating_add(1);
                         if !correlated_request {
                             guard.inbound_duplicates_suppressed += 1;
-                            guard.last_drop_reason = Some("duplicate_block_data".into());
+                            note_drop_reason(&mut guard, "duplicate_block_data".into());
+                            // Having the block ourselves does not mean the
+                            // requester downstream got it.
+                            note_transit_answer(&mut guard, transit_key.as_ref());
                             return;
                         }
                     }
@@ -6124,6 +6264,12 @@ fn dispatch_network_message_with_transport_peer(
                         block,
                     })
                     .is_ok();
+                if !delivered {
+                    // The admission check above raced with other senders.
+                    if let Ok(mut guard) = inner.lock() {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
+                    }
+                }
                 if delivered && exempt_saturated_delivery {
                     if let Ok(mut guard) = inner.lock() {
                         guard.generic_getblock_exempt_saturated_deliveries_total = guard
@@ -6933,6 +7079,9 @@ const _: () =
 pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
+    // Hold every message until this node has dispatched it, so a message it
+    // sheds or drops is not forwarded to its other peers (#1757).
+    builder.validate_messages();
     builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
     builder
         .build()
@@ -7684,12 +7833,13 @@ async fn run_libp2p_real_runtime(
                             );
                         }
                     }
-                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) => {
+                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })) => {
                         // Keep two identities distinct: message.source is the original author used
                         // for anti-spam/reputation accounting, while propagation_source is the
                         // authenticated direct neighbour used for Protocol-v2 session authorization.
                         let source_peer = message.source.as_ref().map(|peer| peer.to_string());
                         let transport_peer = propagation_source.to_string();
+                        let marks = GossipDispatchMarks::take(&inner);
                         dispatch_network_message_with_transport_peer(
                             &cfg.chain_id,
                             &message.data,
@@ -7697,6 +7847,13 @@ async fn run_libp2p_real_runtime(
                             Some(transport_peer.as_str()),
                             &inner,
                             &inbound_tx,
+                        );
+                        // Every held message must be reported, or gossipsub keeps it.
+                        let acceptance = marks.relay_verdict(&inner);
+                        let _ = swarm.behaviour_mut().gossipsub.report_message_validation_result(
+                            &message_id,
+                            &propagation_source,
+                            acceptance,
                         );
                     }
                     SwarmEvent::Behaviour(PulseBehaviourEvent::Ping(event)) => {
@@ -8483,11 +8640,11 @@ impl P2pHandle for Libp2pHandle {
                 .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
             let tx_id = message_id_for_tx(tx);
             if !should_relay_outbound_tx(&mut inner, &tx_id, now_unix()) {
-                inner.last_drop_reason = Some("duplicate_tx_outbound".into());
+                note_drop_reason(&mut inner, "duplicate_tx_outbound".into());
                 return Ok(());
             }
             if !admit_tx_relay_under_budget(&mut inner, &tx_id, tx.fee, now_unix()) {
-                inner.last_drop_reason = Some("tx_budget_suppressed".into());
+                note_drop_reason(&mut inner, "tx_budget_suppressed".into());
                 return Ok(());
             }
             if queue_backpressure_reject(&mut inner, "outbound_queue_backpressure_tx") {
@@ -8521,7 +8678,7 @@ impl P2pHandle for Libp2pHandle {
                 relay_now.saturating_sub(last_seen) <= BLOCK_OUTBOUND_DEDUP_WINDOW_SECS
             });
             if !should_relay_outbound_block(&mut inner, &block_id, relay_now) {
-                inner.last_drop_reason = Some("duplicate_block_outbound".into());
+                note_drop_reason(&mut inner, "duplicate_block_outbound".into());
                 return Ok(());
             }
 
@@ -9161,6 +9318,9 @@ impl P2pHandle for Libp2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -12006,6 +12166,407 @@ mod inventory_tests {
             block: block.clone(),
         })
         .expect("serialize block")
+    }
+
+    fn relay_verdict_for(
+        inner: &Arc<Mutex<InnerState>>,
+        inbound_tx: &InboundSender,
+        wire: &[u8],
+        peer: &str,
+    ) -> gossipsub::MessageAcceptance {
+        let marks = GossipDispatchMarks::take(inner);
+        dispatch_network_message("testnet", wire, Some(peer), inner, inbound_tx);
+        marks.relay_verdict(inner)
+    }
+
+    fn accepted(verdict: gossipsub::MessageAcceptance) -> bool {
+        matches!(verdict, gossipsub::MessageAcceptance::Accept)
+    }
+
+    fn get_block_wire(hash: &str, request_id: Option<&str>, to: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::GetBlock {
+            chain_id: "testnet".into(),
+            hash: hash.into(),
+            request_id: request_id.map(str::to_string),
+            requesting_peer_id: None,
+            requested_peer_id: to.map(str::to_string),
+            request_kind: Some("generic".into()),
+        })
+        .expect("serialize get block")
+    }
+
+    /// A block whose hash and transaction bodies are bound to its content.
+    fn bound_block(tag: u64, transactions: Vec<Transaction>) -> Block {
+        let header = pulsedag_core::types::BlockHeader {
+            version: 1,
+            parents: vec!["11".repeat(32)],
+            timestamp: 1_700_000_000 + tag,
+            difficulty: 1,
+            nonce: tag,
+            merkle_root: compute_merkle_root(&transactions),
+            state_root: "22".repeat(32),
+            blue_score: 1,
+            height: 1,
+        };
+        Block {
+            hash: protocol_block_hash(&header, "testnet").expect("protocol hash"),
+            header,
+            transactions,
+        }
+    }
+
+    fn bound_tx(fee: u64) -> Transaction {
+        let mut tx = sample_tx("");
+        tx.fee = fee;
+        tx.txid = compute_txid(&tx);
+        tx
+    }
+
+    fn block_data_wire(block: &Block, request_id: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: request_id.map(str::to_string),
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize block data")
+    }
+
+    #[test]
+    fn gossipsub_holds_messages_until_dispatch_reports_them() {
+        assert!(pulsedag_gossipsub_config().validate_messages());
+    }
+
+    #[test]
+    fn gossip_relay_forwards_kept_blocks_and_withholds_shed_ones() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().last_drop_reason = Some("older".into());
+
+        let kept = new_block_wire(&sample_block("relay-kept"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &kept,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_ok());
+        // Telemetry keeps the last real drop reason across a kept message.
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("older")
+        );
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let shed = new_block_wire(&sample_block("relay-shed"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &shed,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_err());
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // Undecodable input is dropped and never forwarded either.
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            b"not json",
+            "peer-a"
+        )));
+        assert_eq!(inner.lock().unwrap().gossip_relay_withheld_total, 2);
+    }
+
+    fn plain_tx(txid: &str) -> Transaction {
+        Transaction {
+            txid: txid.into(),
+            version: 1,
+            inputs: vec![],
+            outputs: vec![],
+            fee: 10,
+            nonce: 1,
+        }
+    }
+
+    fn new_tx_wire(txid: &str) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::NewTransaction {
+            chain_id: "testnet".into(),
+            transaction: plain_tx(txid),
+        })
+        .expect("serialize tx")
+    }
+
+    #[test]
+    fn a_drop_recorded_by_another_task_does_not_withhold_a_kept_message() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let marks = GossipDispatchMarks::take(&inner);
+        dispatch_network_message(
+            "testnet",
+            &new_block_wire(&sample_block("kept-while-broadcasting")),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        // An outbound broadcast on another thread records its own drop while
+        // this message is between dispatch and verdict (Codex review).
+        let other = Arc::clone(&inner);
+        std::thread::spawn(move || {
+            note_drop_reason(
+                &mut other.lock().unwrap(),
+                "duplicate_block_outbound".into(),
+            );
+        })
+        .join()
+        .unwrap();
+        assert!(accepted(marks.relay_verdict(&inner)));
+    }
+
+    #[test]
+    fn a_message_refused_at_a_full_inbound_queue_is_not_forwarded() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let kept = new_tx_wire("tx-kept");
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &kept,
+            "peer-a"
+        )));
+        let mut filled = 0;
+        while inbound_tx
+            .send(InboundEvent::Transaction(plain_tx(&format!(
+                "fill-{filled}"
+            ))))
+            .is_ok()
+        {
+            filled += 1;
+            assert!(filled < 1_000_000, "inbound queue never filled");
+        }
+        let shed = new_tx_wire("tx-shed");
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &shed,
+            "peer-a"
+        )));
+    }
+
+    #[test]
+    fn a_dropped_answer_to_a_transit_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        // n1 asks the holder for P; the request crosses this node.
+        let parent = bound_block(1, vec![bound_tx(3)]);
+        let request = get_block_wire(&parent.hash, Some("req-1"), Some("holder"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        // Saturated: this node sheds blocks, and the answer is not its own.
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        // A forged body with genuine transaction IDs passes the shape check
+        // but must not use up the single answer.
+        let mut forged = parent.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "holder"
+        )));
+        // Another genuine block for the same request ID cannot use it either.
+        let other = block_data_wire(&bound_block(2, vec![]), Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &other,
+            "holder"
+        )));
+        // Nor can answers the requester would reject: from another responder,
+        // or without the requested hash in the envelope.
+        let wrong_responder = block_data_wire(&parent, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &wrong_responder,
+            "intruder"
+        )));
+        let no_request_hash = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(parent.clone()),
+            request_id: Some("req-1".into()),
+            request_hash: None,
+        })
+        .expect("serialize block data");
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &no_request_hash,
+            "holder"
+        )));
+
+        let answer = block_data_wire(&parent, Some("req-1"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("uncorrelated_block_data_response")
+        );
+        // One answer per request: a later copy is withheld.
+        let copy = block_data_wire(&parent, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+        // An answer to a request nobody sent through here is withheld.
+        let stray = block_data_wire(&bound_block(3, vec![]), Some("never-seen"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &stray,
+            "holder"
+        )));
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
+        assert_eq!(guard.gossip_relay_withheld_total, 6);
+    }
+
+    #[test]
+    fn an_answer_for_a_block_this_node_already_has_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "relay".into();
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let wanted = bound_block(6, vec![bound_tx(7)]);
+        let announced = new_block_wire(&wanted);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &announced,
+            "peer-a"
+        )));
+        let request = get_block_wire(&wanted.hash, None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("duplicate_block_data")
+        );
+        let copy = block_data_wire(&wanted, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+    }
+
+    #[test]
+    fn a_shed_answer_to_a_broadcast_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let wanted = bound_block(4, vec![bound_tx(5)]);
+        let request = get_block_wire(&wanted.hash, None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let mut forged = wanted.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "peer-x"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // A later copy, and unrequested generic BlockData, are withheld.
+        let copy = block_data_wire(&wanted, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+        let unrequested = block_data_wire(&bound_block(5, vec![]), None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &unrequested,
+            "peer-b"
+        )));
+    }
+
+    #[test]
+    fn a_request_addressed_to_this_node_opens_no_transit_answer() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let mine = bound_block(6, vec![]);
+        let request = get_block_wire(&mine.hash, Some("req-mine"), Some("victim"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let answer = block_data_wire(&mine, Some("req-mine"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
     }
 
     #[test]

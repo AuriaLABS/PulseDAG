@@ -3,6 +3,10 @@ name = "pulsedag-crypto"
 version.workspace = true
 edition = "2021"
 
+[features]
+# Opt-in study surface, forwarded only so tests can reach its signed payload.
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
+
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
 ed25519-dalek = { version = "=3.0.0", features = ["rand_core"] }

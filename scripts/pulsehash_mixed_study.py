@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from native_v3_kheavyhash_oracle import canonical_header
+from native_v3_header_hash_oracle import canonical_material as canonical_header
 from pulsehash_fork_study import START, TICK, algorithm_digest, credit, shake24
 from pulsehash_identity_study import FIXTURES, commitment, config_bytes, genesis, lp
 from pulsehash_pq13_study import retarget, target
@@ -67,7 +67,7 @@ def configuration(p, opening, divisor=2):
     return CONFIG + config_bytes(K) + rules + bytes([p]) + bytes.fromhex(opening)
 
 
-def keypair(directory, ed, pq):
+def keypair(directory, ed, pq, *, test_entropy=None):
     # Deliberately public, deterministic test seeds. Never load a user's keys.
     def openssl(*args):
         return subprocess.check_output(["openssl", *args])
@@ -83,7 +83,8 @@ def keypair(directory, ed, pq):
         path = directory / "message"
         path.write_bytes(message)
         args = ["pkeyutl", "-sign", "-rawin", "-in", path, "-keyform", "DER", "-inkey"]
-        pair = [openssl(*args, keys[0]), openssl(*args, keys[1], "-pkeyopt", "deterministic:1")]
+        mode = "deterministic:1" if test_entropy is None else "hextest-entropy:" + test_entropy.hex()
+        pair = [openssl(*args, keys[0]), openssl(*args, keys[1], "-pkeyopt", mode)]
         if list(map(len, pair)) != [64, 3309]:
             raise ValueError("unexpected signature sizes")
         return pair
@@ -129,7 +130,7 @@ def witness_root(ids):
                + inner.hex().encode()).hex()
 
 
-def order_digest(chain, ids, spine, parents, past, blue):
+def order_digest(chain, ids, spine, parents, past, blue, *, rows=None):
     # Infer sides from first inclusion in a spine ancestor set, independently
     # of the Rust bridge's per-merge role lists.
     remaining = set(past[spine[-1]])
@@ -145,6 +146,8 @@ def order_digest(chain, ids, spine, parents, past, blue):
         j = min(ready, key=slots.get)
         anchor, role, name = slots[j]
         stream.update(le(len(name)) + name.encode() + le(anchor) + bytes([role]))
+        if rows is not None and j != 0:
+            rows.append((j, name, ("MergeBlue", "MergeRed", "Selected")[role]))
         remaining.remove(j)
     return stream.hexdigest()
 
@@ -166,7 +169,7 @@ def layout(i):
     return front[i-1] if i <= len(front) else ([i-1], 2*(i-4))
 
 
-def run(control, p, keys=None, pins=None, conflict=False, divisor=2):
+def run(control, p, keys=None, pins=None, conflict=False, divisor=2, *, orders=None):
     if keys:
         public, _ = keys[0]
         owner = hashlib.sha3_256(b"PulseDAG:pq-address:v1" + lp(public[0]) + lp(public[1])).digest()
@@ -269,8 +272,14 @@ def run(control, p, keys=None, pins=None, conflict=False, divisor=2):
             blocks.append(dict(chain_id=chain, hash=ids[i], header=h, transactions=txs))
     if blues[32] != set(range(33)) - {7, 8} or headers[32]["blue_score"] != 30:
         raise ValueError("wrong blue past")
-    prefix = order_digest(chain, ids, paths[16], parent_sets, ancestors, blues[16])
-    order = order_digest(chain, ids, paths[32], parent_sets, ancestors, blues[32])
+    # The optional accounting diagnostic consumes the exact non-genesis rows
+    # used by the two pinned digests, in canonical order rather than file order.
+    if orders is not None:
+        orders[16], orders[32] = [], []
+    prefix = order_digest(chain, ids, paths[16], parent_sets, ancestors, blues[16],
+                          rows=None if orders is None else orders[16])
+    order = order_digest(chain, ids, paths[32], parent_sets, ancestors, blues[32],
+                         rows=None if orders is None else orders[32])
     if keys:
         data = json.dumps(blocks[:16], separators=(",", ":")).encode()
         snapshot = sha(data).hex()

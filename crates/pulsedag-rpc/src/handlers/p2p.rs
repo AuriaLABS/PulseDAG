@@ -636,6 +636,14 @@ pub async fn get_p2p_status<S: RpcStateLike>(
                 "inbound_unique_block_budget_shed_total".into(),
                 serde_json::json!(status.inbound_unique_block_budget_shed_total),
             );
+            payload.insert(
+                "gossip_relay_withheld_total".into(),
+                serde_json::json!(status.gossip_relay_withheld_total),
+            );
+            payload.insert(
+                "gossip_relay_transit_answers_forwarded_total".into(),
+                serde_json::json!(status.gossip_relay_transit_answers_forwarded_total),
+            );
             for (key, value) in [
                 (
                     "generic_getblock_registrations_committed_total",

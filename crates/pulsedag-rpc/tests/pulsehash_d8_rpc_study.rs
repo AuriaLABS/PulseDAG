@@ -316,3 +316,54 @@ async fn pulsehash_d8_multiparent_rpc_study() {
     assert_eq!(metadata.blue_score, 3);
     assert_eq!(metadata.merge_blues, [sibling_id.to_owned()]);
 }
+
+/// Exercise the same competing solutions as the daemon's disposable writer.
+/// The HTTP study checks shares only. The writer serializes the two commits.
+#[tokio::test]
+async fn pulsehash_d8_two_miner_lanes_match_the_atomic_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"
+    ))
+    .unwrap();
+    let chain = fixture["chain"].as_str().unwrap();
+    let base = fixture["base"].as_array().unwrap();
+    let headers = base
+        .iter()
+        .map(|block| serde_json::from_value(block["header"].clone()).unwrap())
+        .collect();
+    let history = PulseHashD8RpcHistory::from_headers(
+        chain,
+        fixture["root"].as_str().unwrap(),
+        fixture["pins"][0]["tip"].as_str().unwrap(),
+        serde_json::from_value(fixture["genesis"].clone()).unwrap(),
+        headers,
+    )
+    .unwrap();
+    let candidates = &fixture["successors"];
+    let draft = serde_json::from_value(candidates[0]["header"].clone()).unwrap();
+    let current = Work {
+        chain_id: chain.to_owned(),
+        header: history.build_template(draft).unwrap(),
+    };
+    let router = Router::new()
+        .route("/study/template", get(template))
+        .route("/study/submit", post(submit))
+        .with_state(Arc::new(Study { history, current }));
+    let response = router
+        .clone()
+        .oneshot(Request::get("/study/template").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let mut work: Work = serde_json::from_slice(&bytes).unwrap();
+    let profile = CpuProfile::new(chain).unwrap();
+    let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
+    for (index, lane) in [1, 0].into_iter().enumerate() {
+        let partition = ProtocolNoncePartition::new(lane, 3, 16).unwrap();
+        work.header.nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+        let id = compute_block_hash_v3(&work.header, chain).unwrap();
+        assert_eq!(candidates[index]["hash"], id);
+        assert_eq!(submit_status(&router, &work).await, StatusCode::NO_CONTENT);
+    }
+}

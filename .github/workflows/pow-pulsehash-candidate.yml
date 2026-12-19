@@ -10,10 +10,20 @@ on:
       - "apps/pulsedagd/src/main.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/legacy_boundaries.rs"
+      - "apps/pulsedagd/tests/pulsehash_atomic_d8/loopback.rs"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
+      - "scripts/test_pulsehash_d8_loopback.py"
+      - "scripts/pulsehash_d8_atomic.py"
+      - "scripts/pulsehash_d8_pair.py"
+      - "scripts/pulsehash_d8_red_clocks.py"
       - "apps/pulsedag-miner/Cargo.toml"
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
@@ -51,18 +61,36 @@ on:
       - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs"
+      - "scripts/pulsehash_d8_k32.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pulsehash_replay.rs"
-      - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study.rs"
+      - "crates/pulsedag-storage/src/pulsehash_rocksdb_study/hybrid.rs"
+      - "crates/pulsedag-storage/Cargo.toml"
+      - "crates/pulsedag-storage/src/native_envelope_v3.rs"
+      - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
+      - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "scripts/test_pulsehash_rocksdb.py"
+      - "scripts/pulsehash_rocksdb_accounting.py"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
+      - "scripts/pulsehash_d8_maturity.py"
+      - "scripts/pulsehash_k32_settlement.py"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash/maturity.rs"
+      - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
+      - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
+      - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
-      - "scripts/native_v3_kheavyhash_oracle.py"
+      - "scripts/native_v3_header_hash_oracle.py"
+      - "docs/fixtures/native_v3_header_hash_vectors.json"
       - ".github/workflows/pow-pulsehash-candidate.yml"
   workflow_dispatch:
 
@@ -105,6 +133,26 @@ jobs:
             --bits-self-test docs/fixtures/pulsehash_v1_1_bits_vectors.json \
             | tee ci-evidence/pulsehash/oracle.txt
 
+      - name: Regenerate PulseHash vectors without the legacy oracle
+        run: |
+          set -euo pipefail
+          python3 scripts/native_v3_header_hash_oracle.py --self-test docs/fixtures/native_v3_header_hash_vectors.json
+          study=$(mktemp -d)
+          trap 'rm -rf "$study"' EXIT
+          mkdir -p "$study/scripts" "$study/docs/fixtures"
+          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py "$study/scripts/"
+          cp docs/fixtures/pulsehash_v1_1_* "$study/docs/fixtures/"
+          (
+            cd "$study"
+            python3 -ES scripts/pulsehash_v1_1_oracle.py --generate-consensus consensus.json
+            python3 -ES scripts/pulsehash_v1_1_oracle.py --generate-bits bits.json
+            cmp consensus.json docs/fixtures/pulsehash_v1_1_consensus_vectors.json
+            cmp bits.json docs/fixtures/pulsehash_v1_1_bits_vectors.json
+            python3 -ES scripts/pulsehash_identity_study.py
+            python3 -ES scripts/pulsehash_fork_study.py
+            python3 -ES scripts/pulsehash_mixed_study.py
+            python3 -ES scripts/pulsehash_d8_k32.py
+          )
       - name: Matrix-free diagnostic vectors
         run: |
           set -euo pipefail
@@ -140,6 +188,108 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-core --lib pow_pulsehash_v1 2>&1 | tee ci-evidence/pulsehash/rust-tests.txt
+          python3 -O scripts/pulsehash_d8_k32.py | tee ci-evidence/pulsehash/k32.txt
+          grep -Fq '::k32::d8_k32_matches_independent_header_and_order_vectors ... ok' ci-evidence/pulsehash/rust-tests.txt
+          grep -Fq '::k32::d8_k32_checks_red_proof_score_target_ancestry_and_parent_limit ... ok' ci-evidence/pulsehash/rust-tests.txt
+
+      - name: Selected PulseHash header verifier
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib pow_v3::tests::pulsehash_selected_ \
+            2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
+          grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
+
+      - name: K=32 eligible settlement and legacy work rejection
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_K32_EXCHANGE="$scratch/settlement.json"
+          log=ci-evidence/pulsehash/k32-settlement.txt
+          reject=pow_v3::tests::dedicated_d8_studies_reject_legacy_work_even_when_both_digests_pass
+          cargo test --locked -p pulsedag-core --lib "$reject" -- --exact 2>&1 | tee "$log"
+          grep -Fxq "test $reject ... ok" "$log"
+          python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
+          sha256sum "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
+          check=native_gd08_hybrid_ordinary_trial_v3::pulsehash::settlement_tests::k32_zero_issuance_through_signed_spend
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$check" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $check ... ok" "$log"
+          disk=pulsehash_history_disk::maturity::tests::k32_settlement_survives_atomic_reopen
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$disk" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $disk ... ok" "$log"
+
+      - name: D=8 zero-issuance multiparent replay
+        run: |
+          set -euo pipefail
+          test_name=pulsehash_d8_pre_maturity_requires_zero_genesis_and_all_branch_roots
+          log=ci-evidence/pulsehash/zero-genesis.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
+          grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+
+      - name: D=8 red eligibility at matched target work
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_RED_CLOCK_EXCHANGE="$scratch/clocks.json"
+          log=ci-evidence/pulsehash/red-clocks.txt
+          python3 scripts/pulsehash_d8_red_clocks.py "$PULSEDAG_RED_CLOCK_EXCHANGE" | tee "$log"
+          case_name=native_gd08_hybrid_ordinary_trial_v3::pulsehash::matched_work_red_clocks
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$case_name" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
+
+      - name: D=8 zero-issuance fork through the first mature spend
+        run: |
+          set -euo pipefail
+          test_name=pulsehash_d8_first_mature_hybrid_spend
+          log=ci-evidence/pulsehash/first-maturity.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$test_name" 2>&1 | tee "$log"
+          grep -Fxq "test native_gd08_hybrid_ordinary_trial_v3::tests::${test_name} ... ok" "$log"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          export PULSEDAG_MATURITY_EXCHANGE="$scratch/mature.json"
+          python3 scripts/pulsehash_d8_maturity.py --exchange "$PULSEDAG_MATURITY_EXCHANGE" | tee -a "$log"
+          case_name=pulsehash_history_disk::maturity::tests::first_mature_spend_survives_atomic_reopen
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$case_name" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
+
+          export PULSEDAG_PAIR_SOURCE="$PULSEDAG_MATURITY_EXCHANGE"
+          export PULSEDAG_PAIR_CASES="$scratch/pairs.json"
+          python3 -O scripts/pulsehash_d8_pair.py "$PULSEDAG_PAIR_SOURCE" "$PULSEDAG_PAIR_CASES" | tee -a "$log"
+          pair=pulsehash_history_disk::maturity::tests::two_position_replacement
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$pair" \
+            -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $pair ... ok" "$log"
+
+      - name: PulseHash hybrid storage frames
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib pulsehash_frame_ 2>&1 | tee ci-evidence/pulsehash/hybrid-frames.txt
+          for name in \
+            pulsehash_frame_checks_identity_commitments_and_bounds \
+            pulsehash_frame_encoder_enforces_json_byte_limit \
+            pulsehash_frame_rejects_old_work_without_fallback \
+            pulsehash_frame_rejects_structural_but_unauthorized_spend; do
+            grep -Fxq "test native_envelope_v3::pulsehash::tests::$name ... ok" \
+              ci-evidence/pulsehash/hybrid-frames.txt
+          done
+
+      - name: Replay signed D=8 storage frames on ARM64
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/rocksdb-arm.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee "$log"
+          test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
+          test "$(grep -c '^PASS D8 Rust/Python history=' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_REPORT ' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_CLAIM ' "$log")" -eq 192
+          test "$(grep -c '^PASS D8 rewards history=' "$log")" -eq 8
+          grep -Fxq 'PASS D8 rewards rejected claim, beneficiary, outpoint, ordinal, maturity and supply mutations' "$log"
+          grep -Fxq 'PASS D8 Rust report rejected order, digest, fee and exclusion mutations' "$log"
+          grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
 
       - name: Wallet D=8 wire and identity replay
         run: |
@@ -162,6 +312,16 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
           grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
             ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: Competing D=8 jobs and one synchronous generation
+        run: |
+          set -euo pipefail
+          python3 scripts/pulsehash_d8_atomic.py
+          log=ci-evidence/pulsehash/atomic-d8.txt
+          cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
+          grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"
+          grep -Fxq 'test pulsehash_d8_recovery_across_sync ... ok' "$log"
+          grep -Fxq 'test legacy_boundaries::dedicated_d8_identities_exclude_legacy_work_at_nine_boundaries ... ok' "$log"
 
       - name: Accepted-generation snapshot consistency
         run: |
@@ -192,6 +352,24 @@ jobs:
           set -euo pipefail
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test pulsehash_d8_rpc_study \
             2>&1 | tee ci-evidence/pulsehash/rpc-study.txt
+          grep -Fxq 'test pulsehash_d8_two_miner_lanes_match_the_atomic_fixture ... ok' ci-evidence/pulsehash/rpc-study.txt
+
+      - name: Loopback D=8 CPU miner to synchronous RocksDB recovery
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/loopback-d8.txt
+          python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
+          grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
+          for profile in k3 k32; do
+            grep -Exq "PASS D8 stream $profile two jobs one issuer retarget 207e5c90 durable tip [0-9a-f]{64}" "$log"
+          done
+          for score in 7201 7202; do
+            for profile in k3 k32; do
+              grep -Exq "PASS D8 journal job $profile $score history and order [0-9a-f]{64}" "$log"
+            done
+            grep -Exq "PASS D8 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
+            grep -Exq "PASS D8 K=32 maturity loopback $score durable tip [0-9a-f]{64}" "$log"
+          done
 
       - name: Release benchmark (informational)
         run: |
@@ -231,7 +409,16 @@ jobs:
           set -euo pipefail
           mkdir -p ci-evidence/pulsehash
           git rev-parse HEAD | tee ci-evidence/pulsehash/rocksdb-sha.txt
-          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee ci-evidence/pulsehash/rocksdb.txt
+          log=ci-evidence/pulsehash/rocksdb.txt
+          python3 scripts/test_pulsehash_rocksdb.py 2>&1 | tee "$log"
+          test "$(grep -c '^PASS D8 accounting history=' "$log")" -eq 4
+          test "$(grep -c '^PASS D8 Rust/Python history=' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_REPORT ' "$log")" -eq 4
+          test "$(grep -c '^GD08_D8_CLAIM ' "$log")" -eq 192
+          test "$(grep -c '^PASS D8 rewards history=' "$log")" -eq 8
+          grep -Fxq 'PASS D8 rewards rejected claim, beneficiary, outpoint, ordinal, maturity and supply mutations' "$log"
+          grep -Fxq 'PASS D8 Rust report rejected order, digest, fee and exclusion mutations' "$log"
+          grep -Fxq 'PASS D8 accounting rejected fee, root, order and role mutations' "$log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

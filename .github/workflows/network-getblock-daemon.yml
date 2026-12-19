@@ -1,0 +1,91 @@
+name: Network / GetBlock daemon (NO GO)
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/network-getblock-daemon.yml
+      - apps/pulsedagd/src/direct_getblock_authority.rs
+      - apps/pulsedagd/src/main.rs
+      - configs/public-testnet/node.env.template
+      - crates/pulsedag-p2p/src/getblock.rs
+      - crates/pulsedag-p2p/src/lib.rs
+      - crates/pulsedag-p2p/src/sync_state.rs
+      - scripts/check_getblock_no_activation.py
+      - scripts/run_getblock_tests.sh
+      - scripts/tests/test_getblock_ci.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  real-noise-daemon-accepted-response-lane:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify the candidate and reject activation
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
+          python3 scripts/check_getblock_no_activation.py --self-test
+          python3 scripts/check_getblock_no_activation.py
+          bash scripts/tests/test_getblock_ci.sh
+
+      - name: Check accepted-only daemon authority and response delivery
+        run: |
+          set -euo pipefail
+          grep -Fq 'mod direct_getblock_authority;' apps/pulsedagd/src/main.rs
+          grep -Fq 'accepted_chain.dag.blocks.get(requested_hash)' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'DirectGetBlockAuthorityDecisionV1::RejectChainDomain' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'DirectGetBlockAuthorityDecisionV1::RejectNoncanonicalHash' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'prepare_authenticated_direct_getblock_snapshot_v1(' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'DirectGetBlockAcceptedSnapshotV1::from_accepted_chain(' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'lookup_accepted_direct_getblock_v1(' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'InvalidLocalTicket' apps/pulsedagd/src/direct_getblock_authority.rs
+          grep -Fq 'AuthenticatedDirectGetBlockRequest' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'DirectGetBlockLibp2pResponseChannelsV1::new' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.respond_from_accepted_snapshot(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq '.send_response(channel, bytes)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_response_channels.peer_disconnected(&peer_id)' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'direct_getblock_response_channels.expire(' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'prepare_authenticated_direct_getblock_snapshot_v1(' apps/pulsedagd/src/main.rs
+
+      - name: Pin Rust 1.91.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.91.0'
+          components: rustfmt
+
+      - name: Check formatting and locked targets
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo check --locked -p pulsedagd --all-targets
+          cargo check --locked -p pulsedag-p2p -p pulsedagd --all-targets
+
+      - name: Run all daemon GetBlock regressions
+        run: bash scripts/run_getblock_tests.sh daemon
+
+      - name: Require unchanged dependencies
+        run: git diff --exit-code -- Cargo.lock
+
+      - name: Keep candidate SHA, toolchain and daemon test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: getblock-daemon-${{ github.run_id }}
+          path: ci-evidence/getblock-daemon/
+          if-no-files-found: error

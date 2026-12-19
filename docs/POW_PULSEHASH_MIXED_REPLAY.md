@@ -83,6 +83,50 @@ checked. State reconstruction starts from the external opening and needs the ful
 prefix. No arbitrary DAG ordering, snapshot-only restore, pruning, RocksDB, P2P,
 production trust anchor, launch authority or general post-quantum security follows.
 
+## Red eligibility with matched target work
+
+The [clock comparison](../scripts/pulsehash_d8_red_clocks.py) uses the
+empty genesis of the D=8 atomic study, K=3 and claim-only bodies. First it
+varies the number of siblings from 1 through 31 and joins each group. Up
+to four siblings are blue. Width five reproduces the original six bodies.
+
+The next four DAGs each contain 32 blocks after genesis. The first four
+layers contain 4, 4, 4 and 2 blocks. Eighteen single children follow.
+By default each block references the entire preceding layer. At a split
+layer each child references only its corresponding parent. This changes
+the edges while preserving every height, timestamp and target. The first
+four intervals are 500 ms each and the rest are 250 ms each. The last
+target is `0x202e6684` after D=8 adjustment.
+
+| Split layers | Red blocks | Eligible positions | Issued atoms, selected and blue | Issued atoms, all |
+| --- | ---: | ---: | ---: | ---: |
+| None | 0 | 32 | 11,721,500,713 | 11,721,500,713 |
+| 2 | 4 | 28 | 10,256,313,124 | 11,721,500,713 |
+| 3 | 4 | 28 | 10,256,313,124 | 11,721,500,713 |
+| 2 and 3 | 6 | 26 | 9,523,719,330 | 11,721,500,713 |
+
+Each graph sums to 1,571,409,951,762,441,756,056 Q64 units of target
+work across all non-genesis headers. Credited blue work varies. Counting
+all positions makes issuance invariant to the edges here, but allows a red
+block to advance the clock. Counting selected and blue positions removes
+that credit and makes issuance depend on connectivity. All atoms remain
+reserved. These synthetic timestamps do not measure arrival rates, elapsed
+mining time or energy. Red spend eligibility, fees, finality and the clock
+remain separate policy decisions.
+
+Run the Python generator and the exact Rust test from the repository root.
+Rust replays the headers in both input orders, validates the bodies and
+checks the order digest, red IDs, blue work, reserves and both schedules.
+
+```sh
+scratch=$(mktemp -d)
+export PULSEDAG_RED_CLOCK_EXCHANGE="$scratch/clocks.json"
+python3 scripts/pulsehash_d8_red_clocks.py "$PULSEDAG_RED_CLOCK_EXCHANGE"
+cargo test --locked -p pulsedag-core --features pulsehash-study --lib \
+  native_gd08_hybrid_ordinary_trial_v3::pulsehash::matched_work_red_clocks \
+  -- --ignored --exact
+```
+
 ## Reproduction
 
 The [Python program](../scripts/pulsehash_mixed_study.py) needs only the standard

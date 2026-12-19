@@ -466,34 +466,39 @@ async fn known_block_reconciliation<S: RpcStateLike>(
     submit_id: &str,
     job: Option<&JobObservation>,
     incoming_candidate_fingerprint: &str,
-) -> Option<Value> {
+) -> Result<Option<Value>, pulsedag_core::errors::PulseError> {
     let chain_handle = state.chain();
     let chain = chain_handle.read().await;
-    let stored_block = chain.dag.blocks.get(&req.block.hash)?;
+    // Check the trusted local chain before acknowledging known blocks, reading
+    // cached results or forwarding a fresh submission, even without an identity.
+    pulsedag_core::pow_protocol::check_seconds_pow_chain(&chain.chain_id)?;
+    let Some(stored_block) = chain.dag.blocks.get(&req.block.hash) else {
+        return Ok(None);
+    };
     let stored_candidate_fingerprint = match candidate_fingerprint(stored_block) {
         Ok(fingerprint) => fingerprint,
         Err(_) => {
             drop(chain);
-            return Some(candidate_identity_mismatch_data(
+            return Ok(Some(candidate_identity_mismatch_data(
                 req,
                 external_template_id,
                 submit_id,
                 job,
-            ));
+            )));
         }
     };
     if stored_candidate_fingerprint != incoming_candidate_fingerprint {
         drop(chain);
-        return Some(candidate_identity_mismatch_data(
+        return Ok(Some(candidate_identity_mismatch_data(
             req,
             external_template_id,
             submit_id,
             job,
-        ));
+        )));
     }
     let selected_tip = pulsedag_core::preferred_tip_hash(&chain);
     drop(chain);
-    Some(decorate_submit_data(
+    Ok(Some(decorate_submit_data(
         json!({
             "accepted": true,
             "reason": "accepted_reconciled",
@@ -521,7 +526,7 @@ async fn known_block_reconciliation<S: RpcStateLike>(
         submit_id,
         job,
         true,
-    ))
+    )))
 }
 
 pub async fn post_mining_submit<S: RpcStateLike>(
@@ -570,7 +575,7 @@ pub async fn post_mining_submit<S: RpcStateLike>(
         }
     };
 
-    if let Some(reconciled) = known_block_reconciliation(
+    match known_block_reconciliation(
         &state,
         &req,
         external_template_id.as_deref(),
@@ -580,7 +585,9 @@ pub async fn post_mining_submit<S: RpcStateLike>(
     )
     .await
     {
-        return Json(ApiResponse::ok(reconciled));
+        Ok(Some(reconciled)) => return Json(ApiResponse::ok(reconciled)),
+        Ok(None) => {}
+        Err(error) => return Json(ApiResponse::err("PROTOCOL_MISMATCH", error.to_string())),
     }
 
     if let Some((mut cached, exact_candidate)) =

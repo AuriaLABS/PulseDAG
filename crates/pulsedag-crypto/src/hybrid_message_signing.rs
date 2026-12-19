@@ -7,8 +7,9 @@
 //! - the domain is a **closed enum**, never caller-supplied bytes, so this API can
 //!   neither sign arbitrary bytes nor produce a transaction or reward signature;
 //! - the signed message is `u32 BE len(domain) || domain || payload`. Every v3
-//!   transaction preimage starts with `u32 LE 28 || "PulseDAG:unsigned-tx:v3:bin1"`,
-//!   so the first four bytes alone separate the two families;
+//!   transaction signature message (PQ-04 D9) starts with
+//!   `u32 LE 32 || "PulseDAG:tx-sig:v3:bin1:sha3-512"`, so the first four bytes
+//!   alone separate the two families (`tests/hybrid_domain_separation.rs`);
 //! - signing reuses the transaction signer core: hedged ML-DSA-65 with fresh OS
 //!   randomness (refused if the RNG fails), RFC 8032 Ed25519, empty FIPS context
 //!   and sign-then-verify against the stated public-key envelope.

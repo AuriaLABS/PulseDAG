@@ -949,6 +949,34 @@ mod tests {
     }
 
     #[test]
+    fn v3_tag_is_rejected_before_cuda_launch() {
+        let h = header(pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3, 1);
+        let launcher = Arc::new(FakeLauncher::failing("unexpected CUDA call"));
+        let backend = CudaMiningBackend::with_launcher(test_config(0, 1), launcher.clone());
+        let expected = build_protocol_pow_work(&h, 1, None).unwrap_err();
+        let err = backend.mine_header(h, 1, 1, 1).unwrap_err();
+        assert_eq!(err.to_string(), expected.to_string());
+        assert!(launcher.calls().is_empty());
+    }
+
+    #[test]
+    fn pulsehash_reservations_stop_cuda_before_launch() {
+        let mut identity = activated_identity();
+        identity.chain_id = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.into();
+        let launcher = Arc::new(FakeLauncher::failing("unexpected CUDA call"));
+        let backend = CudaMiningBackend::with_launcher(test_config(0, 1), launcher.clone());
+        let result = backend.mine_header_for_protocol(
+            header(BLOCK_HEADER_VERSION_V2, 1),
+            1,
+            1,
+            1,
+            &identity,
+        );
+        assert!(launcher.calls().is_empty());
+        assert!(result.unwrap_err().to_string().contains("PulseHash"));
+    }
+
+    #[test]
     fn activated_v2_uses_canonical_protocol_pow_work() {
         let target_bits = 1;
         let header = header(BLOCK_HEADER_VERSION_V2, target_bits);

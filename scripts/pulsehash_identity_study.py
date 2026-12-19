@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pulsehash_v1_1_oracle as oracle
-from native_v3_kheavyhash_oracle import canonical_header
+from native_v3_header_hash_oracle import canonical_material as canonical_header
 
 FIXTURES = Path(__file__).resolve().parents[1] / "docs" / "fixtures"
 PROFILE = FIXTURES / "pulsehash_v1_1_study_spec.txt"

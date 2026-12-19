@@ -104,7 +104,7 @@ pub(super) fn unmark_refused_inventory(state: &mut InnerState, hashes: &[PulseHa
         }
         state.inv_hashes_requested = state.inv_hashes_requested.saturating_sub(1);
     }
-    state.last_drop_reason = Some("inv_block_queue_full".into());
+    note_drop_reason(state, "inv_block_queue_full".into());
 }
 
 pub(super) fn mark_inbound_id_seen(state: &mut InnerState, id: String, now: u64) -> bool {
@@ -199,7 +199,7 @@ pub(super) fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bo
     state.inbound_unique_block_budget_shed_total = state
         .inbound_unique_block_budget_shed_total
         .saturating_add(1);
-    state.last_drop_reason = Some("inbound_unique_block_budget_exhausted".into());
+    note_drop_reason(state, "inbound_unique_block_budget_exhausted".into());
     false
 }
 

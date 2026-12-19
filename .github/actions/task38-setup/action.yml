@@ -1,0 +1,35 @@
+name: Prepare GPU contracts
+description: Verify the exact clean candidate and prepare the requested Rust checks.
+inputs:
+  rust:
+    description: Install Rust 1.91.0 with Clippy and rustfmt
+    default: "true"
+  cache:
+    description: Cache Rust dependencies
+    default: "true"
+  format:
+    description: Check workspace formatting
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Verify exact candidate and clean checkout
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+        test -z "$(git status --porcelain)"
+        echo "task38_candidate_sha=$CANDIDATE_SHA"
+    - name: Install Rust
+      if: inputs.rust == 'true'
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.91.0
+        components: rustfmt, clippy
+    - name: Cache Cargo
+      if: inputs.rust == 'true' && inputs.cache == 'true'
+      uses: Swatinem/rust-cache@v2
+    - name: Workspace format contract
+      if: inputs.rust == 'true' && inputs.format == 'true'
+      shell: bash
+      run: cargo fmt --all -- --check

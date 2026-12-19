@@ -38,6 +38,8 @@ pub use native_accepted_disk_v3::{
     NativeV3AcceptedDiskRowV1, NativeV3AcceptedRocksDbReadOnlyV1, NativeV3AcceptedSnapshotV1,
     NativeV3IndependentJournalV1,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use native_envelope_v3::pulsehash::PulseHashHybridEnvelopeFrame;
 pub use native_envelope_v3::{
     NativeV3EnvelopeRestoreRecordV1, MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES,
     NATIVE_V3_ENVELOPE_RESTORE_RECORD_VERSION,
@@ -64,6 +66,10 @@ pub use protocol_identity::{
 pub use protocol_runtime_v2::{
     ActivatedV2P2pRuntimeRecordV1, ACTIVATED_V2_P2P_RUNTIME_RECORD_FORMAT_VERSION,
     ACTIVATED_V2_P2P_RUNTIME_STORAGE_KEY,
+};
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::maturity::{
+    PulseHashMaturityJob, PulseHashMaturityJournal, PulseHashNonceError,
 };
 #[cfg(feature = "pulsehash-study")]
 pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};

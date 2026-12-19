@@ -70,7 +70,8 @@ def canonical_material(header: dict, chain_id: str, include_nonce: bool) -> byte
     if not all(hex_root(parent) for parent in parents):
         raise InvalidHeader("noncanonical parent")
     if any(a >= b for a, b in zip(parents, parents[1:])):
-        raise InvalidHeader("nonascending or duplicate parents")
+        # Keep the pinned PulseHash parent-order rejection diagnostic stable.
+        raise InvalidHeader("invalid canonical parents")
     height = unsigned(header["height"], 64)
     if height == 0 and parents:
         raise InvalidHeader("height-zero block has parents")
@@ -172,6 +173,12 @@ def self_test() -> None:
     rejects({**header, "timestamp_ns": 0})
     rejects({**header, "timestamp_ns": 1 << 64})
     rejects({**header, "nonce": -1})
+    for nonce in (-1, True, 1 << 64):
+        try:
+            canonical_material({**header, "nonce": nonce}, "v3", False)
+        except InvalidHeader:
+            continue
+        raise AssertionError("an invalid nonce reached nonce-free header encoding")
     rejects({**header, "parents": []})
     rejects({**header, "parents": ["44" * 32, "11" * 32]})
     rejects({**header, "parents": ["11" * 32] * 2})
