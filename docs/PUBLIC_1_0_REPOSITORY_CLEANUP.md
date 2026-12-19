@@ -60,7 +60,7 @@ All work below is in draft pull requests and remains unmerged. CI has not been r
 
 | PR | Scope | State |
 |---|---|---|
-| [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817) | Set the software release to 1.0.0, reconcile release-facing docs/tooling, and move observability assets to the 1.0.0 path while preserving protocol-sensitive chain and monetary identifiers. | Draft; 86 files changed; CI pending. |
+| [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817) | Set the software release to 1.0.0, reconcile release-facing docs/tooling, and move observability assets to the 1.0.0 path while preserving protocol-sensitive chain and monetary identifiers. | Draft; 106 files changed; CI pending. |
 | [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | Extract daemon test modules from `apps/pulsedagd/src/main.rs`. | Draft; tests not run. |
 | [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | Extract P2P tests and move memory runtime/status models into focused modules. | Draft; tests not run. |
 | [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | Extract storage tests from the main storage module. | Draft; tests not run. |
