@@ -290,7 +290,7 @@ def main() -> None:
     )
     require(
         "ops/observability/v3.0.0/metrics-inventory.json",
-        '"release_line":"v3.0.0"',
+        '"release_line":"v1.0.0"',
         '"/metrics"',
         '"/status"',
         '"/mempool"',
@@ -307,7 +307,7 @@ def main() -> None:
     )
     require(
         "ops/observability/v3.0.0/prometheus-scrape.example.yml",
-        "pulsedag-v3.0.0",
+        "pulsedag-v1.0.0",
         "network: private-testnet-v3.0.0",
         "alert-rules-operations.yml",
     )

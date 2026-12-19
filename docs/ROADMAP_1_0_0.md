@@ -9,7 +9,7 @@ This document is the active product/protocol roadmap for the `v1.0.0` candidate 
 
 The repository/version bump and v3 CI target are authorized for development. They do **not** authorize a tag, GitHub Release, public-testnet launch, mainnet launch, default high-cadence activation, PulseVM activation, or `contracts_enabled=true`.
 
-PulseDAG 1.0.0 is the software release line. Native-v3 is the initial and sole supported network protocol. PulseDAG has never deployed a public network. There are no predecessor network releases, historical balances or compatibility/migration obligations. The first network is native-v3 public testnet. Applicable prototype regressions remain useful but do not establish native acceptance. All launch evidence must be bound to the exact candidate SHA.
+PulseDAG 1.0.0 is the software release line. Native-v3 is the sole supported network protocol (initial and only). PulseDAG has never deployed a public network. There are no predecessor network releases, historical balances or compatibility/migration obligations. The first network is native-v3 public testnet. Applicable prototype regressions remain useful but do not establish native acceptance. All launch evidence must be bound to the exact candidate SHA.
 
 Physical NVIDIA/AMD acceptance is not a v1.0.0 GO prerequisite under #781/#794; production GPU claims remain separately gated.
 

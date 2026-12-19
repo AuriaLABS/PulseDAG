@@ -118,7 +118,7 @@ def function_slice(source: str, marker: str) -> str:
 
 def validate_inventory(validation: Validation, inventory: dict[str, Any]) -> set[str]:
     validation.require(inventory.get("schema_version") == 2, "inventory schema version is 2")
-    validation.require(inventory.get("release_line") == "v3.0.0", "inventory release line is v3.0.0")
+    validation.require(inventory.get("release_line") == "v1.0.0", "inventory release line is v1.0.0")
 
     endpoint_specs = inventory.get("endpoints", {})
     metrics = inventory.get("metrics", [])
@@ -193,7 +193,7 @@ def validate_dashboard(validation: Validation, allowed_metrics: set[str]) -> Non
     dashboard = load_json(DASHBOARD)
     panels = dashboard.get("panels", [])
     validation.require(dashboard.get("uid") == "pulsedag-v300-ops", "dashboard UID is v3.0 versioned")
-    validation.require("v3.0.0" in dashboard.get("tags", []), "dashboard carries v3.0.0 tag")
+    validation.require("v1.0.0" in dashboard.get("tags", []), "dashboard carries v1.0.0 tag")
     validation.require("public-safe" in dashboard.get("tags", []), "dashboard carries public-safe tag")
     validation.require(len(panels) >= 15, "dashboard includes at least 15 panels")
     validate_metric_references(
@@ -247,7 +247,7 @@ def validate_prometheus(validation: Validation) -> None:
     validation.require("metrics_path: /metrics" in body, "Prometheus scrapes the exporter metrics path")
     validation.require("alert-rules.yml" in body, "Prometheus loads the versioned alert rules")
     validation.require("alert-rules-operations.yml" in body, "Prometheus loads operations alerts")
-    validation.require("pulsedag-v3.0.0-host" in body and ":9100" in body, "Prometheus includes host exporter job")
+    validation.require("pulsedag-v1.0.0-host" in body and ":9100" in body, "Prometheus includes host exporter job")
     validation.require("private-testnet-v3.0.0" in body, "Prometheus labels the v3.0.0 private rehearsal network")
     validation.require("example.invalid" in body, "Prometheus example uses deliberately non-routable placeholders")
 
@@ -264,7 +264,7 @@ def validate_public_safe_routes(validation: Validation) -> None:
 def validate_exporter(validation: Validation) -> None:
     source = EXPORTER.read_text(encoding="utf-8")
     validation.require("SUPPORTED_RELEASE_LINES" in source, "exporter has an explicit release-line allowlist")
-    validation.require('SUPPORTED_RELEASE_LINES = {"v3.0.0"}' in source, "exporter accepts only v3.0.0 inventory identity")
+    validation.require('SUPPORTED_RELEASE_LINES = {"v1.0.0"}' in source, "exporter accepts only v1.0.0 inventory identity")
 
 
 def validate_files(validation: Validation) -> None:
