@@ -25,7 +25,7 @@ pub const K32_SETTLEMENT_CHAIN: &str =
 // Dedicated D=8 identities, in fixture order. The historical adapter must
 // fail closed for these even when the study feature is absent. This list
 // grants no authority to activate a chain or select a replacement engine.
-const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
+pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
     // K=3 zero-issuance writer and first maturity, respectively.
     "218088d310794843f6215049ccb101ccf8344984eedb62cf585601e416926e4a",
     "87d41b14c78954ef3074c5ce70ed7a23c1666156e12908d48afb905a48aebbc6",
