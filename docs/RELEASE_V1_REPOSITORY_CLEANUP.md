@@ -2,7 +2,9 @@
 
 **Owner target:** public software release 1.0.0, tagged v1.0.0. This supersedes the active repository's v3.0.0 software-version target. It does not by itself authorize a release, testnet launch, or consensus activation.
 
-**Version boundary:** software semver and internal protocol versions are separate. The native-v3 header/GHOSTDAG work can remain protocol version 3 if that is the protocol decision; it must not force the public software release to be called 3.0.0. Any protocol-version change needs its own review.
+**Protocol decision:** v3 is the sole initial public wire/network protocol. The 1.0.0 software release must not expose v1/v2 network compatibility, fallback, or a second protocol mode. This is a protocol scope decision, not a renaming exercise. Software semver remains 1.0.0; the sole protocol remains v3.
+
+**Current cutover blocker on main (49d3073):** the daemon startup selector still supports Legacy and GhostdagV1, defaults to Legacy, and rejects monetary_v3. The external miner selects LegacyV1 or ActivatedV2 PoW paths and has no production native-v3 PulseHash path. Core still declares block-header versions V1/V2/V3 and transaction versions V1/V2; documentation currently treats some v2 component formats as part of the v3 candidate. These surfaces contradict the owner’s single-v3 target. Map each consumer and format before removing it. First deliver the complete, identity-bound v3 path through daemon, miner, wallet, P2P, RPC and storage; then remove v1/v2 runtime compatibility and revise the active protocol specs. Preserve historical vectors only as offline regression evidence where they protect a documented v3 invariant; they must never be selectable by a public node or miner. Until the v3 path is integrated, do not delete the old paths from main because that would leave no working first-network protocol.
 
 ## Current repository inventory
 
