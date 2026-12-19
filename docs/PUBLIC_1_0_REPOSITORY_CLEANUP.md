@@ -2,7 +2,7 @@
 
 Status: **AUDIT COMPLETE — CLEANUP IN PROGRESS**
 
-This document tracks the repository work required to prepare PulseDAG for its first public software release, **PulseDAG 1.0**. The requested release identity is 1.0; references such as `v3` in protocol types, wire formats, or consensus records are technical identifiers and must be retained when they describe actual protocol compatibility.
+This document tracks the repository work required to prepare PulseDAG for its first public software release, **PulseDAG 1.0**. PulseDAG protocol **v3 is the initial and only protocol version for the first network**. Protocol v1 and v2 compatibility must not be supported or advertised. A `v1` or `v2` label may remain only for a distinct component-level format inside protocol v3, after its use is verified; it must not imply support for an older network protocol.
 
 ## Baseline inspected
 
@@ -20,7 +20,7 @@ The existing workspace is already split into application and crate directories. 
 ## Cleanup rules
 
 1. Preserve the current `main` history. Do not rewrite or force-push the repository to make it look newly created.
-2. Keep the public release version at 1.0.0 (`1.0` in user-facing release text). Keep a protocol version label only where code or an authoritative specification requires it.
+2. Keep the public release version at 1.0.0 (`1.0` in user-facing release text) and keep protocol v3 as the sole initial network protocol. Remove protocol v1/v2 negotiation, admission, fallback, migration, and release claims. Preserve component-level format numbers only when they are required within v3 and cannot be mistaken for supported protocol versions.
 3. Do not delete consensus, cryptographic, monetary, network, or recovery tests because they are old or have task-numbered names. First map every test to a current invariant and remove only proven duplicates, obsolete prototypes, or unsupported generated artifacts.
 4. Keep release-readiness evidence distinct from regression coverage. A historical fixture may support regression testing but must not be presented as evidence that the exact 1.0 candidate is launch-ready.
 5. Extract modules without changing behavior. Each extraction should have a narrow diff, compile/test evidence, and a rollback path before the next subsystem starts.
@@ -32,8 +32,8 @@ The existing workspace is already split into application and crate directories. 
 ### 1. Release identity and public entry points
 
 - Make `VERSION`, the Cargo workspace, README, version matrix, security policy, roadmap, release workflows, observability paths, and the version-surface audit agree on PulseDAG 1.0.
-- Search for every active `v3.0.0` release claim and classify it as a product version, protocol identifier, historical record, or stale release configuration before changing it.
-- Keep the 1.0 release target separate from testnet/mainnet GO decisions. A release number does not authorize network launch or activate disabled features.
+- Search every active `v3.0.0`, protocol v1, and protocol v2 claim. Reconcile product release identity to 1.0 and make v3 the only supported network protocol; retain v1/v2 labels only for verified component-level formats or historical records, not as protocol compatibility.
+- Keep the 1.0 product release and initial v3 protocol separate from testnet/mainnet GO decisions. A release number or protocol selection does not authorize network launch or activate disabled features.
 
 ### 2. Production module boundaries
 
@@ -45,12 +45,12 @@ Extract behavior-preserving modules, one subsystem at a time. Initial candidates
 4. RPC handlers by public API area.
 5. Miner CLI, work acquisition, verification, and device backends.
 
-For each extraction, record the old/new public surface and confirm no protocol or persistence behavior changed.
+For each extraction, record the old/new public surface and confirm the single v3 protocol and persistence behavior did not change.
 
 ### 3. Tests, fixtures, and historical material
 
-- Build a manifest with each test and fixture classified as active invariant coverage, compatibility regression, benchmark, fuzz input, launch evidence, prototype, duplicate, or generated output.
-- Remove only items with a documented disposition and no active references.
+- Build a manifest with each test and fixture classified as active v3 invariant coverage, component-format regression, benchmark, fuzz input, launch evidence, prototype, duplicate, or generated output. Identify tests that still admit, negotiate, or replay a prior network protocol.
+- Remove unsupported prior-protocol implementations and compatibility paths after confirming they have no required v3 component-format use. Remove other items only with a documented disposition and no active references.
 - Move current tests next to their owning crate/application where practical; keep script tests and reusable helpers under `scripts/tests/`.
 - Preserve independent cryptographic vectors, consensus edge cases, crash/restart tests, and adversarial P2P coverage.
 
@@ -70,6 +70,7 @@ For each extraction, record the old/new public surface and confirm no protocol o
 ## Completion gates
 
 - One canonical 1.0 product-version source and no conflicting active release claims.
+- Protocol v3 is the sole initial network protocol; no v1/v2 protocol negotiation, admission, fallback, or migration remains.
 - Application and library entrypoints are small enough to navigate; responsibilities have explicit module owners.
 - Every retained test, fixture, workflow, and evidence file has an identified purpose.
 - No active documentation points to removed scripts or stale paths.
