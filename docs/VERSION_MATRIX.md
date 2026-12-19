@@ -81,4 +81,4 @@ Presence of inactive modules does not activate them. In particular, `contracts_e
 | Integrated v3 program | #794 |
 | Compact relay / multi-node evidence | #1034 |
 | Remaining crate-graph / persistence migration | #1153 |
-| Long-lived v3 core | see `ROADMAP_V3_0_LONG_LIVED_CORE.md` |
+| Long-lived v3 core | see `ROADMAP_V1_0_LONG_LIVED_CORE.md` |

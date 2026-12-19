@@ -35,4 +35,4 @@ These steps describe acceptance requirements, not available native CLI commands.
 - Verified packages and separate testnet/mainnet key/network domains; no automatic transfer of testnet balances.
 - Exact-candidate custody and operational evidence (#1046, #1601, #1466). Public testnet coins have no monetary value.
 
-See [PQC design](POST_QUANTUM_CRYPTOGRAPHY.md), [decision register](PQ_DECISIONS.md), [pending transaction contract](WALLET_PENDING_RECONCILIATION.md), and [launch sequence](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md). Contracts remain INACTIVE.
+See [PQC design](POST_QUANTUM_CRYPTOGRAPHY.md), [decision register](PQ_DECISIONS.md), [pending transaction contract](WALLET_PENDING_RECONCILIATION.md), and [launch sequence](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md). Contracts remain INACTIVE.

@@ -56,4 +56,4 @@ Only after a new **native-v3** template and an implementation of testnet-only mo
 
 The repository validator `scripts/validate_v3_0_0_public_hardening.py` fails if a pre-GO template loses these guardrails or accidentally contains apparent credentials/private keys.
 
-See `docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md` and root `SECURITY.md`.
+See `docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md` and root `SECURITY.md`.

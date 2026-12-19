@@ -9,7 +9,7 @@ on:
       - configs/public-testnet/**
       - docs/API_V1.md
       - docs/dashboard/README.md
-      - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
+      - docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
       - docs/ROADMAP_V1_0_0.md
       - ops/observability/v1.0.0/**
@@ -27,7 +27,7 @@ on:
       - configs/public-testnet/**
       - docs/API_V1.md
       - docs/dashboard/README.md
-      - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
+      - docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
       - docs/ROADMAP_V1_0_0.md
       - ops/observability/v1.0.0/**
@@ -118,7 +118,7 @@ jobs:
             configs/public-testnet/miner.args.template \
             docs/API_V1.md \
             docs/dashboard/README.md \
-            docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md \
+            docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md \
             docs/VERSION_MATRIX.md \
             docs/ROADMAP_V1_0_0.md \
             ops/observability/v1.0.0/README.md \

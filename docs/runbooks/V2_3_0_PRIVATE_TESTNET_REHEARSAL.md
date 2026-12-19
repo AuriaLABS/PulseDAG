@@ -1,6 +1,6 @@
 # PulseDAG v2.3.0 Multi-Host Private-Testnet Rehearsal
 
-> RETIRED PROTOTYPE PROCEDURE — not first-network operator guidance. Do not run the historical deployment commands. Use [the testnet-first launch runbook](V3_0_0_TESTNET_FIRST_LAUNCH.md). This document remains temporarily for development-harness provenance only.
+> RETIRED PROTOTYPE PROCEDURE — not first-network operator guidance. Do not run the historical deployment commands. Use [the testnet-first launch runbook](V1_0_0_TESTNET_FIRST_LAUNCH.md). This document remains temporarily for development-harness provenance only.
 
 ## Purpose
 

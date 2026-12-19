@@ -30,4 +30,4 @@ Older prototype paths still referenced by CI are transitional test harnesses, no
 
 ## Safety boundary
 
-No script or passing check authorizes monetary mining, smart-contract activation, public-testnet launch or the 30-day clock. Follow the [first-network launch runbook](../docs/runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md).
+No script or passing check authorizes monetary mining, smart-contract activation, public-testnet launch or the 30-day clock. Follow the [first-network launch runbook](../docs/runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md).

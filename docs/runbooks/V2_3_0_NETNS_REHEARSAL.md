@@ -1,6 +1,6 @@
 # PulseDAG v2.3.0 Isolated-Namespace Rehearsal
 
-> RETIRED PROTOTYPE PROCEDURE. The old live workflow is removed. Do not use this document to deploy a private network. Current first-network policy: [testnet-first launch](V3_0_0_TESTNET_FIRST_LAUNCH.md).
+> RETIRED PROTOTYPE PROCEDURE. The old live workflow is removed. Do not use this document to deploy a private network. Current first-network policy: [testnet-first launch](V1_0_0_TESTNET_FIRST_LAUNCH.md).
 
 ## Purpose
 

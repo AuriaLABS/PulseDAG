@@ -1,6 +1,6 @@
 # Public testnet checklist — T0 entry and T1 follow-up
 
-PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-candidate evidence. The [launch runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) control the decisions. There is no mandatory private live monetary rehearsal.
+PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-candidate evidence. The [launch runbook](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md) and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) control the decisions. There is no mandatory private live monetary rehearsal.
 
 ## T0 — before public testnet GO
 

@@ -57,7 +57,7 @@ check "v3 version slug == v1_0_0" test "$expected_version_slug" = "v1_0_0"
 required_files=(
   docs/VERSION_MATRIX.md
   docs/ROADMAP_V1_0_0.md
-  docs/ROADMAP_V3_0_LONG_LIVED_CORE.md
+  docs/ROADMAP_V1_0_LONG_LIVED_CORE.md
   scripts/v1_0_0_preflight_check.sh
   scripts/v3_compact_relay_5n4m_rehearsal.sh
   scripts/v3_compact_relay_multinode_evidence.py

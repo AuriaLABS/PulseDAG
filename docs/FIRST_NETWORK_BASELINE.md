@@ -4,7 +4,7 @@ PulseDAG has no previously deployed network. The first public network is native 
 
 ## Active authority
 
-- [Launch roadmap](ROADMAP_V1_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md).
+- [Launch roadmap](ROADMAP_V1_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md).
 - [Launch control #781](https://github.com/AuriaLABS/PulseDAG/issues/781), [cleanup #1524](https://github.com/AuriaLABS/PulseDAG/issues/1524).
 - Native monetary authority #1466/#1410, recovery #1465, identity #1049, public testnet #1418, bounded contract core #1333.
 
@@ -44,7 +44,7 @@ The former version-specific Codex tasks, retired PowerShell examples, and protot
 - Operations: immutable release directories, atomic activation, exclusive lifecycle lock, PID identity checks, non-shell configuration parsing, least privilege, persistent peer keys, DNS/TLS ownership, time sync, failure-domain separation, scoped fault injection, redacted incident evidence, validated storage restore and rollback. Native operator procedures must implement and verify these controls; prototype helper success is not acceptance.
 - Security: use the current exact-candidate RustSec gate and independent PoW vectors, not obsolete advisory exceptions. No hidden advisories or unsupported transitive patches; do not advertise custody, pool accounting, GPU parity or high cadence without the corresponding evidence.
 
-See [historical provenance](archive/README.md), [public RPC policy](PUBLIC_SAFE_RPC.md), [current security gate](security/V3_DEPENDENCY_SECURITY.md), [native launch gates](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and [release evidence](RELEASE_EVIDENCE.md).
+See [historical provenance](archive/README.md), [public RPC policy](PUBLIC_SAFE_RPC.md), [current security gate](security/V3_DEPENDENCY_SECURITY.md), [native launch gates](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md) and [release evidence](RELEASE_EVIDENCE.md).
 
 ## Launch boundaries
 

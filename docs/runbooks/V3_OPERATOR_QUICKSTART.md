@@ -4,7 +4,7 @@
 
 ## Stage A — safe preparation now
 
-1. Read [launch control #781](https://github.com/AuriaLABS/PulseDAG/issues/781), the [launch sequence](V3_0_0_TESTNET_FIRST_LAUNCH.md) and [role/host preparation](V3_0_0_PUBLIC_TESTNET_PREP.md).
+1. Read [launch control #781](https://github.com/AuriaLABS/PulseDAG/issues/781), the [launch sequence](V1_0_0_TESTNET_FIRST_LAUNCH.md) and [role/host preparation](V1_0_0_PUBLIC_TESTNET_PREP.md).
 2. Assign accountable seed, node, read-only RPC, monitoring and miner operators. Record backup and incident owners, host roles, capacity, UTC synchronization and recovery procedures. Leave real endpoints and keys out of Git.
 3. Verify approved release assets when available using [binary verification instructions](../INSTALL_BINARIES.md); verify checksum, provenance, source SHA, and exact artifact/manifest identity. A package smoke test is not a launch decision.
 4. Validate the planned genesis, chain ID, signing domain, config digest, bootnodes and storage/key separation offline. Require the authenticated PulseHash matrix v1.1/Q64/D=8 profile and native hybrid GD-08 authority. Shape and byte-consistency checks in the [offline identity guide](V3_PUBLIC_TESTNET_IDENTITY_DRAFT_OFFLINE.md) are not authentication or GO.

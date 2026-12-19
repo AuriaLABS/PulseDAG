@@ -39,7 +39,7 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - [Release evidence policy](docs/RELEASE_EVIDENCE.md)
 - [Public-testnet burn-in gate](docs/BURN_IN_GATE.md)
 - [First-network policy](docs/runbooks/V3_FIRST_NETWORK_NATIVE_ONLY.md)
-- [Public testnet launch procedure](docs/runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md)
+- [Public testnet launch procedure](docs/runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md)
 - [Binary installation](docs/INSTALL_BINARIES.md)
 
 ## Development

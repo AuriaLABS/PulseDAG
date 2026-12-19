@@ -15,8 +15,8 @@ INCIDENT = RUNBOOKS / "V2_3_0_INCIDENT_RESPONSE.md"
 SECURITY = RUNBOOKS / "V2_3_0_SECURITY_AND_CAPACITY.md"
 COLLECTOR = ROOT / "scripts/private_testnet/collect_incident_evidence.py"
 ALERTS = ROOT / "ops/observability/v1.0.0/alert-rules.yml"
-LAUNCH = RUNBOOKS / "V3_0_0_TESTNET_FIRST_LAUNCH.md"
-PREP = RUNBOOKS / "V3_0_0_PUBLIC_TESTNET_PREP.md"
+LAUNCH = RUNBOOKS / "V1_0_0_TESTNET_FIRST_LAUNCH.md"
+PREP = RUNBOOKS / "V1_0_0_PUBLIC_TESTNET_PREP.md"
 PATH_REFERENCE = re.compile(r"`((?:docs|scripts|ops|configs)/[A-Za-z0-9_./-]+)`")
 RUNBOOK_ANNOTATION = re.compile(r"^\s*runbook:\s*(\S+)\s*$", re.MULTILINE)
 FORBIDDEN_CLAIM = re.compile(
@@ -69,9 +69,9 @@ def validate_index(validation: Validation) -> None:
         "STAGING_UPGRADE.md",
         "STAGING_ROLLBACK.md",
         "../dashboard/README.md",
-        "V3_0_0_TESTNET_FIRST_LAUNCH.md",
+        "V1_0_0_TESTNET_FIRST_LAUNCH.md",
         "V3_FIRST_NETWORK_NATIVE_ONLY.md",
-        "V3_0_0_PUBLIC_TESTNET_PREP.md",
+        "V1_0_0_PUBLIC_TESTNET_PREP.md",
         "V3_PUBLIC_TESTNET_IDENTITY_DRAFT_OFFLINE.md",
         "NATIVE_V3_PULL_SYNC_FIRST_PUBLIC_TESTNET.md",
         "collect_incident_evidence.py",

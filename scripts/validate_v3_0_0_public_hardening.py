@@ -247,7 +247,7 @@ def main() -> None:
         "native-v3",
     )
     public_runbook = require(
-        "docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md",
+        "docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md",
         "v1.0.0",
         "PRE-GO / NOT LAUNCHED",
         "no mandatory private live network",
@@ -258,7 +258,7 @@ def main() -> None:
     )
     for path, body in (
         ("configs/public-testnet/README.md", templates_readme),
-        ("docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md", public_runbook),
+        ("docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md", public_runbook),
     ):
         for obsolete_gate in (
             "After the private burn-in",

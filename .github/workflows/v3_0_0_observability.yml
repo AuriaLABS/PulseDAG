@@ -7,7 +7,7 @@ on:
     paths:
       - ops/observability/v1.0.0/**
       - docs/dashboard/README.md
-      - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
+      - docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
       - scripts/private_testnet/runtime_metrics_exporter.py
       - scripts/validate_v3_0_0_observability.py
       - scripts/validate_observability_package.py

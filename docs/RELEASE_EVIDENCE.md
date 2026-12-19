@@ -16,7 +16,7 @@ Bind each acceptance record to the exact source/tree SHA, network identity, gene
 6. Per-archive manifests, SHA-256 checksums, provenance, install verification and independent review.
 7. Approved operator roles, bootnodes, DNS/TLS, credentials, observability, incident response, backup, rollback and reset policy.
 
-Apply the [T0/T1/M0 sequence](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md): minimum safe native implementation and local evidence before testnet GO; genuine public testnet validation after authorization; at least 30 consecutive meaningful monitored days and separate exact-candidate mainnet acceptance thereafter. No private live-network prerequisite. Bounded contract core READY is required before mainnet, but contracts remain INACTIVE throughout v1.0.0.
+Apply the [T0/T1/M0 sequence](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md): minimum safe native implementation and local evidence before testnet GO; genuine public testnet validation after authorization; at least 30 consecutive meaningful monitored days and separate exact-candidate mainnet acceptance thereafter. No private live-network prerequisite. Bounded contract core READY is required before mainnet, but contracts remain INACTIVE throughout v1.0.0.
 
 ## PulseHash and wallet evidence boundary
 
