@@ -42,6 +42,16 @@ The source audit shows the current production path is not yet a v3-only initial 
 
 These are architectural blockers for the requested initial protocol v3. Do not mark the software 1.0 candidate ready by changing version strings alone. First define the canonical v3 identity/genesis and move startup, accepted-state, P2P capabilities, wallet authorization, miner verification, persistence, and replay onto that identity. Then remove v1/v2 network selection and fallback in focused changes. Keep the chain in NO-GO until the exact v3 candidate passes its independent readiness gates.
 
+The deeper genesis/runtime pass found additional coupling that must be resolved before deleting v2 support:
+
+- `genesis_v3::init_chain_state_v3` currently creates a block with header version 2 and leaves the chain consensus mode as `Legacy`.
+- The separate zero-allocation nanosecond v3 genesis envelope is explicitly described as dormant and is not the genesis used by that initializer.
+- `network_runtime_v3.rs` drives `ActivatedV2P2pRuntime`; `mined_block_v3.rs` uses activated-v2 metadata, templates, header hashing, and transaction version 2.
+- The configured single-node profile still requires `ghostdag_v1` and the v3.0.0-era chain/network identifiers.
+
+Before editing consensus code, freeze a single initial-v3 protocol contract covering genesis bytes/hash and timestamp units, header and PoW domain, transaction/signature format, DAG ordering and monetary state, P2P capabilities, storage/replay identity, and wallet/miner behavior. Then migrate each consumer against that contract. Until the v3 genesis is the actual production startup path, earlier protocol removal would leave no valid network to launch.
+
+
 
 
 ## Cleanup rules
