@@ -31,7 +31,7 @@ Local command results must include return code and actual named-test outcomes. A
 | Custody, signing and wallet evidence | `crates/pulsedag-wallet` | #1046, #1601 |
 | Network and release identity | configs, scripts and CI | #1049, #1047, #1048 |
 
-The owner selected PulseHash matrix v1.1 / Q64 / D=8 damping, not a new network identity or production K. Use the [selected proof contract](POW_PULSEHASH_SELECTION_REVIEW.md). Do not select algorithms from peer/RPC input. Never accept KHeavyHash as a public fallback. Keep historical fixtures explicitly labeled. Required hybrid Ed25519 AND ML-DSA-65 from genesis cannot be replaced with a classical-only intermediate public writer.
+The owner [approved activation](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) of PulseHash matrix v1.1 / Q64 / D=8 damping on 2026-12-19. The runtime switch is pending. Production K and the authenticated network identity remain open. Do not select algorithms from peer/RPC input. Never accept KHeavyHash as a public fallback. Keep historical fixtures explicitly labeled. Required hybrid Ed25519 AND ML-DSA-65 from genesis cannot be replaced with a classical-only intermediate public writer.
 
 ## Focused offline checks
 
