@@ -427,6 +427,8 @@ impl InboundSender {
         let data = inbound_event_is_sheddable(&event);
         if !self.account.reserve(weight, data) {
             self.account.note_shed(weight);
+            // A gossip message refused here was shed; do not forward it.
+            crate::gossip_relay::note_dispatch_drop();
             return Err(InboundSendError::QueueFull);
         }
         self.tx.send(event).map_err(|_| {
