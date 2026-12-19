@@ -36,6 +36,27 @@ These values cannot be honestly derived from the current evidence and must not b
 
 Until items 1–3 are final, no effective chain ID or genesis hash exists for this proposal. Once they are final, compute and verify the full manifest independently, then bind items 4–6 to that same exact candidate before considering a testnet GO.
 
+## Acyclic derivation, manifest and isolation contract
+
+Follow the framing in [POW_PULSEHASH_IDENTITY_STUDY.md](POW_PULSEHASH_IDENTITY_STUDY.md), with an explicitly versioned production-testnet domain. Freeze that domain and the canonical encoder before hashing; do not silently reuse the study domain as production authority.
+
+1. Canonicalize a versioned config containing the proposed network label, exact PulseHash specification and D=8 work-rule digests, frozen GHOSTDAG/GD-08/authorization/codec rules, cadence, timestamp policy and resource bounds. Specify field order, widths, endianness and text encoding. Exclude the derived ID, final genesis hash, manifest signature and all post-genesis state.
+2. Compute the config digest from those exact canonical bytes.
+3. Serialize the unmined, zero-issuance genesis recipe under the human-readable label: frozen timestamp, canonical empty roots, no parents, zero nonce and the consensus-defined genesis score/work/height. The recipe contains neither the effective ID nor final genesis hash.
+4. Derive the effective ID as SHA-256 of the versioned domain and length-prefixed label and recipe, with the raw 32-byte PoW specification digest, work-rule digest and config digest between them. The proposed framing is the same as the study recipe: LP is a u32 little-endian length followed by bytes. Record exact preimage bytes and test vectors. The final genesis hash is never a derivation input.
+5. Rebuild the final genesis under that effective ID and hash its canonical header separately. Verify all bytes with the real v3 constructor and an independent implementation before publishing values.
+
+The next manifest version must distinguish the human-readable network label from the 64-hex effective chain ID and state which value is consumed by headers, signatures, P2P and wallets. The existing v1 draft shape gate checks field syntax and optional local byte equality only. It has no commitments for both PulseHash digests, canonical config/recipe, effective ID, or identity authority signature; a shape PASS is not genesis validation, provenance, authority, or GO. Extend it only with exact versioned fields, a locally pinned authority key, domain-separated manifest signature, independently checked genesis and verified build provenance. Never treat a self-signed manifest or local file hashes as a trust root.
+
+| Consumer | Required positive check | Isolation vector (must fail closed) |
+| --- | --- | --- |
+| Node / P2P / recovery | Trusted local manifest matches config, effective ID, genesis and proof; peer ancestry validates under it. | Foreign v1/v2, study, mainnet, wrong config/genesis, foreign checkpoint, changed signer, or peer-selected proof; reject before staging or state mutation. |
+| CPU miner / RPC | Authenticated template derives exact target from local accepted ancestry and generation. | Node/miner identity mismatch, KHeavyHash or alternate profile, wrong bits, foreign ancestry, or stale generation; refuse work/submission. |
+| Wallet | Pin identity before signing; bind chain and genesis in the required D9 Ed25519 AND ML-DSA-65 payload. | Foreign signing domain/genesis, one-field substitution, missing component, or mismatched node; reject before signing and broadcast. |
+| Application / inventory | Contracts remain disabled; bootnode keys/endpoints have separately verified ownership. | Cross-network domain substitution, reused peer identity, or DNS/TLS ownership mismatch; reject. |
+
+Add pairwise testnet/mainnet mutation vectors for chain ID, genesis, config/consensus digest, signing domain and peer identity when a later mainnet candidate exists. These are required tests, not evidence already completed.
+
 ## CPU miner integration boundary
 
 The current production miner still resolves legacy-v1 / activated-v2 PoW in `apps/pulsedag-miner/src/protocol_pow.rs`; its PulseHash CPU job helper is gated as an offline study. The CPU path must be migrated to native-v3 PulseHash and consume an authenticated, generation-bound RPC template. It must recheck the selected proof and target, reject stale generations at submission, and never fall back to KHeavyHash. The serialized GD-08 writer and daemon acceptance path must commit and publish the same validated generation before this can be called production integration.
