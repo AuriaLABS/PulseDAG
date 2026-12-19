@@ -1,6 +1,6 @@
 # PulseDAG historical archive
 
-This index locates prototype evidence in Git history, separate from the first-network v3.0.0 source tree.
+This index locates prototype evidence in Git history, separate from the PulseDAG 1.0.0 source tree for initial protocol v3.
 
 ## Preservation baseline
 

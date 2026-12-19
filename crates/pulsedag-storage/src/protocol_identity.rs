@@ -189,7 +189,7 @@ impl Storage {
         }
         if state.contracts.config.enabled {
             return Err(storage_error(
-                "v3.0.0 monetary activation requires smart-contract execution to remain inactive",
+                "PulseDAG 1.0.0 protocol-v3 monetary activation requires smart-contract execution to remain inactive",
             ));
         }
         Ok(())

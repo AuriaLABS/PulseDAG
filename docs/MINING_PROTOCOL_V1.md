@@ -1,6 +1,6 @@
 # PulseDAG external mining protocol v1
 
-PulseDAG mining protocol v1 is the stable node-to-standalone-miner surface for the v3.0.0 foundation. It intentionally covers only direct template and submit RPCs. Pool logic and Stratum are **not** part of v1; Stratum may be documented separately as future work.
+PulseDAG mining protocol v1 is the stable v1 miner RPC surface for software release 1.0.0, which uses initial network protocol v3. It intentionally covers only direct template and submit RPCs. Pool logic and Stratum are **not** part of v1; Stratum may be documented separately as future work.
 
 ## Versioning
 
