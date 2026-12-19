@@ -26,7 +26,7 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 
 ## Start here
 
-- [v1.0.0 roadmap and current engineering status](docs/ROADMAP_V3_0_0.md)
+- [v1.0.0 roadmap and current engineering status](docs/ROADMAP_V1_0_0.md)
 - [PulseHash selection and integration status](docs/POW_PULSEHASH_SELECTION_REVIEW.md)
 - [Native PoW replacement plan](docs/NATIVE_POW_REPLACEMENT_PLAN.md)
 - [Version matrix](docs/VERSION_MATRIX.md)

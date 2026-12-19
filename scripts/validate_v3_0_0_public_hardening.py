@@ -276,7 +276,7 @@ def main() -> None:
         "contracts_enabled=false",
     )
     require(
-        "docs/ROADMAP_V3_0_0.md",
+        "docs/ROADMAP_V1_0_0.md",
         "ACTIVE v1.0.0 CANDIDATE ROADMAP",
         "contracts_enabled=true",
     )

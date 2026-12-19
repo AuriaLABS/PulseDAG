@@ -4,7 +4,7 @@ PulseDAG has no previously deployed network. The first public network is native 
 
 ## Active authority
 
-- [Launch roadmap](ROADMAP_V3_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md).
+- [Launch roadmap](ROADMAP_V1_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md).
 - [Launch control #781](https://github.com/AuriaLABS/PulseDAG/issues/781), [cleanup #1524](https://github.com/AuriaLABS/PulseDAG/issues/1524).
 - Native monetary authority #1466/#1410, recovery #1465, identity #1049, public testnet #1418, bounded contract core #1333.
 

@@ -211,7 +211,7 @@ jobs:
             docs/release/ARTIFACTS.md
             docs/RELEASE_EVIDENCE.md
             docs/BURN_IN_GATE.md
-            docs/ROADMAP_V3_0_0.md
+            docs/ROADMAP_V1_0_0.md
             docs/checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md
             docs/VERSION_MATRIX.md
             docs/ROADMAP_V3_0_LONG_LIVED_CORE.md

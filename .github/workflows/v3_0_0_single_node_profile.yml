@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - configs/single-node/**
-      - docs/ROADMAP_V3_0_0.md
+      - docs/ROADMAP_V1_0_0.md
       - scripts/v3_0_0_single_node_preflight.sh
       - .github/workflows/v3_0_0_single_node_profile.yml
   workflow_dispatch:

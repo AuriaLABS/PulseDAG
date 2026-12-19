@@ -4,7 +4,7 @@ Status: **PLANNING SPEC**
 
 Date: 2026-09-16 UTC
 Parent issues: #1178, #794, #819
-Source thesis: `ROADMAP_V3_0_0.md` Task P7
+Source thesis: `ROADMAP_V1_0_0.md` Task P7
 Repos: `AuriaLABS/PulseDAG`, `AuriaLABS/pulsedag-explorer`, `AuriaLABS/PulseDAG-Desktop`
 
 Planning only. Does not add a custody wallet to the v2.4.0 node/miner candidate.

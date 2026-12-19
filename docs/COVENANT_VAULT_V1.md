@@ -5,7 +5,7 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 Date: 2026-09-15 UTC
 Parent issues: #1159, #794
 Depends on: `PULSECLOCK_V1.md`
-Source thesis: `ROADMAP_V3_0_0.md` Task P3
+Source thesis: `ROADMAP_V1_0_0.md` Task P3
 
 This document defines the first Pulse Layer covenant template. It does **not** authorize `covenants_enabled`, `contracts_enabled=true`, Task31 identity change, PulseVM, or v3 launch.
 

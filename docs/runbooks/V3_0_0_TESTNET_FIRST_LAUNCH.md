@@ -6,7 +6,7 @@ Authority: [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) (only public
 Execution: [#1418](https://github.com/AuriaLABS/PulseDAG/issues/1418).
 Integration: [#794](https://github.com/AuriaLABS/PulseDAG/issues/794).
 
-Planning baseline (2026-12-04): [revised milestones](../ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) target public testnet by 2027-03-31, conditionally, with April contingency. No change to T0, T1, M0 or explicit GO requirements.
+Planning baseline (2026-12-04): [revised milestones](../ROADMAP_V1_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) target public testnet by 2027-03-31, conditionally, with April contingency. No change to T0, T1, M0 or explicit GO requirements.
 
 ## Sequence
 

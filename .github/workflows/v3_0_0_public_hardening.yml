@@ -11,7 +11,7 @@ on:
       - docs/dashboard/README.md
       - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
-      - docs/ROADMAP_V3_0_0.md
+      - docs/ROADMAP_V1_0_0.md
       - ops/observability/v1.0.0/**
       - scripts/private_testnet/runtime_metrics_exporter.py
       - scripts/validate_v3_0_0_public_hardening.py
@@ -29,7 +29,7 @@ on:
       - docs/dashboard/README.md
       - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
-      - docs/ROADMAP_V3_0_0.md
+      - docs/ROADMAP_V1_0_0.md
       - ops/observability/v1.0.0/**
       - scripts/private_testnet/runtime_metrics_exporter.py
       - scripts/validate_v3_0_0_public_hardening.py
@@ -91,7 +91,7 @@ jobs:
           grep -Fq '`public_testnet_ready=false`' docs/VERSION_MATRIX.md
           grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
           grep -Fq '`contracts_enabled=false`' docs/VERSION_MATRIX.md
-          grep -Fq 'ACTIVE v3.0.0 CANDIDATE ROADMAP' docs/ROADMAP_V3_0_0.md
+          grep -Fq 'ACTIVE v3.0.0 CANDIDATE ROADMAP' docs/ROADMAP_V1_0_0.md
 
       - name: Record no-GO evidence
         shell: bash
@@ -120,7 +120,7 @@ jobs:
             docs/dashboard/README.md \
             docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md \
             docs/VERSION_MATRIX.md \
-            docs/ROADMAP_V3_0_0.md \
+            docs/ROADMAP_V1_0_0.md \
             ops/observability/v1.0.0/README.md \
             ops/observability/v1.0.0/metrics-inventory.json \
             ops/observability/v1.0.0/prometheus-scrape.example.yml \

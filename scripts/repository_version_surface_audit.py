@@ -155,7 +155,7 @@ def main() -> int:
     if version != "v1.0.0":
         failures.append(f"unsupported first-network candidate identity: {version}")
     require_markers(
-        Path("docs/ROADMAP_V3_0_0.md"),
+        Path("docs/ROADMAP_V1_0_0.md"),
         ["v1.0.0", "ACTIVE v1.0.0 CANDIDATE ROADMAP", "contracts_enabled=false"],
         failures,
     )

@@ -31,7 +31,7 @@ Current guardrails:
 
 The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting and pre-maturity reserve checks (#1752, #1759, #1764, #1766, #1769, #1770). The owner [approved and authorized GD-08 as the monetary authority](MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 19 December 2026. Production integration and network-bound activation remain pending. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
 
-- [`ROADMAP_V3_0_0.md`](ROADMAP_V3_0_0.md)
+- [`ROADMAP_V1_0_0.md`](ROADMAP_V1_0_0.md)
 - [`ROADMAP_V3_0_LONG_LIVED_CORE.md`](ROADMAP_V3_0_LONG_LIVED_CORE.md)
 - [`VERSION_MATRIX.md`](VERSION_MATRIX.md)
 - [`BLOCK_HEADER_V2_CANONICALIZATION.md`](BLOCK_HEADER_V2_CANONICALIZATION.md)
