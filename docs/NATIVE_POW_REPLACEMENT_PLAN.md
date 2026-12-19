@@ -4,9 +4,9 @@
 
 The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two experimental proof definitions to their identity vectors, difficulty measurements and native integration criteria.
 
-The current owner decision supersedes historical selection-pending wording in the dated research protocol below. It authorizes replacement implementation, not runtime activation or a claim that outstanding technical review is complete.
+The owner [approved activation of that profile](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. This supersedes earlier implementation-only wording for PulseHash. The runtime switch, technical review and network launch remain separate milestones. Keep the four study IDs reserved and reject legacy fallback.
 
-## Current migration checkpoint — 2026-12-18
+## Migration checkpoint — 2026-12-18
 
 [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. All 32 post-merge workflows subsequently passed. This does not switch legacy consensus callers or authorize monetary acceptance.
 

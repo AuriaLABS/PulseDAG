@@ -21,11 +21,12 @@ See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
 ## Mandatory independent native PoW — owner decision 2026-12-05
 
-[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The owner selected **PulseHash matrix v1.1, Q64 work and D=8 retarget damping** on 2026-12-16. Selection authorizes canonical replacement work, not runtime activation or completion of technical review. Claude leads the existing candidate design/reference work; ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
+[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The owner selected **PulseHash matrix v1.1, Q64 work and D=8 retarget damping** on 2026-12-16. The owner [approved activation](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. Technical review and the runtime switch remain open. Claude leads the existing candidate design/reference work; ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
 
 | Proposed checkpoint | POW-01 deliverable |
 | --- | --- |
 | 2026-12-18 | [Full-tree inventory and migration estimate](NATIVE_V3_DECISIONS_20261218.md) recorded. PulseHash selected. Nine direct native verifier calls, live wiring and residual security/economic review remain open. |
+| 2026-12-19 | **PulseHash activation approved by the owner.** Bind the exact profile to an authenticated identity, complete the single-proof migration and verify durable monetary acceptance before switching the runtime. Public GO remains separate. |
 | 2027-01-15 | Complete reference/vector evidence and measured CPU baseline review for the selected profile. |
 | 2027-02-12 | Native CPU miner/validator, GHOSTDAG work/retarget, RPC, genesis and persistence identity integration. |
 | 2027-02-26 | Regenerated exact new-PoW fixtures, security/fuzz evidence and offline native recovery/replay. |
@@ -33,7 +34,7 @@ See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 | 2027-03-26 | Independent readiness review. |
 | 2027-03-31 | Conditional public testnet target, at risk pending measured PoW integration re-estimate. |
 
-Existing mandatory hybrid authorization and monetary/persistence work continue. Necessary P2P/security and fuzz work continues in parallel (#1621–#1624); discretionary refactoring and CI consolidation yield capacity to POW-01 under the 2026-12-13 priority override. Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). No launch or activation authorized.
+Existing mandatory hybrid authorization and monetary/persistence work continue. Necessary P2P/security and fuzz work continues in parallel (#1621–#1624); discretionary refactoring and CI consolidation yield capacity to POW-01 under the 2026-12-13 priority override. Physical GPU acceptance remains separately gated; replace or retire old GPU kernels without claiming support. No unreviewed novel cryptographic primitive or unsupported ASIC/quantum-resistance claim. See [POW replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). Public launch remains subject to [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Monetary mining remains off.
 
 ## Current engineering evidence — 2026-12-18
 
