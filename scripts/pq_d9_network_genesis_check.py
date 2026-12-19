@@ -15,6 +15,7 @@ from `dilithium-py` (pure Python FIPS 204). Checks:
 Requires: pip install cryptography dilithium-py==1.5.1
 """
 import hashlib
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -25,6 +26,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dilithium_py.ml_dsa import ML_DSA_65
 
 DOMAIN = b"PulseDAG:tx-sig:v3:bin1:sha3-512"
+UNSIGNED_DOMAIN = b"PulseDAG:unsigned-tx:v3:bin1"
+NAMES = ("base", "foreign-chain", "foreign-genesis")
 DEFAULT = Path(__file__).resolve().parents[1] / "docs/fixtures/pq_d9_network_genesis_vectors.json"
 
 
@@ -32,8 +35,39 @@ def lp(b):
     return len(b).to_bytes(4, "little") + b
 
 
+def check_layout(doc):
+    """Validate the experiment itself before checking any signature."""
+    bindings = doc["bindings"]
+    named = {b["name"]: b for b in bindings}
+    if len(bindings) != len(NAMES) or set(named) != set(NAMES):
+        raise ValueError("expected exactly one binding per D9 case")
+    base, network, genesis = (named[name] for name in NAMES)
+    if not (network["chain_id"] != base["chain_id"] == genesis["chain_id"]
+            and network["genesis_hash"] == base["genesis_hash"] != genesis["genesis_hash"]):
+        raise ValueError("change only the network or only the genesis")
+    for b in bindings:
+        raw = bytes.fromhex(b["genesis_hash"])
+        if len(raw) != 32 or not any(raw) or raw.hex() != b["genesis_hash"]:
+            raise ValueError("expected a canonical nonzero 32-byte genesis")
+
+    # Counting rows alone lets a duplicate hide an omitted negative case.
+    rows = doc["matrix"]
+    expected = set(itertools.product(NAMES, repeat=3))
+    found = {(r["verify_under"], r["ed25519_from"], r["ml_dsa_65_from"]) for r in rows}
+    if len(rows) != len(expected) or found != expected:
+        raise ValueError("expected all 27 distinct D9 combinations exactly once")
+    for r in rows:
+        if not all(isinstance(r[key], bool) for key in ("ed25519_valid", "ml_dsa_65_valid", "authorized")):
+            raise ValueError("expected boolean D9 outcomes")
+
+
 def main(path):
     doc = json.loads(Path(path).read_text())
+    try:
+        check_layout(doc)
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"FAIL D9 layout: {error}")
+        return 1
     keys = doc["keys"]
     failures = 0
 
@@ -52,8 +86,7 @@ def main(path):
     by_name, bodies = {}, set()
     for b in doc["bindings"]:
         pre = bytes.fromhex(b["preimage"])
-        dom_len = int.from_bytes(pre[:4], "little")
-        prefix = pre[:4 + dom_len] + lp(b["chain_id"].encode()) + bytes.fromhex(b["genesis_hash"])
+        prefix = lp(UNSIGNED_DOMAIN) + lp(b["chain_id"].encode()) + bytes.fromhex(b["genesis_hash"])
         check(pre.startswith(prefix) and len(prefix) == b["preimage_prefix_len"],
               f"{b['name']}: preimage prefix binds chain and genesis")
         check(any(x != 0 for x in bytes.fromhex(b["genesis_hash"])), f"{b['name']}: nonzero genesis")
@@ -73,7 +106,7 @@ def main(path):
             return False
 
     rows = doc["matrix"]
-    check(len(rows) == 27, "27 matrix rows")
+    check(len(rows) == 27, "27 distinct matrix combinations")
     for r in rows:
         msg = by_name[r["verify_under"]][0]
         ed = ed_ok(msg, by_name[r["ed25519_from"]][1])
