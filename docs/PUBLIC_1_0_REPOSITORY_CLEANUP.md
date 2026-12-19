@@ -31,6 +31,18 @@ The first code-search pass found these prior-network compatibility surfaces. The
 
 This is a search-based inventory, not a proof that any one file is unreachable. The next code change must trace callers from node startup, RPC, wallet, miner, P2P, persistence, and replay before deleting a prior-network path. Add or retain tests that establish protocol-v3-only rejection and v3 behavior. Do not retain a protocol-v1/v2 compatibility suite as a reason to keep old production admission.
 
+### Active implementation mismatch found
+
+The source audit shows the current production path is not yet a v3-only initial protocol:
+
+- `crates/pulsedag-core/src/protocol.rs` defines legacy v1 and activated v2 identities. Its v3 header number is explicitly reserved, while `ProtocolActivationIdentity::activated_v2` binds v2 transaction/header formats to `ghostdag_v1`.
+- `apps/pulsedagd/src/startup_protocol.rs` defaults to `Legacy` and exposes `ghostdag_v1` selection.
+- `apps/pulsedagd/src/main.rs` restores the activated-v2 runtime on startup.
+- `crates/pulsedag-storage/src/protocol_startup_v2.rs` contains both the v2 startup path and a v3 monetary-runtime path that still uses `ProtocolActivationIdentity` and `ActivatedV2P2pRuntime`.
+
+These are architectural blockers for the requested initial protocol v3. Do not mark the software 1.0 candidate ready by changing version strings alone. First define the canonical v3 identity/genesis and move startup, accepted-state, P2P capabilities, wallet authorization, miner verification, persistence, and replay onto that identity. Then remove v1/v2 network selection and fallback in focused changes. Keep the chain in NO-GO until the exact v3 candidate passes its independent readiness gates.
+
+
 
 ## Cleanup rules
 
