@@ -51,6 +51,7 @@ impl CanonicalPowV2Adapter {
         header: &BlockHeader,
         chain_id: &str,
     ) -> Result<CanonicalPowMaterial, PulseError> {
+        crate::pow_protocol::check_seconds_pow_chain(chain_id)?;
         let pre_pow_bytes = canonical_mining_preimage_bytes_v2(header, chain_id)?;
         Ok(CanonicalPowMaterial {
             pre_pow_bytes,

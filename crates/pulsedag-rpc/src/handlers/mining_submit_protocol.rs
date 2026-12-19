@@ -151,7 +151,7 @@ pub(crate) fn mining_submit_protocol_path(
                     block.header.version
                 )));
             }
-            Ok(PowValidationPath::LegacyV1)
+            pulsedag_core::pow_protocol::resolve_legacy_pow_fallback(state)
         }
     }
 }
@@ -812,6 +812,19 @@ mod tests {
             state.dag.genesis_hash.clone(),
             GHOSTDAG_V1_ORDERING_VERSION,
         )
+    }
+
+    #[test]
+    fn pulsehash_reservations_reject_submits_even_without_identity() {
+        let state = init_chain_state(pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.to_owned());
+        let mut block = state.dag.blocks[&state.dag.genesis_hash].clone();
+        let legacy = ProtocolActivationIdentity::legacy_from_state(&state);
+        let v2 = activated_identity(&state);
+        for identity in [None, Some(&legacy), Some(&v2)] {
+            block.header.version = identity.unwrap_or(&legacy).block_header_protocol_version;
+            let err = mining_submit_protocol_path(&block, &state, identity).unwrap_err();
+            assert!(err.to_string().contains("PulseHash"));
+        }
     }
 
     #[test]
