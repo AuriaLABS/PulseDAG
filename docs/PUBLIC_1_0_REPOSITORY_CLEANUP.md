@@ -121,7 +121,7 @@ These are isolated draft pull requests based on the audited `main` commit. Tests
 | Area | Draft PR | File-size change |
 |---|---:|---:|
 | Daemon entrypoint tests | [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | `main.rs`: 665 KB → 564 KB |
-| P2P runtime and tests | [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | `lib.rs`: 719 KB → 379 KB; moves `MemoryP2pHandle` and 12 test modules |
+| P2P runtime and tests | [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | `lib.rs`: 719 KB → 359 KB; separates P2P status, `MemoryP2pHandle`, and 12 test modules |
 | Storage tests | [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | `lib.rs`: 187 KB → 99 KB |
 | Miner entrypoint tests | [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | `main.rs`: 106 KB → 61 KB |
 | RPC runtime events and tests | [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | `runtime.rs`: 150 KB → 78 KB |
