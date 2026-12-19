@@ -114,11 +114,27 @@ For each extraction, record the old/new public surface and confirm the single v3
 - Required CI, release-evidence, security, and readiness gates are preserved and bound to the exact candidate.
 - Testnet remains NO-GO until its separate readiness authority grants GO; mainnet requires its own decision.
 
+## Structural changes prepared
+
+These are isolated draft pull requests based on the audited `main` commit. Tests were moved intact and none were removed.
+
+| Area | Draft PR | File-size change |
+|---|---:|---:|
+| Daemon entrypoint tests | [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | `main.rs`: 665 KB → 564 KB |
+| P2P runtime and tests | [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | `lib.rs`: 719 KB → 379 KB; moves `MemoryP2pHandle` and 12 test modules |
+| Storage tests | [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | `lib.rs`: 187 KB → 99 KB |
+| Miner entrypoint tests | [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | `main.rs`: 106 KB → 61 KB |
+| RPC runtime events and tests | [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | `runtime.rs`: 150 KB → 78 KB |
+
+The product-version update is prepared separately in [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817). All six PRs remain drafts pending review and CI; tests and formatting checks have not been run.
+
 ## Current execution status
 
-- [x] Inventory main branch and identify top-level structure and large modules.
-- [x] Record initial workflow and file-count baseline.
-- [ ] Correct the product release version surfaces to 1.0.
-- [ ] Extract large modules in focused changes.
-- [ ] Classify tests, fixtures, scripts, documentation, and workflows before removals.
-- [ ] Re-run repository hygiene and exact-candidate release gates after implementation.
+- [x] Audit the initial network protocol paths and record the v3 startup/genesis/runtime blockers.
+- [x] Prepare the software 1.0.0 identity patch in a separate draft PR.
+- [x] Prepare first behavior-preserving source extractions across daemon, P2P, storage, miner, and RPC.
+- [ ] Review and validate the draft changes before merging.
+- [ ] Migrate production startup, consensus, P2P, wallet, miner, persistence, and replay to the single initial v3 protocol.
+- [ ] Classify and retire obsolete protocol implementations, tests, workflows, scripts, and documentation.
+- [ ] Consolidate CI workflows while retaining required coverage.
+- [ ] Re-run exact-candidate readiness checks after implementation.
