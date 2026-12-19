@@ -23,6 +23,7 @@ on:
       - "apps/pulsedag-miner/src/protocol_backend.rs"
       - "crates/pulsedag-rpc/Cargo.toml"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
@@ -359,6 +360,9 @@ jobs:
           log=ci-evidence/pulsehash/loopback-d8.txt
           python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
           grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
+          for profile in k3 k32; do
+            grep -Exq "PASS D8 stream $profile two jobs one issuer retarget 207e5c90 durable tip [0-9a-f]{64}" "$log"
+          done
           for score in 7201 7202; do
             for profile in k3 k32; do
               grep -Exq "PASS D8 journal job $profile $score history and order [0-9a-f]{64}" "$log"

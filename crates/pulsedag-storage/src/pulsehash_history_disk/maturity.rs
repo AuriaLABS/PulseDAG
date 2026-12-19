@@ -10,6 +10,7 @@ use pulsedag_core::{
     native_gd08_hybrid_ordinary_trial_v3::pulsehash::maturity::{
         Boundary, FirstMaturity, ReplayCommitments,
     },
+    types::Transaction,
 };
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
 use serde_json::json;
@@ -222,7 +223,38 @@ pub struct PulseHashMaturityJob {
     base: Boundary,
 }
 
+/// Separate a stale worker and invalid proof from failures requiring audit.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PulseHashNonceError {
+    Stale,
+    Invalid,
+    Unavailable(String),
+}
+
+impl From<String> for PulseHashNonceError {
+    fn from(error: String) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
 impl PulseHashMaturityJob {
+    fn checked(state: &State<'_>, draft: &BlockEnvelopeV3) -> Result<Self, String> {
+        // The empty hash becomes 64 ASCII hex digits. A one-digit
+        // nonce may grow to the 20 decimal digits of u64::MAX.
+        if encode(draft)?.len() > MAX_BODY_BYTES - 64 - 19 {
+            return Err("insufficient space for solved maturity block".into());
+        }
+        let id = state
+            .view
+            .prepare_job_id(state.generation, draft)
+            .map_err(message)?;
+        Ok(Self {
+            id,
+            draft: draft.clone(),
+            base: state.view.boundary().clone(),
+        })
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -289,11 +321,9 @@ impl<'a> PulseHashMaturityJournal<'a> {
         })
     }
 
-    /// Return the last fully published view for a new proposal.
+    /// A cached job must never be offered after a failed disk audit.
     pub fn boundary(&self) -> Result<Boundary, String> {
-        let published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
-        let current = published.as_ref().ok_or("maturity writer requires audit")?;
-        Ok(current.view.boundary().clone())
+        self.with_audit(|state| Ok(state.view.boundary().clone()))
     }
 
     /// Return the generation, history and order as one audited view.
@@ -317,21 +347,22 @@ impl<'a> PulseHashMaturityJournal<'a> {
     /// Validate the complete nonce-zero body before offering work. Retain a
     /// private copy so a submission cannot substitute any transaction or root.
     pub fn prepare_job(&self, draft: &BlockEnvelopeV3) -> Result<PulseHashMaturityJob, String> {
+        self.with_audit(|state| PulseHashMaturityJob::checked(state, draft))
+    }
+
+    /// A local issuer supplies the timestamp and transactions only. Derive
+    /// and preflight the complete work item under one audited writer lock.
+    pub fn build_job(
+        &self,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<PulseHashMaturityJob, String> {
         self.with_audit(|state| {
-            // The empty hash becomes 64 ASCII hex digits. A one-digit
-            // nonce may grow to the 20 decimal digits of u64::MAX.
-            if encode(draft)?.len() > MAX_BODY_BYTES - 64 - 19 {
-                return Err("insufficient space for solved maturity block".into());
-            }
-            let id = state
+            let draft = state
                 .view
-                .prepare_job_id(state.generation, draft)
+                .build_draft(timestamp_ns, transactions)
                 .map_err(message)?;
-            Ok(PulseHashMaturityJob {
-                id,
-                draft: draft.clone(),
-                base: state.view.boundary().clone(),
-            })
+            PulseHashMaturityJob::checked(state, &draft)
         })
     }
 
@@ -342,8 +373,8 @@ impl<'a> PulseHashMaturityJournal<'a> {
         job: &PulseHashMaturityJob,
         submitted_id: &str,
         nonce: u64,
-    ) -> Result<Boundary, String> {
-        self.commit(&job.base, |state| {
+    ) -> Result<Boundary, PulseHashNonceError> {
+        self.publish(&job.base, PulseHashNonceError::Stale, |state| {
             if submitted_id != job.id
                 || state
                     .view
@@ -351,14 +382,14 @@ impl<'a> PulseHashMaturityJournal<'a> {
                     .map_err(message)?
                     != job.id
             {
-                return Err("stale maturity proposal".into());
+                return Err(PulseHashNonceError::Stale);
             }
             let mut block = job.draft.clone();
             block.header.nonce = nonce;
             block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
             state
                 .advance(Step::Extend, &block, encode(&block)?)
-                .map_err(|_| "invalid maturity solution".to_owned())
+                .map_err(|_| PulseHashNonceError::Invalid)
         })
     }
 
@@ -398,12 +429,28 @@ impl<'a> PulseHashMaturityJournal<'a> {
         base: &Boundary,
         prepare: impl FnOnce(&mut State<'a>) -> Result<(), String>,
     ) -> Result<Boundary, String> {
-        let mut published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
-        let current = published.as_ref().ok_or("maturity writer requires audit")?;
+        self.publish(base, "stale maturity proposal".to_owned(), prepare)
+    }
+
+    fn publish<E: From<String>>(
+        &self,
+        base: &Boundary,
+        stale: E,
+        prepare: impl FnOnce(&mut State<'a>) -> Result<(), E>,
+    ) -> Result<Boundary, E> {
+        let mut published = self
+            .state
+            .lock()
+            .map_err(|_| "poisoned maturity writer".to_owned())?;
+        let current = published
+            .as_ref()
+            .ok_or_else(|| "maturity writer requires audit".to_owned())?;
         if current.view.boundary() != base {
-            return Err("stale maturity proposal".into());
+            return Err(stale);
         }
-        let mut state = published.take().ok_or("maturity writer requires audit")?;
+        let mut state = published
+            .take()
+            .ok_or_else(|| "maturity writer requires audit".to_owned())?;
         state.audit(&self.db)?;
         if let Err(error) = prepare(&mut state) {
             // All fallible preparation precedes mutation of the writer state.

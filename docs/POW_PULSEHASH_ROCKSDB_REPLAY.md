@@ -341,7 +341,10 @@ worker pairs in sequence.
 The first daemon replays the eligible-only example to 7,200 and creates a
 private journal. Its successor must recover the release at 7,201 from that
 directory and a separate genesis replay. Only then can it offer the signed
-spend at 7,202. Fixed example bodies supply the drafts. The journal
+spend at 7,202. A local issuer supplies a timestamp and transactions.
+The journal derives the parent, height, blue score and target from its
+audited view. The core derives the witness and spendable state roots,
+checking spends before releasing newly mature coins. The journal then
 preflights the nonce-zero body on a disposable copy, including the target,
 hybrid witness, spend, supply and state root. It retains the full draft.
 The worker receives only the chain, job ID and nonce-zero header.
@@ -376,8 +379,35 @@ Each reopened tip must equal the HTTP receipt and the Python block ID.
 The K=32 storage test also races two distinct valid nonces for one signed
 draft. Only the winner may leave a body or membership key. Recovery must
 reject an altered order even if the head and journal agree on the forgery.
-No public endpoint, continuous publisher, authenticated production
-parameters or general monetary admission are enabled by this test.
+
+### Two jobs from one issuer without a restart
+
+The same runner tests a single server and CPU worker per profile. The server
+receives the verified prefix through 7,200 and two local proposals. Neither
+proposal includes a header, expected tip, target or job ID. Two 50 ms gaps
+ending at 7,200 and 7,201 take the signed child's target out of the D=8
+deadband. The child itself follows the release by 500 ms.
+
+| Profile | Release search | Release nonce at `207fffff` | Spend nonce at `207e5c90` |
+| --- | --- | --- | --- |
+| K=3 | Odd nonces | 5 | 0 |
+| K=32 | Even nonces | 10 | 0 |
+
+Both searches deliberately skip the fixture's release winner. The next
+job must name the actual winner as its only parent. Two concurrent work
+requests share a job. Each read audits the journal, including cache hits.
+An invalid proof returns 422 and leaves the job available. Exactly one
+duplicate submission earns a 201 after sync. A stale retry returns 409
+even while the next job is active. The issuer returns 410 at the end of
+the two positions. A failed storage audit stops issuance and maps to 503.
+
+Python independently searches the same nonce ranges and checks both
+headers, job IDs and receipts. After shutdown the daemon replays from
+genesis and reopens the journal with the two actual blocks. The recovered
+history, order and tip must match the independent replay. Run
+`python3 scripts/test_pulsehash_d8_loopback.py` for both profiles.
+This feature-gated study uses disposable storage and fixed local bodies.
+It has no live mempool, production writer, public route or network identity.
 
 ## Restart and replay
 

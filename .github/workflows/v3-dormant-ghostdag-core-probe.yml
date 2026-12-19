@@ -13,6 +13,7 @@ on:
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
+      - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
@@ -73,6 +74,7 @@ on:
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
+      - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
@@ -254,10 +256,12 @@ jobs:
           assert consumers("inspect_dormant_native_candidate_admission_report") == {
               Path("crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs"),
           }, "derived admission report must have no runtime consumers"
-          # The dormant hybrid GD-08 ordinary-spend diagnostic (#1702) validates
-          # envelopes; only its test-only fixture computes witness roots.
+          # Only the bounded study may derive a witness root for the offline
+          # maturity issuer. Keep the validator and all live callers unchanged.
           hybrid_trial = Path("crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs")
           hybrid_trial_tests = hybrid_trial.with_suffix("") / "tests.rs"
+          draft_builder = settlement_tests.parent / "maturity.rs"
+          assert "pub fn build_draft(" in draft_builder.read_text()
           assert "#[cfg(test)]\n#[path = " in hybrid_trial.read_text(encoding="utf-8")
           # The feature-gated PulseHash restore frame (#1759) validates envelopes;
           # only its unit tests compute witness roots.
@@ -270,7 +274,7 @@ jobs:
           )
           assert frame_tests and "inspect_dormant_native_hybrid_witness_root_v3" not in frame_production
           for symbol, trial_users in (
-              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests}),
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder}),
               ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame}),
           ):
               assert consumers(symbol) == {
@@ -344,7 +348,13 @@ jobs:
               storage_root = storage / "root.rs"
               assert '#[cfg(feature = "pulsehash-study")]\nmod pulsehash_history_disk;' in storage_root.read_text()
               assert '#[cfg(test)]\nmod tests;' in journal.read_text()
-              assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test, maturity_rpc}
+              bridge = rpc_study.with_suffix("") / "maturity.rs"
+              assert "\nmod maturity;\n" in rpc_study.read_text()
+              assert all(x not in bridge.read_text() for x in ("axum", "TcpListener", "Router"))
+              assert consumers("PulseHashMaturityRpc") == {rpc_study, bridge, maturity_rpc}
+              assert consumers("PulseHashMaturityWork") == {rpc_study, bridge}
+              assert consumers("PulseHashMaturityJob") == {storage_root, journal, bridge}
+              assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test, maturity_rpc, bridge}
               allowed_hybrid.update({journal, journal_test, maturity_rpc})
               assert hybrid_consumers <= allowed_hybrid, (
                   f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"

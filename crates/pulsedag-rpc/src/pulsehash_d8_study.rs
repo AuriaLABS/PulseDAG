@@ -13,6 +13,9 @@ use pulsedag_core::{
 use pulsedag_storage::read_pulsehash_study_history;
 use sha3::{Digest, Sha3_256};
 
+mod maturity;
+pub use maturity::{PulseHashMaturityRpc, PulseHashMaturityWork};
+
 /// Verified header history for an offline RPC mining job. The caller supplies
 /// the locally trusted study identity and expected tip.
 pub struct PulseHashD8RpcHistory {
