@@ -66,9 +66,19 @@ pub async fn post_claim_mining_job<S: RpcStateLike>(
     {
         return Json(ApiResponse::err(MONETARY_V3_LEGACY_MINING_DISABLED, error));
     }
-    let _ = cleanup_expired_jobs();
+    // Check before job-file I/O, then recheck the state held for issuance.
     let chain_handle = state.chain();
+    {
+        let chain = chain_handle.read().await;
+        if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+            return Json(refusal);
+        }
+    }
+    let _ = cleanup_expired_jobs();
     let mut chain = chain_handle.write().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     pulsedag_core::normalize_production_mempool_resources_v1(&mut chain);
     let height = chain.dag.best_height + 1;
     let mut parents = chain.dag.tips.iter().cloned().collect::<Vec<_>>();
@@ -140,6 +150,13 @@ pub async fn post_submit_mining_job<S: RpcStateLike>(
     {
         return Json(ApiResponse::err(MONETARY_V3_LEGACY_MINING_DISABLED, error));
     }
+    let chain_handle = state.chain();
+    {
+        let chain = chain_handle.read().await;
+        if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+            return Json(refusal);
+        }
+    }
     let Some(mut record) = load_job(&req.job_id) else {
         return Json(ApiResponse::err(
             "UNKNOWN_JOB",
@@ -171,8 +188,10 @@ pub async fn post_submit_mining_job<S: RpcStateLike>(
         ));
     }
 
-    let chain_handle = state.chain();
     let mut chain = chain_handle.write().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     if req.block.header.height <= chain.dag.best_height {
         return Json(ApiResponse::err(
             "STALE_JOB",

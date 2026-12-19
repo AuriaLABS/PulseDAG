@@ -55,6 +55,9 @@ pub async fn post_pow_auto_run<S: RpcStateLike>(
     let max_tries = req.pow_max_tries.unwrap_or(10_000).min(1_000_000);
     let chain_handle = state.chain();
     let mut chain = chain_handle.write().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     let mut items = Vec::new();
 
     for _ in 0..rounds {
