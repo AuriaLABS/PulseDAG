@@ -79,6 +79,7 @@ The original 2026-12-06/08/15/20 checkpoints and December 31 public launch targe
 | Target | Evidence required |
 | --- | --- |
 | 2026-12-18 | **Decision checkpoint complete.** The owner approved [GD-01..08 and PQ-01/02/04, revision 1](NATIVE_V3_DECISIONS_20261218.md) for integration. ML-DSA-65 pin and independent vectors checked. K=32 and eight parents remain experimental. Public freeze, implementation and release checks stay open. |
+| 2026-12-19 | **[GD-08 monetary authority](MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) approved and authorized.** Complete the production writer, verify replay and rollback, and bind the authenticated network identity. Monetary mining remains off. |
 | 2027-01-15 | Pinned dependency and real hybrid signing/verification with independent vectors, downgrade/cross-chain negatives, bounded codec and wallet/key custody foundations (PQ-02..05). |
 | 2027-02-12 | Native hybrid transaction/reward admission and deterministic multiparent replay, atomic accepted writer and rollback; hybrid-only outputs and coinbase (PQ-06/07). |
 | 2027-02-26 | Hybrid checkpoint trust, resource/fee limits and benchmark/DoS evidence; authenticated daemon recovery binding (PQ-08/10). |
