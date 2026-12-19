@@ -6,12 +6,13 @@ Task39 migration grouped 26 files into three in [#1773](https://github.com/Auria
 The table below records that historical proposal. It predates the GPU merges and
 the separately added hybrid-domain check.
 
-At [6c26f7c](https://github.com/AuriaLABS/PulseDAG/commit/6c26f7c0a31f1e1465015dc42732b146ceb2cb7b),
-main contains 118 workflows and 162 job definitions before matrix expansion.
-The native GetBlock follow-up below projects 116 workflow files and 160 job
-definitions. Six workflows still match every PR into `main`. All three scheduled
-and five reusable definitions are unchanged. Actual runs depend on changed
-paths, repository settings and the event.
+[Native GetBlock follow-up #1799](https://github.com/AuriaLABS/PulseDAG/pull/1799)
+merged as [5c87d00](https://github.com/AuriaLABS/PulseDAG/commit/5c87d001a7f2ea7b7892a22500571f6f2a39c3b2)
+with 116 tracked workflows and 160 job definitions before matrix expansion.
+The PoW-oracle proposal below projects 114 workflows and 158 job definitions.
+Six workflows still match every PR into `main`. All three scheduled and five
+reusable definitions are unchanged. Actual runs depend on changed paths,
+repository settings and the event.
 
 | Primary subsystem | Baseline | Proposed |
 | --- | ---: | ---: |
@@ -132,9 +133,40 @@ and RocksDB and the latter exercises five peers and exported recovery state.
 - The unaffected accepted-reader and Noise-32 Rust, lockfile and recovery
   evidence commands stay byte-for-byte identical. The full five-peer and
   restart evidence still runs on a separate runner.
-- This remains a proposed migration until the candidate CI and review pass.
-  Compare job names, dispatch callers, effective branch rules and actual
-  runtime before removing the three old entry points from main.
+- #1799 passed 11 workflows, 17 checks and automated code review on the exact
+  head. All 24 distinct historical test names passed. The old entry points were
+  removed in the merge, whose tree matches the reviewed local rehearsal.
+
+## Independent PoW and header oracle follow-up (POW-01)
+
+[The proposed consensus oracle workflow](../.github/workflows/consensus-pow-oracles.yml)
+shares one exact-head, pinned Rust 1.91.0 build across four named unit tests.
+The separate Python references and the historical old-work rejection pin are
+retained unchanged.
+
+| Old file | Old job | Replacement job |
+| --- | --- | --- |
+| `v3-dormant-compact-target-oracle.yml` | `independent-compact-target-256` | `independent-pow-header-oracles` |
+| `v3-dormant-header-hash-oracle.yml` | `independent-header-sha` | `independent-pow-header-oracles` |
+| `v3-dormant-kheavyhash-oracle.yml` | `independent-full-kheavyhash` | `independent-pow-header-oracles` |
+
+- Preserve the union of existing PR paths for all base branches and push paths
+  into main. Also watch the pinned toolchain, driver, native KHeavyHash source
+  and core module declarations. No manual or scheduled trigger is added.
+- The [driver](../scripts/run_pow_oracle_tests.sh) runs all four named tests
+  with `--locked` and `--exact`. It rejects missing, ambiguous, ignored or
+  unsuccessful results and keeps the remaining selectors observable after a
+  failed one.
+- The independent Python checks run separately and retain the original normal
+  and optimized KHeavyHash self-tests. After successful checkout and SHA
+  verification, a failed reference does not suppress later reference or Rust
+  checks. The job still fails. A cancelled job does not start more checks.
+- Retain the independent proof that the historical KHeavyHash-valid header fails
+  the PulseHash difficulty target. This is diagnostic evidence for POW-01.
+  The active PulseHash candidate, GHOSTDAG, GPU and monetary gates remain
+  separate and unchanged. No native admission or production setting changes.
+- Before retiring the old entry points, require the hosted candidate checks,
+  matched test names, source-route comparison and review of check consumers.
 
 ## Task39 replay and storage
 
