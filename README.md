@@ -19,6 +19,7 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - GitHub Release publication: not authorized.
 - `public_testnet_ready=false`.
 - `thirty_day_public_testnet_clock_started=false`.
+- The owner [approved and authorized the GD-08 monetary authority](docs/MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 2026-12-19. The production writer remains pending and monetary mining is off.
 - Default high cadence remains disabled until its v3 evidence gate passes.
 - `contracts_enabled=false`.
 - Applicable prototype regression fixtures may be retained temporarily, but cannot establish native monetary acceptance.
