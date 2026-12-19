@@ -331,10 +331,25 @@ fn k32_settlement_survives_atomic_reopen() {
     // Neither candidate is supplied to the writer as an expected answer.
     let opening = replay();
     let journal = PulseHashMaturityJournal::create(&path, opening.clone()).unwrap();
-    let job = journal.prepare_job(&draft(&suffix[0])).unwrap();
+    let job = journal
+        .build_job(
+            suffix[0].header.timestamp_ns,
+            suffix[0].transactions.clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        job.id(),
+        journal.prepare_job(&draft(&suffix[0])).unwrap().id()
+    );
     assert!(journal.prepare_job(&suffix[0]).is_err());
-    assert!(journal.submit_nonce(&job, "wrong", 0).is_err());
-    assert!(journal.submit_nonce(&job, job.id(), 3).is_err());
+    assert_eq!(
+        journal.submit_nonce(&job, "wrong", 0),
+        Err(PulseHashNonceError::Stale)
+    );
+    assert_eq!(
+        journal.submit_nonce(&job, job.id(), 3),
+        Err(PulseHashNonceError::Invalid)
+    );
     assert_eq!(journal.commitments().unwrap(), opening.commitments(1));
     assert_eq!(journal.submit_nonce(&job, job.id(), 0).unwrap(), release);
     assert!(journal.submit_nonce(&job, job.id(), 0).is_err());
@@ -348,10 +363,10 @@ fn k32_settlement_survives_atomic_reopen() {
     assert!(journal.prepare_job(&wrong_root).is_err());
     let mut wrong_generation = journal.prepare_job(&template).unwrap();
     wrong_generation.id = parent.prepare_job_id(9, &template).unwrap();
-    assert!(journal
-        .submit_nonce(&wrong_generation, wrong_generation.id(), 0)
-        .unwrap_err()
-        .contains("stale"));
+    assert_eq!(
+        journal.submit_nonce(&wrong_generation, wrong_generation.id(), 0),
+        Err(PulseHashNonceError::Stale)
+    );
     let spend = journal.prepare_job(&template).unwrap();
     assert!(journal.submit_nonce(&spend, spend.id(), 5).is_err());
     assert_eq!(journal.commitments().unwrap(), parent.commitments(2));
@@ -369,8 +384,8 @@ fn k32_settlement_survives_atomic_reopen() {
         let a = scope.spawn(|| submit(0));
         let b = scope.spawn(|| submit(other.header.nonce));
         match (a.join().unwrap(), b.join().unwrap()) {
-            (Ok(edge), Err(e)) if e.contains("stale") => (&suffix[1], &other, edge),
-            (Err(e), Ok(edge)) if e.contains("stale") => (&other, &suffix[1], edge),
+            (Ok(edge), Err(PulseHashNonceError::Stale)) => (&suffix[1], &other, edge),
+            (Err(PulseHashNonceError::Stale), Ok(edge)) => (&other, &suffix[1], edge),
             pair => panic!("expected exactly one distinct nonce winner, got {pair:?}"),
         }
     });
@@ -400,8 +415,17 @@ fn k32_settlement_survives_atomic_reopen() {
             .put(key, serde_json::to_vec(&fake).unwrap())
             .unwrap();
     }
-    assert!(journal.commitments().is_err());
+    // A cached work read must run the audit itself. Once it fails, new
+    // proposals and retries must see an unavailable writer until recovery.
     assert!(journal.boundary().is_err());
+    assert!(journal.commitments().is_err());
+    assert!(journal
+        .build_job(template.header.timestamp_ns, template.transactions.clone())
+        .is_err());
+    assert!(matches!(
+        journal.submit_nonce(&spend, spend.id(), 0),
+        Err(PulseHashNonceError::Unavailable(_))
+    ));
     drop(journal);
     assert!(PulseHashMaturityJournal::recover(&path, opening, &history).is_err());
     fs::remove_dir_all(&path).unwrap();

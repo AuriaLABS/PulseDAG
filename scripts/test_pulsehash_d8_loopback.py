@@ -11,6 +11,7 @@ import tempfile
 import time
 
 import pulsehash_mixed_study as study
+import pulsehash_d8_pair as pairs
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "docs/fixtures/pulsehash_v1_1_atomic_d8.json"
@@ -53,7 +54,8 @@ def exchange(server, miner, root, job, *, step=None, previous=None, profile=None
     if step is not None:
         env["PULSEDAG_D8_STEP"] = str(step)
         env["PULSEDAG_D8_PROFILE"] = profile
-        test, worker_test = "maturity::serve_and_recover", "mine_maturity"
+        test = "maturity::serve_and_recover"
+        worker_test = "mine_stream" if step == "stream" else "mine_maturity"
     (root / "port").unlink(missing_ok=True)
     worker_root = root / f"worker-{step}"
     worker_root.mkdir()
@@ -68,7 +70,9 @@ def exchange(server, miner, root, job, *, step=None, previous=None, profile=None
             port = int((root / "port").read_text())
             if not 0 < port < 65536:
                 raise RuntimeError("bad loopback port")
-            worker = dict(env, PULSEDAG_D8_TEST_PORT=str(port), PULSEDAG_D8_TEST_JOB=job)
+            worker = dict(env, PULSEDAG_D8_TEST_PORT=str(port))
+            if job is not None:
+                worker["PULSEDAG_D8_TEST_JOB"] = job
             if previous is not None:
                 worker["PULSEDAG_D8_PREVIOUS"] = previous
             result = subprocess.run([miner, *flags, worker_test], cwd=worker_root,
@@ -140,6 +144,18 @@ def replay_commitments(blocks, pins, generation, k):
                 history=history.hexdigest(), order=order.hexdigest())
 
 
+def maturity_id(view, edge, header):
+    draft = dict(header, nonce=0)
+    digest = hashlib.sha256(study.canonical_header(draft, view["chain"], True)).hexdigest()
+    job = hashlib.sha3_256(b"PulseDAG/PulseHash-D8/maturity-job/v2\0")
+    job.update(study.le(view["generation"]))
+    for value in (view["history"], view["order"], edge["root"], digest):
+        job.update(value.encode())
+    for field in ("score", "balance", "reserved", "issued", "fees"):
+        job.update(study.le(edge[field]))
+    return job.hexdigest()
+
+
 def maturity_jobs(blocks, pins, count):
     edges = pins.get("eligible_only", pins)["edges"]
     if len(blocks) != count or [b["hash"] for b in blocks[-3:]] != [e["tip"] for e in edges]:
@@ -147,16 +163,62 @@ def maturity_jobs(blocks, pins, count):
     k = {7203: 3, 7207: 32}[count]
     views = [replay_commitments(blocks[:count-2+i], pins, i+1, k) for i in range(3)]
     for step, block in enumerate(blocks[-2:]):
-        draft = dict(block["header"], nonce=0)
-        digest = hashlib.sha256(study.canonical_header(draft, pins["chain"], True)).hexdigest()
-        view, edge = views[step], edges[step]
-        job = hashlib.sha3_256(b"PulseDAG/PulseHash-D8/maturity-job/v2\0")
-        job.update(study.le(view["generation"]))
-        for value in (view["history"], view["order"], edge["root"], digest):
-            job.update(value.encode())
-        for field in ("score", "balance", "reserved", "issued", "fees"):
-            job.update(study.le(edge[field]))
-        yield job.hexdigest(), block, view, views[step + 1]
+        job = maturity_id(views[step], edges[step], block["header"])
+        yield job, block, views[step], views[step + 1]
+
+
+def check_views(stdout, before, after):
+    for name, view in (("BASE", before), ("DURABLE", after)):
+        found = re.findall(rf"\bD8_{name} (\{{[^\n]*\}})", stdout)
+        if len(found) != 1 or json.loads(found[0]) != view:
+            raise RuntimeError(f"maturity {name} differs from independent replay")
+
+
+def run_stream(server, miner, path, pins, profile):
+    # Two 50 ms gaps change the target of the signed child. Only the opening
+    # and local proposals go to the server. Keep all expected work here.
+    raw = path.read_bytes()
+    cases = pairs.generate(raw)
+    blocks = json.loads(raw)[:-3] + [cases["opening"]]
+    fast = cases["fast"]
+    proposals = [dict(timestamp_ns=b["header"]["timestamp_ns"], transactions=b["transactions"])
+                 for b in (fast["release"], fast["signed"])]
+    with tempfile.TemporaryDirectory(prefix="pulsehash-stream-") as directory:
+        root = Path(directory)
+        (root / "exchange.json").write_text(json.dumps(blocks, separators=(",", ":")))
+        (root / "proposals.json").write_text(json.dumps(proposals))
+        receipt, stdout = exchange(server, miner, root, None, step="stream", profile=profile)
+    answers = [json.loads(v) for v in re.findall(r"\bD8_MINED (\{[^\n]*\})", stdout)]
+    positions = re.findall(r"\bD8_POSITION (\d+) ([0-9a-f]{64})\b", stdout)
+    if len(answers) != 2 or len(positions) != 2:
+        raise RuntimeError("expected two distinct stream positions")
+    k, lane = {"k3": (3, 1), "k32": (32, 0)}[profile]
+    chain = pins["chain"]
+    matrix = study.chain_matrix(chain)
+    edges = pins.get("eligible_only", pins)["edges"]
+    before = replay_commitments(blocks, pins, 1, k)
+    view = before
+    for step, (body, answer) in enumerate(zip((fast["release"], fast["signed"]), answers)):
+        h = dict(body["header"], parents=[blocks[-1]["hash"]], nonce=0)
+        job = maturity_id(view, edges[step], h)
+        pre = study.canonical_header(h, chain, False)
+        search = range(lane, 4096, 2) if step == 0 else range(4096)
+        for nonce in search:
+            if int.from_bytes(study.digest(matrix, pre, nonce), "big") <= study.target(h["difficulty"]):
+                break
+        else:
+            raise RuntimeError("no valid stream nonce")
+        h["nonce"] = nonce
+        tip = study.sha(study.canonical_header(h, chain, True)).hex()
+        expected = dict(chain=chain, solution=dict(job_id=job, nonce=nonce), header=h, tip=tip)
+        if answer != expected or tip == body["hash"] or positions[step] != (str(7201 + step), tip):
+            raise RuntimeError("continuous job, proof or recovered position differs from replay")
+        blocks.append(dict(body, hash=tip, header=h))
+        view = replay_commitments(blocks, pins, step + 2, k)
+    check_views(stdout, before, view)
+    if receipt != blocks[-1]["hash"] or blocks[-1]["header"]["difficulty"] != 0x207e5c90:
+        raise RuntimeError("unexpected stream tip or target")
+    print(f"PASS D8 stream {profile} two jobs one issuer retarget 207e5c90 durable tip {receipt}")
 
 
 def run_maturity(server, miner, profile):
@@ -174,10 +236,7 @@ def run_maturity(server, miner, profile):
         jobs = maturity_jobs(json.loads(path.read_text()), pins, count)
         for step, (job, block, before, after) in enumerate(jobs):
             receipt, stdout = exchange(server, miner, root, job, step=step, previous=previous, profile=profile)
-            for name, view in (("BASE", before), ("DURABLE", after)):
-                found = re.findall(rf"\bD8_{name} (\{{[^\n]*\}})", stdout)
-                if len(found) != 1 or json.loads(found[0]) != view:
-                    raise RuntimeError(f"maturity {name} differs from independent replay")
+            check_views(stdout, before, after)
             answers = re.findall(r"D8_SOLUTION (\{[^\n]*\})", stdout)
             if len(answers) != 1 or receipt != block["hash"]:
                 raise RuntimeError("missing or unexpected maturity receipt")
@@ -186,6 +245,7 @@ def run_maturity(server, miner, profile):
             previous = answers[0]
             print(f"PASS D8 journal job {profile} {7201 + step} history and order {job}")
             print(f"PASS {label} maturity loopback {7201 + step} durable tip {receipt}")
+        run_stream(server, miner, path, pins, profile)
 
 
 if __name__ == "__main__":

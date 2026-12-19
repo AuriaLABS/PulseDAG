@@ -884,6 +884,9 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
             if score == 7201 {
                 assert!(study.coins().is_empty());
                 let early = make(root.clone(), Some(tx.clone()));
+                assert!(study
+                    .build_draft(early.header.timestamp_ns, early.transactions.clone())
+                    .is_err());
                 let error = study.append(&early).unwrap_err();
                 assert!(error.to_string().contains("missing or ineligible UTXO"));
                 assert!(study.prepare_job_id(1, &unsolved(early)).is_err());
@@ -899,6 +902,9 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                 assert_eq!(mature.amount, coin.amount);
                 for fault in [Tamper::Ed25519Component, Tamper::MlDsaComponent] {
                     let forged = make(root.clone(), Some(signed(fault)));
+                    assert!(study
+                        .build_draft(forged.header.timestamp_ns, forged.transactions.clone())
+                        .is_err());
                     assert!(study.append(&forged).is_err());
                     assert!(study.prepare_job_id(2, &unsolved(forged)).is_err());
                     assert_eq!(study.boundary(), &prior);
@@ -912,7 +918,17 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                 let before = study.commitments(generation);
                 assert!(study.prepare_job_id(0, &draft).is_err());
                 let job = study.prepare_job_id(generation, &draft);
+                let derived =
+                    study.build_draft(draft.header.timestamp_ns, draft.transactions.clone());
                 if policy == ELIGIBLE {
+                    let derived = derived.unwrap();
+                    assert_eq!(derived.header, draft.header);
+                    assert_eq!(derived.chain_id, draft.chain_id);
+                    assert!(derived.hash.is_empty());
+                    assert!(study
+                        .build_draft(draft.header.timestamp_ns, vec![])
+                        .is_err());
+                    assert!(study.build_draft(0, draft.transactions.clone()).is_err());
                     let job = job.unwrap();
                     assert_ne!(job, study.prepare_job_id(generation + 1, &draft).unwrap());
                     let mut different = draft.clone();
@@ -922,6 +938,7 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                     assert!(study.prepare_job_id(generation, &different).is_err());
                 } else {
                     assert!(job.is_err());
+                    assert!(derived.is_err());
                 }
                 assert_eq!(study.boundary(), &prior);
                 assert_eq!(study.commitments(generation), before);

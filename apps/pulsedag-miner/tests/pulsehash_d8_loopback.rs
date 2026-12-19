@@ -177,3 +177,81 @@ async fn mine_maturity() {
     println!("D8_SOLUTION {solution}");
     println!("D8_ACK {id}");
 }
+
+/// A single worker pulls two generations without restarting. Neither an
+/// expected job ID nor a winning nonce is passed to the process.
+#[tokio::test]
+#[ignore = "paired with a continuous maturity issuer by the loopback runner"]
+async fn mine_stream() {
+    let (client, url) = connection();
+    let lane = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+        "k3" => 1,
+        "k32" => 0,
+        _ => panic!("unknown profile"),
+    };
+    let mut previous: Option<(Value, String)> = None;
+    for (index, bits) in [0x207f_ffff, 0x207e_5c90].into_iter().enumerate() {
+        let get = || async {
+            let r = client.get(&url).send().await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.json::<Work>().await.unwrap()
+        };
+        let (work, again) = tokio::join!(get(), get());
+        assert_eq!(work.job_id, again.job_id);
+        assert_eq!(work.header, again.header);
+        assert_eq!(work.chain_id, again.chain_id);
+        assert_eq!(work.header.nonce, 0);
+        assert_eq!(work.header.difficulty, bits);
+        if let Some((old, tip)) = &previous {
+            assert_ne!(old["job_id"], work.job_id);
+            assert_eq!(work.header.parents.as_slice(), std::slice::from_ref(tip));
+            assert_eq!(
+                send(&client, &url, old).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        let profile = CpuProfile::new(&work.chain_id).unwrap();
+        let job = profile.prepare(&work.header, bits).unwrap();
+        let bad = (0..4096).find(|n| !job.meets_target(*n)).unwrap();
+        let invalid = json!({"job_id": work.job_id, "nonce":bad});
+        assert_eq!(
+            send(&client, &url, &invalid).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(get().await.job_id, work.job_id);
+
+        // Skip the first valid solution on the release. The second parent
+        // must be this lane's actual winner, never the canonical fixture tip.
+        let (start, stride) = if index == 0 { (lane, 2) } else { (0, 1) };
+        let partition = ProtocolNoncePartition::new(start, stride, 4096).unwrap();
+        let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+        let mut solved = work.header;
+        solved.nonce = nonce;
+        let id = compute_block_hash_v3(&solved, &work.chain_id).unwrap();
+        let solution = json!({"job_id": work.job_id, "nonce":nonce});
+        let (left, right) = tokio::join!(
+            send(&client, &url, &solution),
+            send(&client, &url, &solution)
+        );
+        let winner = match (left.status(), right.status()) {
+            (StatusCode::CREATED, StatusCode::CONFLICT) => left,
+            (StatusCode::CONFLICT, StatusCode::CREATED) => right,
+            pair => panic!("expected one receipt, got {pair:?}"),
+        };
+        assert_eq!(winner.text().await.unwrap(), id);
+        assert_eq!(
+            send(&client, &url, &solution).await.status(),
+            StatusCode::CONFLICT
+        );
+        println!(
+            "D8_MINED {}",
+            json!({"chain":work.chain_id,"solution":solution,"header":solved,"tip":id})
+        );
+        previous = Some((solution, id));
+    }
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::GONE
+    );
+    println!("D8_ACK {}", previous.unwrap().1);
+}
