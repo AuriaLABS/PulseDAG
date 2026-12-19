@@ -4,7 +4,7 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 
 Date: 2026-09-25 UTC
 Parent issues: #1178, #794
-Source thesis: `ROADMAP_V3_0_0.md` Task P7
+Source thesis: `ROADMAP_1_0_0.md` Task P7
 Depends on: `PULSECLOCK_V1.md`, `GHOSTDAG` selected-parent / blue-red metadata
 
 Planning only. Does not ship a hosted explorer, change Task31 RPC identity, or claim a custody wallet.

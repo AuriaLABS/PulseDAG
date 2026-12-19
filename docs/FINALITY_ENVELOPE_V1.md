@@ -4,8 +4,8 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 
 Date: 2026-09-16 UTC
 Parent issues: #1178, #794
-Source thesis: `ROADMAP_V3_0_0.md` Task P8
-Depends on: `PULSECLOCK_V1.md`, cadence work in `ROADMAP_V3_0_0.md` Task P8
+Source thesis: `ROADMAP_1_0_0.md` Task P8
+Depends on: `PULSECLOCK_V1.md`, cadence work in `ROADMAP_1_0_0.md` Task P8
 
 Planning only. Does not enable default high cadence or change GHOSTDAG `k` on the Task31 candidate.
 

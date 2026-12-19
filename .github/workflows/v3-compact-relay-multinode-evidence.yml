@@ -38,8 +38,8 @@ jobs:
         run: |
           python3 -m py_compile scripts/v3_compact_relay_multinode_evidence.py
           bash -n scripts/v3_compact_relay_5n4m_rehearsal.sh
-          grep -Fq 'PULSEDAG_REHEARSAL_VERSION="v3.0.0"' scripts/v3_compact_relay_5n4m_rehearsal.sh
-          grep -Fq 'PULSEDAG_REHEARSAL_VERSION_SLUG="v3_0_0"' scripts/v3_compact_relay_5n4m_rehearsal.sh
+          grep -Fq 'PULSEDAG_REHEARSAL_VERSION="v1.0.0"' scripts/v3_compact_relay_5n4m_rehearsal.sh
+          grep -Fq 'PULSEDAG_REHEARSAL_VERSION_SLUG="v1_0_0"' scripts/v3_compact_relay_5n4m_rehearsal.sh
           grep -Fq 'PULSEDAG_CONSENSUS_MODE="legacy"' scripts/v3_compact_relay_5n4m_rehearsal.sh
           grep -Fq 'PULSEDAG_PROTOCOL_CONSENSUS_MODE="ghostdag_v1"' scripts/v3_compact_relay_5n4m_rehearsal.sh
           ! grep -Fq 'v2_3_0_private_5n_4m_rehearsal.sh' scripts/v3_compact_relay_5n4m_rehearsal.sh

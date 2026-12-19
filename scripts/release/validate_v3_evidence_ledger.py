@@ -323,12 +323,12 @@ def validate_ledger(raw: Any) -> None:
     }
     require_keys(candidate, "candidate", candidate_keys)
     require_only_keys(candidate, "candidate", candidate_keys)
-    if require_str(candidate["release_version"], "candidate.release_version") != "v3.0.0":
-        fail("candidate.release_version must be v3.0.0")
-    if require_str(candidate["version_file"], "candidate.version_file") != "v3.0.0":
-        fail("candidate.version_file must be v3.0.0")
-    if require_str(candidate["cargo_workspace_version"], "candidate.cargo_workspace_version") != "3.0.0":
-        fail("candidate.cargo_workspace_version must be 3.0.0")
+    if require_str(candidate["release_version"], "candidate.release_version") != "v1.0.0":
+        fail("candidate.release_version must be v1.0.0")
+    if require_str(candidate["version_file"], "candidate.version_file") != "v1.0.0":
+        fail("candidate.version_file must be v1.0.0")
+    if require_str(candidate["cargo_workspace_version"], "candidate.cargo_workspace_version") != "1.0.0":
+        fail("candidate.cargo_workspace_version must be 1.0.0")
     source_sha = require_commit(candidate["source_sha"], "candidate.source_sha")
     tree_sha = require_commit(candidate["tree_sha"], "candidate.tree_sha")
     validate_protocol_identities(candidate["protocol_identities"])
@@ -484,11 +484,11 @@ def sample_ledger() -> dict[str, Any]:
         "format_version": FORMAT_VERSION,
         "candidate_frozen": True,
         "candidate": {
-            "release_version": "v3.0.0",
+            "release_version": "v1.0.0",
             "source_sha": source,
             "tree_sha": tree,
-            "version_file": "v3.0.0",
-            "cargo_workspace_version": "3.0.0",
+            "version_file": "v1.0.0",
+            "cargo_workspace_version": "1.0.0",
             "protocol_identities": {
                 "p2p": "p2p-v3",
                 "transaction": "tx-v3",

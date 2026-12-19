@@ -10,7 +10,7 @@
 
 **Smart-contract implementation versus activation (owner decision 2026-10-21):** The bounded **core implementation must be complete, reproducibly tested and READY before mainnet** as tracked by [#1333](https://github.com/AuriaLABS/PulseDAG/issues/1333); it need not be declared READY before the earlier public testnet GO. Deployment/execution/state transitions stay **INACTIVE** on both public testnet and mainnet, regardless of implementation readiness. These are **separate acceptance states**: core compiler/VM tests run offline in a controlled harness, **not** as network activation. The core must be proven non-interfering with native-GHOSTDAG selected-parent, monetary PoW/blue-work, block ordering, state roots, reward and UTXO replay, P2P, startup/restart and miner templates. Do not count a code-complete VM as an activated consensus feature or waive any #1466/#1410/#781 gate.
 
-Read with [GHOSTDAG_SELECTION_DESIGN_SPEC.md](GHOSTDAG_SELECTION_DESIGN_SPEC.md), [GHOSTDAG_SELECTION_MULTI_PR_PLAN.md](GHOSTDAG_SELECTION_MULTI_PR_PLAN.md), and [ROADMAP_V3_0_0.md](ROADMAP_V3_0_0.md). Their general or v2-era proposals do not, on their own, freeze new `BlockHeaderV3` monetary consensus rules.
+Read with [GHOSTDAG_SELECTION_DESIGN_SPEC.md](GHOSTDAG_SELECTION_DESIGN_SPEC.md), [GHOSTDAG_SELECTION_MULTI_PR_PLAN.md](GHOSTDAG_SELECTION_MULTI_PR_PLAN.md), and [ROADMAP_1_0_0.md](ROADMAP_1_0_0.md). Their general or v2-era proposals do not, on their own, freeze new `BlockHeaderV3` monetary consensus rules.
 
 ## Evidence already merged, but not authoritative selection
 

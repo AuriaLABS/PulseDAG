@@ -4,7 +4,7 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 
 Date: 2026-09-15 UTC
 Parent issues: #1163, #794
-Source thesis: `ROADMAP_V3_0_0.md` Task P2
+Source thesis: `ROADMAP_1_0_0.md` Task P2
 Related: `PULSECLOCK_V1.md`, `COVENANT_VAULT_V1.md`
 
 This document defines declared access sets for a future programmable transaction format. It does **not** authorize Transaction Protocol v3, reinterpret Transaction Protocol v2, enable covenants/contracts, or change GHOSTDAG selection.

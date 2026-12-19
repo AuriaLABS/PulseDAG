@@ -1,6 +1,6 @@
 # PulseDAG v3 developer guide
 
-Revision: 2026-12-17. This is a development guide, not a launch procedure. The first public network is not launched; the active software target is v3.0.0. See [roadmap](ROADMAP_V3_0_0.md) and [contributing rules](../CONTRIBUTING.md).
+Revision: 2026-12-17. This is a development guide, not a launch procedure. The first public network is not launched; the active software target is v3.0.0. See [roadmap](ROADMAP_1_0_0.md) and [contributing rules](../CONTRIBUTING.md).
 
 ## Work on one exact candidate
 

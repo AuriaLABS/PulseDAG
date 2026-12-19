@@ -50,8 +50,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
-          test "$(tr -d '\r\n' < VERSION)" = "v3.0.0"
-          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "3.0.0"
+          test "$(tr -d '\r\n' < VERSION)" = "v1.0.0"
+          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "1.0.0"
 
       - name: Validate v3 observability syntax
         shell: bash
@@ -99,7 +99,7 @@ jobs:
           jq -e '
             .gate == "v3.0.0-observability" and
             .candidate_sha == env.CANDIDATE_SHA and
-            .release_line == "v3.0.0" and
+            .release_line == "v1.0.0" and
             .result == "PASS" and
             .public_testnet_ready == false and
             .thirty_day_public_testnet_clock_started == false and

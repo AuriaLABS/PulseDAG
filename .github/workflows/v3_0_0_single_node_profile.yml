@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - configs/single-node/**
-      - docs/ROADMAP_V3_0_0.md
+      - docs/ROADMAP_1_0_0.md
       - scripts/v3_0_0_single_node_preflight.sh
       - .github/workflows/v3_0_0_single_node_profile.yml
   workflow_dispatch:
@@ -25,8 +25,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(tr -d '\r\n' < VERSION)" = "v3.0.0"
-          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "3.0.0"
+          test "$(tr -d '\r\n' < VERSION)" = "v1.0.0"
+          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "1.0.0"
           grep -Fq '`public_testnet_ready=false`' docs/VERSION_MATRIX.md
           grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
           grep -Fq '`contracts_enabled=false`' docs/VERSION_MATRIX.md

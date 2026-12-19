@@ -183,11 +183,11 @@ def validate_public_template_assignments(body: str, path: str) -> dict[str, str]
 
 
 def main() -> None:
-    if text("VERSION").strip() != "v3.0.0":
-        fail("VERSION is not v3.0.0")
+    if text("VERSION").strip() != "v1.0.0":
+        fail("VERSION is not v1.0.0")
     cargo = text("Cargo.toml")
-    if 'version = "3.0.0"' not in cargo:
-        fail("Cargo workspace version is not 3.0.0")
+    if 'version = "1.0.0"' not in cargo:
+        fail("Cargo workspace version is not 1.0.0")
 
     security = require(
         "SECURITY.md",
@@ -276,8 +276,8 @@ def main() -> None:
         "contracts_enabled=false",
     )
     require(
-        "docs/ROADMAP_V3_0_0.md",
-        "ACTIVE v3.0.0 CANDIDATE ROADMAP",
+        "docs/ROADMAP_1_0_0.md",
+        "ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP",
         "contracts_enabled=true",
     )
     require(

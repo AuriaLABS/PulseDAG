@@ -5,7 +5,7 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 Date: 2026-09-15 UTC
 Parent issues: #1174, #794
 Depends on: `PULSECLOCK_V1.md`, `ACCESS_SET_V1.md`
-Source thesis: `ROADMAP_V3_0_0.md` Task P4
+Source thesis: `ROADMAP_1_0_0.md` Task P4
 
 Planning only. Does not authorize PulseVM, PulseProgs, generic ZK, a hidden sequencer, or Task31 identity change.
 

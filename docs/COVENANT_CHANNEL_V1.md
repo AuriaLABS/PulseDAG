@@ -5,7 +5,7 @@ Status: **FAIL-CLOSED MATCHER IN TREE** (not activated)
 Date: 2026-09-15 UTC
 Parent issues: #1173, #794
 Depends on: `PULSECLOCK_V1.md`, `ACCESS_SET_V1.md`, `COVENANT_MULTISIG_V1.md`
-Source thesis: `ROADMAP_V3_0_0.md` Task P3
+Source thesis: `ROADMAP_1_0_0.md` Task P3
 
 Planning only. Not admitted until an activation contract lists `channel_v1`.
 

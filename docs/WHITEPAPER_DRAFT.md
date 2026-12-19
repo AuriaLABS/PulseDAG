@@ -79,7 +79,7 @@ Integrated snapshot/generation and test-only error/unwind experiments (#1748–#
 
 ## 7. Launch and governance of protocol changes
 
-No public network exists yet. The [roadmap](ROADMAP_V3_0_0.md) targets a conditional public testnet by 2027-03-31, subject to minimum offline/CI consensus, security and identity gates and an explicit `GO_PUBLIC_TESTNET` in [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Real mining, convergence, transfers, pruning, reorgs and adversarial behavior are tested on that authorized public testnet. Its reset and incident rules must be published before launch.
+No public network exists yet. The [roadmap](ROADMAP_1_0_0.md) targets a conditional public testnet by 2027-03-31, subject to minimum offline/CI consensus, security and identity gates and an explicit `GO_PUBLIC_TESTNET` in [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Real mining, convergence, transfers, pruning, reorgs and adversarial behavior are tested on that authorized public testnet. Its reset and incident rules must be published before launch.
 
 Mainnet requires its own identity, a separate `GO_V3_MAINNET`, at least 30 consecutive days of meaningful public-testnet evidence and all final production gates. The bounded smart-contract core must be ready before mainnet but contract deployment, execution, state transitions and public contract RPC stay INACTIVE throughout v3.0.0. Any future consensus or activation change requires a separately reviewed version and decision.
 
