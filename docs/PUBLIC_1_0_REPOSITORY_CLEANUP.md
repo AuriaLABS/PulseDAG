@@ -17,6 +17,21 @@ Audit target: `main` at commit `49d3073cdc3cd3ad9b165909eddc03487aebefa1` (19 De
 
 The existing workspace is already split into application and crate directories. The cleanup should preserve that ownership model while breaking oversized modules into cohesive, reviewable files.
 
+## Preliminary single-protocol audit
+
+The first code-search pass found these prior-network compatibility surfaces. They are removal candidates for the v3-only first network, subject to a call-site/dependency check before deletion:
+
+| Area | Paths or symbols found | Required disposition |
+|---|---|---|
+| Transaction protocol | `docs/TRANSACTION_PROTOCOL_V2.md`, `TRANSACTION_VERSION_V1`, legacy validation/admission paths in `crates/pulsedag-core/src/tx_protocol.rs` and related RPC code | Remove prior-network v1/v2 admission and negotiation. Keep only transaction formats explicitly required by the initial v3 protocol. |
+| Consensus and genesis | `genesis_v2.rs`, `header_v2.rs`, `mining_v2.rs`, `pow_v2.rs`, `network_block_v2.rs`, `state_replay_v2.rs`, and legacy branches in `pow_protocol.rs` | Map production call sites; remove old network consensus/genesis paths once v3-only startup and replay are confirmed. |
+| Activation and storage | `protocol_startup_v2.rs`, `protocol_runtime_v2.rs`, and activated-v2 runtime records | Remove alternate protocol activation and restoration paths. Preserve only storage encoding versions required to read/write the v3 chain's own data. |
+| Wallet and P2P | `crates/pulsedag-wallet/src/protocol_v2.rs`, `crates/pulsedag-p2p/src/messages/protocol_v2.rs`, and versioned capability/handshake paths | Remove network negotiation/fallback for older protocols; keep v3-only peer identity and message admission. |
+| Component formats | v1/v2-labelled headers, transactions, RPC messages, and codecs imported by native-v3 modules | Inspect individually. A component schema number is not automatically a separate network protocol; retain it only when the v3 specification and active consumers require it. |
+
+This is a search-based inventory, not a proof that any one file is unreachable. The next code change must trace callers from node startup, RPC, wallet, miner, P2P, persistence, and replay before deleting a prior-network path. Add or retain tests that establish protocol-v3-only rejection and v3 behavior. Do not retain a protocol-v1/v2 compatibility suite as a reason to keep old production admission.
+
+
 ## Cleanup rules
 
 1. Preserve the current `main` history. Do not rewrite or force-push the repository to make it look newly created.
