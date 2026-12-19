@@ -26,7 +26,7 @@ Keep node RPC on loopback. Expose the exporter only to the monitoring network:
 ```bash
 python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url http://127.0.0.1:8080 \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --listen 0.0.0.0:9108 \
   --instance node-1
 ```
@@ -36,7 +36,7 @@ Verify one scrape without starting the HTTP server:
 ```bash
 python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url http://127.0.0.1:8080 \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --instance node-1 \
   --once
 ```
@@ -77,7 +77,7 @@ The validator checks:
 - mandatory consensus/state/mining/P2P/sync/RPC alert classes exist;
 - every alert runbook path exists;
 - the Prometheus example contains exactly five rehearsal targets;
-- the exporter accepts only the v3.0.0 inventory identity and rejects retired identities.
+- the exporter accepts only the v1.0.0 inventory identity and rejects retired identities.
 
 ## Guardrails
 

@@ -2,11 +2,11 @@
 
 The active v1.0.0 software-release, protocol-v3 observability package is versioned under:
 
-- `ops/observability/v3.0.0/README.md`
-- `ops/observability/v3.0.0/metrics-inventory.json`
-- `ops/observability/v3.0.0/prometheus-scrape.example.yml`
-- `ops/observability/v3.0.0/alert-rules.yml`
-- `ops/observability/v3.0.0/grafana-dashboard.json`
+- `ops/observability/v1.0.0/README.md`
+- `ops/observability/v1.0.0/metrics-inventory.json`
+- `ops/observability/v1.0.0/prometheus-scrape.example.yml`
+- `ops/observability/v1.0.0/alert-rules.yml`
+- `ops/observability/v1.0.0/grafana-dashboard.json`
 
 The canonical exporter remains:
 

@@ -32,4 +32,4 @@ groups:
         labels: {severity: critical, surface: storage}
         annotations:
           summary: Host filesystem free capacity is below fifteen percent; verify the PulseDAG RocksDB/snapshot volume immediately
-          runbook: ops/observability/v3.0.0/HOST_METRICS.md
+          runbook: ops/observability/v1.0.0/HOST_METRICS.md

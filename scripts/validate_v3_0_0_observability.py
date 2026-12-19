@@ -247,7 +247,7 @@ def validate_prometheus(validation: Validation) -> None:
     validation.require("metrics_path: /metrics" in body, "Prometheus scrapes the exporter metrics path")
     validation.require("alert-rules.yml" in body, "Prometheus loads the versioned alert rules")
     validation.require("alert-rules-operations.yml" in body, "Prometheus loads operations alerts")
-    validation.require("pulsedag-v3.0.0-host" in body and ":9100" in body, "Prometheus includes host exporter job")
+    validation.require("pulsedag-v1.0.0-host" in body and ":9100" in body, "Prometheus includes host exporter job")
     validation.require("private-testnet-v3.0.0" in body, "Prometheus labels the v3.0.0 private rehearsal network")
     validation.require("example.invalid" in body, "Prometheus example uses deliberately non-routable placeholders")
 

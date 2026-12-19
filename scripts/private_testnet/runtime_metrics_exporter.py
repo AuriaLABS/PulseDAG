@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-DEFAULT_INVENTORY = Path("ops/observability/v3.0.0/metrics-inventory.json")
+DEFAULT_INVENTORY = Path("ops/observability/v1.0.0/metrics-inventory.json")
 SUPPORTED_RELEASE_LINES = {"v1.0.0"}
 
 

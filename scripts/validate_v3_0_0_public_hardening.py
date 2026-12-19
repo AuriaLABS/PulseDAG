@@ -282,14 +282,14 @@ def main() -> None:
     )
     require(
         "docs/dashboard/README.md",
-        "ops/observability/v3.0.0/",
+        "ops/observability/v1.0.0/",
         "public_safe",
         "GET /metrics",
         "GET /status",
         "GET /mempool",
     )
     require(
-        "ops/observability/v3.0.0/metrics-inventory.json",
+        "ops/observability/v1.0.0/metrics-inventory.json",
         '"release_line":"v1.0.0"',
         '"/metrics"',
         '"/status"',
@@ -299,21 +299,21 @@ def main() -> None:
         "pulsedag_rpc_liveness_current_degraded",
     )
     require(
-        "ops/observability/v3.0.0/alert-rules.yml",
+        "ops/observability/v1.0.0/alert-rules.yml",
         "PulseDAGSelectedTipMismatch",
         "PulseDAGSnapshotVerificationStableFailure",
         "PulseDAGPeerIsolation",
         "PulseDAGMiningSubmitActorTimeout",
     )
     require(
-        "ops/observability/v3.0.0/prometheus-scrape.example.yml",
+        "ops/observability/v1.0.0/prometheus-scrape.example.yml",
         "pulsedag-v1.0.0",
         "network: private-testnet-v3.0.0",
         "alert-rules-operations.yml",
     )
     require(
         "scripts/private_testnet/runtime_metrics_exporter.py",
-        'DEFAULT_INVENTORY = Path("ops/observability/v3.0.0/metrics-inventory.json")',
+        'DEFAULT_INVENTORY = Path("ops/observability/v1.0.0/metrics-inventory.json")',
         '"v1.0.0"',
     )
 

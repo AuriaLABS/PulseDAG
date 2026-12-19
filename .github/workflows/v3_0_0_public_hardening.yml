@@ -12,7 +12,7 @@ on:
       - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
       - docs/ROADMAP_V3_0_0.md
-      - ops/observability/v3.0.0/**
+      - ops/observability/v1.0.0/**
       - scripts/private_testnet/runtime_metrics_exporter.py
       - scripts/validate_v3_0_0_public_hardening.py
       - scripts/validate_v3_0_0_observability.py
@@ -30,7 +30,7 @@ on:
       - docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
       - docs/VERSION_MATRIX.md
       - docs/ROADMAP_V3_0_0.md
-      - ops/observability/v3.0.0/**
+      - ops/observability/v1.0.0/**
       - scripts/private_testnet/runtime_metrics_exporter.py
       - scripts/validate_v3_0_0_public_hardening.py
       - scripts/validate_v3_0_0_observability.py
@@ -121,11 +121,11 @@ jobs:
             docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md \
             docs/VERSION_MATRIX.md \
             docs/ROADMAP_V3_0_0.md \
-            ops/observability/v3.0.0/README.md \
-            ops/observability/v3.0.0/metrics-inventory.json \
-            ops/observability/v3.0.0/prometheus-scrape.example.yml \
-            ops/observability/v3.0.0/alert-rules.yml \
-            ops/observability/v3.0.0/grafana-dashboard.json \
+            ops/observability/v1.0.0/README.md \
+            ops/observability/v1.0.0/metrics-inventory.json \
+            ops/observability/v1.0.0/prometheus-scrape.example.yml \
+            ops/observability/v1.0.0/alert-rules.yml \
+            ops/observability/v1.0.0/grafana-dashboard.json \
             scripts/private_testnet/runtime_metrics_exporter.py \
             scripts/validate_v3_0_0_public_hardening.py \
             scripts/validate_v3_0_0_observability.py \
