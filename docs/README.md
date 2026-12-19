@@ -1,8 +1,8 @@
 # PulseDAG documentation
 
-Active development, CI, release evidence, and readiness work target **v3.0.0**.
+Active development, CI, release evidence, and readiness work target **v1.0.0**.
 
-`main` is the moving v3.0.0 construction line, not a frozen tag. The exact candidate is not yet frozen, and this state does not authorize a GitHub Release, public-testnet launch, mainnet launch, Day 0, default high-cadence activation, or smart contracts.
+`main` is the moving v1.0.0 construction line, not a frozen tag. The exact candidate is not yet frozen, and this state does not authorize a GitHub Release, public-testnet launch, mainnet launch, Day 0, default high-cadence activation, or smart contracts.
 
 Current guardrails:
 
@@ -10,7 +10,7 @@ Current guardrails:
 - `public_testnet_ready=false`;
 - `thirty_day_public_testnet_clock_started=false`;
 - `contracts_enabled=false`;
-- active release/readiness CI must identify v3.0.0;
+- active release/readiness CI must identify v1.0.0;
 - PulseDAG has no previously deployed network; no legacy network compatibility is required.
 
 ## Start here
@@ -27,7 +27,7 @@ Current guardrails:
 - [`MONETARY_POLICY_V3_0_0.md`](MONETARY_POLICY_V3_0_0.md)
 - [`runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md`](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md)
 
-## Current v3.0.0 authority
+## Current v1.0.0 authority
 
 The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting and pre-maturity reserve checks (#1752, #1759, #1764, #1766, #1769, #1770). The owner [approved and authorized GD-08 as the monetary authority](MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 19 December 2026. Production integration and network-bound activation remain pending. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
 
@@ -60,7 +60,7 @@ Transaction/header v2 documents remain protocol-component specifications inside 
 - [`BURN_IN_GATE.md`](BURN_IN_GATE.md)
 - [`checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md`](checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md)
 
-Earlier development evidence may be retained for applicable regression and provenance, not network compatibility. It does not satisfy a v3.0.0 launch gate unless the corresponding v3 workflow reruns it against the exact v3 candidate SHA.
+Earlier development evidence may be retained for applicable regression and provenance, not network compatibility. It does not satisfy a v1.0.0 launch gate unless the corresponding v3 workflow reruns it against the exact v3 candidate SHA.
 
 ## v3 product and protocol work
 
