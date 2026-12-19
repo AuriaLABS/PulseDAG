@@ -35,6 +35,19 @@ The active cleanup guidance says to classify historical material first, preserve
 6. **Keep the default build and contributor path small.** Separate supported product code and developer commands from studies, historical oracle code and one-off experiments. Make study-only features explicit and ensure they cannot activate a public path.
 7. **No release claims from cleanup alone.** A clean tree and version 1.0.0 do not establish readiness. Exact-candidate CI, artifact provenance, testnet identity, operational evidence and the separate #781 GO remain required.
 
+## First measured modularization targets
+
+Line counts and byte sizes below come from the tracked files at main 49d3073. They are refactor candidates, not approved deletions; production behavior and test coverage must stay identical.
+
+| File | Size | What the source shows | Safe first step |
+| --- | ---: | --- | --- |
+| crates/pulsedag-p2p/src/lib.rs | 17,507 lines / 718,894 bytes | Several P2P responsibilities already have child modules, but the root file still owns extensive peer accounting, runtime and multiple inline test sections. | Continue extracting one cohesive production responsibility per PR; keep the existing P2P APIs and protocol-v3-only target explicit. Do not move all tests as one block because test modules are interleaved with production code. |
+| apps/pulsedagd/src/main.rs | 12,791 lines / 664,742 bytes | The file already declares feature modules, yet startup/orchestration and a large inline test module remain together. The final unit-test module begins at line 10,409. | First move the final #[cfg(test)] module to a sibling tests.rs child module without changing its test bodies; then extract lifecycle/orchestration by responsibility. |
+| crates/pulsedag-storage/src/lib.rs | 4,756 lines / 187,047 bytes | Storage, snapshots, prune/recovery, reports and a large inline test module share the crate root. | Separate tests and then split storage concerns while preserving database schema, keys and replay semantics. |
+| crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs | 5,293 lines / 199,849 bytes | File-level docs label it dormant, trial-only, linear-only and without production caller/writer/network activation. | Verify exported references; then isolate it as offline study/test support so trial APIs are not part of the production surface. Preserve useful vectors as regression evidence. |
+
+The line-count audit is based on the exact retrieved source at the recorded commit, not a local execution of the cleanup scanner. It is a starting map only.
+
 ## Work sequence
 
 ### 1. Freeze the 1.0.0 version surface
