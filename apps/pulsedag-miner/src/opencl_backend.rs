@@ -906,6 +906,23 @@ mod tests {
     }
 
     #[test]
+    fn pulsehash_reservations_stop_opencl_before_launch() {
+        let mut identity = activated_identity();
+        identity.chain_id = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.into();
+        let launcher = FakeLauncher::failing("unexpected OpenCL call");
+        let result = mine_canonical_with_launcher(
+            &test_backend(0, 1, 64),
+            header(BLOCK_HEADER_VERSION_V2, 1),
+            1,
+            1,
+            Some(&identity),
+            &launcher,
+        );
+        assert!(launcher.calls().is_empty());
+        assert!(result.unwrap_err().to_string().contains("PulseHash"));
+    }
+
+    #[test]
     fn activated_v2_uses_canonical_protocol_pow_work() {
         let target_bits = 1;
         let header = header(BLOCK_HEADER_VERSION_V2, target_bits);

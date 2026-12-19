@@ -536,6 +536,20 @@ mod tests {
     ];
 
     #[test]
+    fn pulsehash_reservations_stop_cpu_search_and_recheck() {
+        let chain = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN;
+        let mut legacy = legacy_identity();
+        legacy.chain_id = chain.into();
+        for identity in [legacy, activated_identity(chain)] {
+            let h = header(identity.block_header_protocol_version, 1);
+            let search = mine_header_strided_for_protocol(h.clone(), 1, 1, 1, &identity);
+            let check = verify_backend_result_for_protocol(&h, 1, &identity);
+            assert!(search.unwrap_err().to_string().contains("PulseHash"));
+            assert!(check.unwrap_err().to_string().contains("PulseHash"));
+        }
+    }
+
+    #[test]
     fn unbound_search_rejects_non_v1_before_hashing() {
         for version in NOT_LEGACY_V1 {
             let h = header(version, 1);

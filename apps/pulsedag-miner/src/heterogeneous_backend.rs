@@ -510,6 +510,30 @@ mod tests {
     }
 
     #[test]
+    fn pulsehash_reservations_stop_mixed_work_before_launch() {
+        let identity = ProtocolActivationIdentity::legacy_default_for_chain(
+            pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN,
+            "55".repeat(32),
+        );
+        let launcher = Arc::new(FakeMixedLauncher {
+            hashes: BTreeMap::new(),
+            calls: Mutex::new(Vec::new()),
+            batch_size: 1,
+        });
+        let backend = HeterogeneousMiningBackend::with_launcher(
+            vec![
+                AcceleratorDeviceKey::cuda(1),
+                AcceleratorDeviceKey::opencl(4),
+            ],
+            launcher.clone(),
+        )
+        .unwrap();
+        let result = backend.mine_header_for_protocol(header(1), 2, 1, 1, &identity);
+        assert!(launcher.calls().is_empty());
+        assert!(result.unwrap_err().to_string().contains("PulseHash"));
+    }
+
+    #[test]
     fn mixed_schedule_covers_nonce_domain_once_across_cuda_and_opencl() {
         let target_bits = 0x0300_0001;
         let header = header(target_bits);
