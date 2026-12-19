@@ -2,7 +2,7 @@
 
 ## First-network tooling
 
-The software candidate is v3.0.0. Public native-v3 testnet is the first deployed network; no prior chain migration or private live network is required.
+The software release target is v1.0.0, using protocol v3. Public native-v3 testnet is the first deployed network; no prior chain migration or private live network is required.
 
 - `v3_0_0_preflight_check.sh` — repository candidate identity and claim checks.
 - `v3_0_0_single_node_preflight.sh` — isolated node preparation checks.

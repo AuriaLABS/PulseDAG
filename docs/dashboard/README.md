@@ -1,6 +1,6 @@
 # PulseDAG operator dashboards
 
-The active v3.0.0 release-candidate/private-rehearsal observability package is versioned under:
+The active v1.0.0 software-release, protocol-v3 observability package is versioned under:
 
 - `ops/observability/v3.0.0/README.md`
 - `ops/observability/v3.0.0/metrics-inventory.json`

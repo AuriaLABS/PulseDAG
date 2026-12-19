@@ -161,7 +161,7 @@ grep -q '^pulsedag_node_best_height 2400$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_chain_commit_publish_mismatch_total 0$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_mining_submit_actor_timeout_total 1$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_sync_selected_tip_mismatch 0$' "$tmp_dir/metrics.txt"
-grep -q '^pulsedag_exporter_info{instance="node-fixture",release_line="v3.0.0"} 1$' \
+grep -q '^pulsedag_exporter_info{instance="node-fixture",release_line="v1.0.0"} 1$' \
   "$tmp_dir/metrics.txt"
 
 if python3 scripts/private_testnet/runtime_metrics_exporter.py \
@@ -196,4 +196,4 @@ grep -Fq "unsupported release line" "$tmp_dir/retired.err"
 test ! -s "$tmp_dir/retired.out"
 done
 
-echo "PASS: v3.0.0 observability contract"
+echo "PASS: v1.0.0 observability contract"

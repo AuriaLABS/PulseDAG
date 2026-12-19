@@ -1,4 +1,4 @@
-# v3.0.0 public-testnet burn-in gate
+# PulseDAG 1.0.0 public-testnet burn-in gate (initial protocol v3)
 
 This gate applies only after a separate public-testnet launch decision has been recorded and the first public-testnet launch has occurred. Task31 release/activation validation does not start this clock.
 
@@ -28,4 +28,4 @@ Completing prototype Task31 or exact-candidate local/CI validation does not sati
 - `thirty_day_public_testnet_clock_started=false`
 - `contracts_enabled=false`
 
-Bounded contract core implementation can proceed offline and must be READY before mainnet; deployment, execution, state transitions and public contract RPC remain INACTIVE on both v3.0.0 public networks. A separate later protocol decision is required for activation. Burn-in never grants it.
+Bounded contract core implementation can proceed offline and must be READY before mainnet; deployment, execution, state transitions and public contract RPC remain INACTIVE on public networks running software release 1.0.0 and protocol v3. A separate later protocol decision is required for activation. Burn-in never grants it.

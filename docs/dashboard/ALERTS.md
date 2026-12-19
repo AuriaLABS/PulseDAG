@@ -1,6 +1,6 @@
 # PulseDAG first-network alert policy
 
-The current candidate alert definitions and thresholds are maintained only in [v3.0.0 alert rules](../../ops/observability/v3.0.0/alert-rules.yml) and [host operations alerts](../../ops/observability/v3.0.0/alert-rules-operations.yml). They are operating baselines, not consensus parameters or authorization to launch.
+The current candidate alert definitions and thresholds are maintained only in [v1.0.0 alert rules for protocol v3](../../ops/observability/v3.0.0/alert-rules.yml) and [host operations alerts](../../ops/observability/v3.0.0/alert-rules-operations.yml). They are operating baselines, not consensus parameters or authorization to launch.
 
 ## Response surfaces
 

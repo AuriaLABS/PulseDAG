@@ -1,5 +1,5 @@
 groups:
-  - name: pulsedag-v3.0.0-operational-safety
+  - name: pulsedag-v1.0.0-operational-safety
     interval: 15s
     rules:
       - alert: PulseDAGSubmitFinalityUnknown

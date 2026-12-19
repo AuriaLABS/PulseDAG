@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Active observability validator entrypoint for the v3.0.0 candidate."""
+"""Active observability validator entrypoint for the v1.0.0 candidate."""
 
 from __future__ import annotations
 

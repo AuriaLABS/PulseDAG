@@ -1,6 +1,6 @@
-# PulseDAG v3.0.0 release-candidate observability
+# PulseDAG v1.0.0 software-release observability for protocol v3
 
-This directory is the canonical observability package for the v3.0.0 release-candidate and private launch-rehearsal line. It is an implementation/evidence package, not public-testnet authorization.
+This directory is the canonical observability package for the v1.0.0 software-release line and protocol-v3 launch rehearsal. It is an implementation/evidence package, not public-testnet authorization.
 
 The package deliberately polls only RPC routes that exist in the `public_safe` profile:
 
@@ -15,9 +15,9 @@ It does **not** require `/admin/*`, `/runtime`, wallet routes, credentials, bear
 - `metrics-inventory.json`: versioned mapping from exact Rust response fields to Prometheus metrics.
 - `prometheus-scrape.example.yml`: five-node private-rehearsal scrape baseline.
 - `alert-rules.yml`: warning/critical thresholds for consensus commit/state, storage, mining submit finality, P2P recovery, sync convergence, RPC liveness and mempool pressure.
-- `grafana-dashboard.json`: importable v3.0.0 dashboard baseline.
+- `grafana-dashboard.json`: importable v1.0.0 dashboard baseline.
 
-The exporter remains `scripts/private_testnet/runtime_metrics_exporter.py`. Only the v3.0.0 inventory is accepted. Retired inventories remain in Git history.
+The exporter remains `scripts/private_testnet/runtime_metrics_exporter.py`. Only the v1.0.0 inventory is accepted. Retired inventories remain in Git history.
 
 ## Start one exporter per node
 
