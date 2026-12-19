@@ -294,7 +294,7 @@ def main() -> int:
             print(f"- {error}", file=sys.stderr)
         return 1
 
-    print("PASS: v3.0.0 observability package is public-safe, versioned and fail-closed")
+    print("PASS: v1.0.0 observability package is public-safe, versioned and fail-closed")
     print(f"validated {len(validation.passes)} package invariants")
     return 0
 
