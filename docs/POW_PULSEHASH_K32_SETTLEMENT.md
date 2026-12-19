@@ -48,7 +48,7 @@ export PULSEDAG_K32_EXCHANGE="$tmp/settlement.json"
 python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE"
 sha256sum "$PULSEDAG_K32_EXCHANGE"
 cargo test --locked -p pulsedag-core --lib \
-  pow_v3::tests::k32_settlement_rejects_legacy_work_even_with_a_valid_old_digest -- --exact
+  pow_v3::tests::dedicated_d8_studies_reject_legacy_work_even_when_both_digests_pass -- --exact
 cargo test --locked -p pulsedag-core --features pulsehash-study --lib \
   native_gd08_hybrid_ordinary_trial_v3::pulsehash::settlement_tests::k32_zero_issuance_through_signed_spend -- --ignored --exact
 cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \
@@ -78,8 +78,37 @@ PulseHash frame must reject their proofs, and neither historical header
 nor historical envelope restore can import them. The journal separately
 checks stale recovery, a forged body and a deleted membership row.
 
-The default v3 KHeavyHash adapter rejects the reserved chain ID even
-without the study feature. All other identities keep their prior behavior.
+### Same transaction on competing branches
+
+The K=32 storage test signs the same spend again with the public test
+ML-DSA-65 seed and a different fixed signing input. It keeps the Ed25519
+signature and signing message. The transaction ID must remain stable while
+the witness ID and witness root change. Two newly solved sibling headers
+put the alternate witness on either side of the original block ID.
+
+Each run spends the released coin at position 7,202, reopens the journal,
+then switches to the lower-ID sibling of equal work. Either witness can
+win. Both runs must retain the exact two live outputs, the same state root
+and one atom of fees. The tip, stored body and publication generation must
+change. Pairing the winning header with the displaced witness must fail
+both before publication and after an on-disk body substitution. This is a
+single terminal switch on a fixed prefix. It does not cover simultaneous
+inclusion in a larger merge set.
+
+Rust checks both block IDs against the independent Python vector. The
+vector's `root` field is the witness root. To regenerate with OpenSSL 3.5
+and its ML-DSA test entropy option, use the public test seed only.
+
+```bash
+set -euo pipefail
+python3 -O scripts/pulsehash_k32_settlement.py --emit-witness | \
+  cmp - docs/fixtures/pulsehash_v1_1_k32_witness.json
+```
+
+### Remaining gates
+
+The default v3 KHeavyHash adapter rejects the four dedicated D=8 study
+identities even without the study feature. Historical controls still pass.
 The journal remains isolated from accepted state. Live writer integration,
 arbitrary reorganization, CPU/GPU migration, public parameter measurements
 and launch approval remain separate gates under #1410, #1466, #1628 and #781.

@@ -132,15 +132,44 @@ def generate(owner, *, keys=None, pins=None):
     return expected, bodies
 
 
+def witness_pins(keys, owner):
+    """Re-sign the same payment and solve the two sides of the equal-work tie."""
+    pins = json.loads(PINS.read_text(encoding="utf-8"))
+    other, bodies = generate(owner, keys=keys)
+    txid, wtxid = other["spend"]
+    if (txid != pins["spend"][0] or wtxid == pins["spend"][1]
+            or other["edges"][:2] != pins["edges"][:2]
+            or other["edges"][2]["root"] != pins["edges"][2]["root"]):
+        raise ValueError("unexpected alternate spend")
+    chain, tip = pins["chain"], pins["edges"][2]["tip"]
+    header = bodies[-1]["header"].copy()
+    matrix = s.chain_matrix(chain)
+    pre = s.canonical_header(header, chain, False)
+    pair = {}
+    for nonce in range(4096):
+        if int.from_bytes(s.digest(matrix, pre, nonce), "big") > s.target(header["difficulty"]):
+            continue
+        header["nonce"] = nonce
+        block = s.sha(s.canonical_header(header, chain, True)).hex()
+        if block == tip:
+            raise ValueError("witness change did not change block identity")
+        pair.setdefault("lower" if block < tip else "higher", [nonce, block])
+        if len(pair) == 2:
+            return dict(txid=txid, wtxid=wtxid, root=header["merkle_root"], **pair)
+    raise ValueError("missing sibling in the nonce budget")
+
+
 def main(args):
-    if args == ["--emit"]:
+    if args in (["--emit"], ["--emit-witness"]):
         with tempfile.TemporaryDirectory() as tmp:
-            keys = s.keypair(Path(tmp), 17, 17 ^ 0x5A)
+            alternate = args == ["--emit-witness"]
+            keys = s.keypair(Path(tmp), 17, 17 ^ 0x5A, test_entropy=b"\x35"*32 if alternate else None)
             owner = hashlib.sha3_256(b"PulseDAG:pq-address:v1" + b"".join(map(s.lp, keys[0]))).digest()
-            print(json.dumps(generate(owner, keys=keys)[0], indent=2))
+            result = witness_pins(keys, owner) if alternate else generate(owner, keys=keys)[0]
+            print(json.dumps(result, indent=2))
         return
     if len(args) != 2 or args[0] != "--exchange":
-        raise SystemExit("use --emit or --exchange FILE")
+        raise SystemExit("use --emit, --emit-witness or --exchange FILE")
     pins = json.loads(PINS.read_text(encoding="utf-8"))
     actual, blocks = generate(bytes.fromhex(pins["owner"]), pins=pins)
     if len(blocks) != 7207 or json.dumps(actual, sort_keys=True) != json.dumps(pins, sort_keys=True):

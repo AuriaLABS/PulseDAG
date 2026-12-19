@@ -11,7 +11,9 @@ use crate::{
         economic_maturity_reached, economic_time_ns_for_score, subsidy_atoms_for_score,
         total_supply_atoms_for_score, COINBASE_MATURITY_NS, PRODUCTION_CADENCE_V3,
     },
-    native_gd08_order_kernel_v3::order_replayed_study,
+    native_gd08_order_kernel_v3::{
+        authenticated_order_digest, order_replayed_study, DormantGd08AnchorSlot,
+    },
     native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
     pow_v3::{pulsehash_cpu_study::CpuProfile, K32_SETTLEMENT_CHAIN},
     reward_settlement_v3::{settlement_outpoint_v3, validate_dormant_hybrid_non_genesis_reward_v3},
@@ -31,9 +33,9 @@ pub fn start_first_maturity_study<'a>(
     envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
     hypothesis: DormantGd08OrdinaryHypothesisV3,
 ) -> Result<maturity::FirstMaturity<'a>, PulseError> {
-    let prefix =
-        inspect_pulsehash_d8_from_genesis(binding, genesis_ns, tip, envelopes, hypothesis)?;
-    maturity::FirstMaturity::from_prefix(binding, envelopes, tip, prefix)
+    let order = zero_issuance_order(binding, genesis_ns, tip, envelopes)?;
+    let prefix = project(binding, envelopes, &[], hypothesis, order.clone())?;
+    maturity::FirstMaturity::from_prefix(binding, envelopes, tip, prefix, order)
 }
 
 fn reward_claim<'a>(
@@ -86,6 +88,16 @@ pub fn inspect_pulsehash_d8_from_genesis(
     envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
     hypothesis: DormantGd08OrdinaryHypothesisV3,
 ) -> Result<Projection, PulseError> {
+    let order = zero_issuance_order(binding, genesis_ns, tip, envelopes)?;
+    project(binding, envelopes, &[], hypothesis, order)
+}
+
+fn zero_issuance_order(
+    binding: &ChainBindingV3,
+    genesis_ns: u64,
+    tip: &BlockId,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+) -> Result<DormantGd08OrderPreview, PulseError> {
     let order = authenticated_order(
         binding,
         genesis_ns,
@@ -100,7 +112,7 @@ pub fn inspect_pulsehash_d8_from_genesis(
             return Err(reject("nonempty pre-maturity branch root"));
         }
     }
-    project(binding, envelopes, &[], hypothesis, order)
+    Ok(order)
 }
 
 // Shared with the test-only signed recovery exchange. The exchange has a

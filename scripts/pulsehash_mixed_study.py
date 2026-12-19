@@ -67,7 +67,7 @@ def configuration(p, opening, divisor=2):
     return CONFIG + config_bytes(K) + rules + bytes([p]) + bytes.fromhex(opening)
 
 
-def keypair(directory, ed, pq):
+def keypair(directory, ed, pq, *, test_entropy=None):
     # Deliberately public, deterministic test seeds. Never load a user's keys.
     def openssl(*args):
         return subprocess.check_output(["openssl", *args])
@@ -83,7 +83,8 @@ def keypair(directory, ed, pq):
         path = directory / "message"
         path.write_bytes(message)
         args = ["pkeyutl", "-sign", "-rawin", "-in", path, "-keyform", "DER", "-inkey"]
-        pair = [openssl(*args, keys[0]), openssl(*args, keys[1], "-pkeyopt", "deterministic:1")]
+        mode = "deterministic:1" if test_entropy is None else "hextest-entropy:" + test_entropy.hex()
+        pair = [openssl(*args, keys[0]), openssl(*args, keys[1], "-pkeyopt", mode)]
         if list(map(len, pair)) != [64, 3309]:
             raise ValueError("unexpected signature sizes")
         return pair

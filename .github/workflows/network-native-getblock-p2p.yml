@@ -1,0 +1,61 @@
+name: "Network / native-v3 GetBlock P2P (NO GO)"
+
+# Candidate framing, authenticated correlation and the pull controller share
+# one pinned toolchain and build. The larger Noise replay and accepted reader
+# have independent workflows and retain their original test commands.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/network-native-getblock-p2p.yml"
+      - "Cargo.lock"
+      - "configs/public-testnet/node.env.template"
+      - "crates/pulsedag-core/src/block_envelope_v3.rs"
+      - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/getblock.rs"
+      - "crates/pulsedag-p2p/src/lib.rs"
+      - "crates/pulsedag-p2p/src/messages.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_correlation_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_noise_pull_controller_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_sync_recovery_v1.rs"
+      - "crates/pulsedag-p2p/tests/native_v3_noise_pull_controller_real_swarm.rs"
+      - "scripts/check_getblock_no_activation.py"
+      - "scripts/check_native_getblock_inert.py"
+      - "scripts/run_native_getblock_tests.sh"
+      - "scripts/tests/test_native_getblock_ci.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  native-v3-correlation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CANDIDATE_SHA }}
+      - name: Enforce first-network release barriers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          python3 scripts/check_native_getblock_inert.py --self-test
+          python3 scripts/check_native_getblock_inert.py --scope p2p
+          bash scripts/tests/test_native_getblock_ci.sh
+      - name: Install pinned Rust 1.91
+        run: rustup toolchain install 1.91.0 --profile minimal --component rustfmt,clippy
+      - name: Exact-head Rustfmt
+        run: cargo +1.91.0 fmt --all -- --check
+      - name: Verify native candidate, correlation, recovery and real Noise pull
+        run: bash scripts/run_native_getblock_tests.sh
+      - name: Strict P2P Clippy
+        run: cargo +1.91.0 clippy --locked -p pulsedag-p2p --all-targets -- -D warnings
+      - name: Lockfile unchanged
+        run: git diff --exit-code -- Cargo.lock

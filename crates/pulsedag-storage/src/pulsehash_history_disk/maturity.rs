@@ -6,12 +6,15 @@ use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
-    native_gd08_hybrid_ordinary_trial_v3::pulsehash::maturity::{Boundary, FirstMaturity},
+    header_v3::compute_block_hash_v3,
+    native_gd08_hybrid_ordinary_trial_v3::pulsehash::maturity::{
+        Boundary, FirstMaturity, ReplayCommitments,
+    },
 };
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
 use serde_json::json;
 
-const STORE: &str = "pulsehash-d8-maturity-study-v1.rocksdb";
+const STORE: &str = "pulsehash-d8-maturity-study-v2.rocksdb";
 const OPENING: u64 = 7_200;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 type Rows = BTreeMap<String, Vec<u8>>;
@@ -26,7 +29,8 @@ fn record(view: &FirstMaturity<'_>, generation: u64) -> Result<Vec<u8>, String> 
     let edge = view.boundary();
     let coins: Vec<_> = view.coins().values().collect();
     serde_json::to_vec(&json!({
-        "schema": "pulsehash-d8-maturity-study-v1",
+        "schema": "pulsehash-d8-maturity-study-v2",
+        "commitments": view.commitments(generation),
         "generation": generation,
         "score": edge.score, "tip": edge.tip, "height": edge.height,
         "root": edge.root, "balance": edge.balance, "issued": edge.issued,
@@ -210,6 +214,28 @@ impl<'a> State<'a> {
     }
 }
 
+/// Retained by the issuer. A worker may supply only a job ID and nonce.
+/// The solved block hash is never part of a job.
+pub struct PulseHashMaturityJob {
+    id: String,
+    draft: BlockEnvelopeV3,
+    base: Boundary,
+}
+
+impl PulseHashMaturityJob {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn draft(&self) -> &BlockEnvelopeV3 {
+        &self.draft
+    }
+
+    pub fn base(&self) -> &Boundary {
+        &self.base
+    }
+}
+
 /// A single owner serializes validation, synchronous persistence and
 /// publication. Any ambiguous write or panic requires a fresh audited open.
 pub struct PulseHashMaturityJournal<'a> {
@@ -268,6 +294,72 @@ impl<'a> PulseHashMaturityJournal<'a> {
         let published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
         let current = published.as_ref().ok_or("maturity writer requires audit")?;
         Ok(current.view.boundary().clone())
+    }
+
+    /// Return the generation, history and order as one audited view.
+    pub fn commitments(&self) -> Result<ReplayCommitments, String> {
+        self.with_audit(|state| Ok(state.view.commitments(state.generation)))
+    }
+
+    fn with_audit<T>(
+        &self,
+        read: impl FnOnce(&State<'a>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut published = self.state.lock().map_err(|_| "poisoned maturity writer")?;
+        let state = published.as_ref().ok_or("maturity writer requires audit")?;
+        if let Err(error) = state.audit(&self.db) {
+            *published = None;
+            return Err(error);
+        }
+        read(state)
+    }
+
+    /// Validate the complete nonce-zero body before offering work. Retain a
+    /// private copy so a submission cannot substitute any transaction or root.
+    pub fn prepare_job(&self, draft: &BlockEnvelopeV3) -> Result<PulseHashMaturityJob, String> {
+        self.with_audit(|state| {
+            // The empty hash becomes 64 ASCII hex digits. A one-digit
+            // nonce may grow to the 20 decimal digits of u64::MAX.
+            if encode(draft)?.len() > MAX_BODY_BYTES - 64 - 19 {
+                return Err("insufficient space for solved maturity block".into());
+            }
+            let id = state
+                .view
+                .prepare_job_id(state.generation, draft)
+                .map_err(message)?;
+            Ok(PulseHashMaturityJob {
+                id,
+                draft: draft.clone(),
+                base: state.view.boundary().clone(),
+            })
+        })
+    }
+
+    /// The same lock covers audit, the independent job check, monetary
+    /// evaluation, sync and publication. Never refresh a stale job in place.
+    pub fn submit_nonce(
+        &self,
+        job: &PulseHashMaturityJob,
+        submitted_id: &str,
+        nonce: u64,
+    ) -> Result<Boundary, String> {
+        self.commit(&job.base, |state| {
+            if submitted_id != job.id
+                || state
+                    .view
+                    .prepare_job_id(state.generation, &job.draft)
+                    .map_err(message)?
+                    != job.id
+            {
+                return Err("stale maturity proposal".into());
+            }
+            let mut block = job.draft.clone();
+            block.header.nonce = nonce;
+            block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
+            state
+                .advance(Step::Extend, &block, encode(&block)?)
+                .map_err(|_| "invalid maturity solution".to_owned())
+        })
     }
 
     /// The caller can propose a child and identify its base. Only the
