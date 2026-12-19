@@ -8,7 +8,7 @@
 - `scripts/native_v3_k_delay_sensitivity.py` computes non-empirical, assumed overlap tails at 2 blocks/s (500ms interval), using a homogeneous Poisson distribution and an **illustrative** Gamma-Poisson r=2 burst model for assumed delay windows. Those values are **not** measured propagation, anticone statistics, network safety guarantees, attack costs or a justified production K.
 - `scripts/test_native_v3_ghostdag_policy_stress.py` exercises a **42-vertex**, eight-parent symbolic merge with eight independent chains, each depth five. It distinguishes K=0/6/31/**32**/35 outcomes, checks the cluster bound independently for every accepted blue node, tests reversed map/parent order and rejects invalid ancestry and non-integer K. The eight-parent layout and K=32 are **experimental inputs**, not frozen caps.
 
-Exact-head CI: `.github/workflows/v3-native-ghostdag-symbolic-preflight.yml` runs both scripts with Python assertions on and off (`-O`), independently checks the deep-fork boundary cases and retains the assumed-latency JSON with `peer_delay_empirical_evidence=false`.
+Exact-head CI: `.github/workflows/v3-native-ghostdag-symbolic-preflight.yml` runs both scripts with Python assertions on and off (`-O`), independently checks the deep-fork boundary cases and retains the assumed-latency JSON with `peer_delay_empirical_evidence=false`. The consolidation candidate also runs the independent topology and target-work references in the same lightweight job, preserving each Python command and the artifact name and retention. All evidence remains diagnostic.
 
 Run locally:
 

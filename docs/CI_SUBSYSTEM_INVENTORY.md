@@ -9,7 +9,10 @@ the separately added hybrid-domain check.
 [Native GetBlock follow-up #1799](https://github.com/AuriaLABS/PulseDAG/pull/1799)
 merged as [5c87d00](https://github.com/AuriaLABS/PulseDAG/commit/5c87d001a7f2ea7b7892a22500571f6f2a39c3b2)
 with 116 tracked workflows and 160 job definitions before matrix expansion.
-The PoW-oracle proposal below projects 114 workflows and 158 job definitions.
+[PoW oracle consolidation #1802](https://github.com/AuriaLABS/PulseDAG/pull/1802)
+merged as [b108927](https://github.com/AuriaLABS/PulseDAG/commit/b1089271f1bfd8509c5bf35f99a43c873a57a389)
+with 114 workflow files and 158 job definitions. The DAG-oracle follow-up
+below projects 111 workflows and 155 job definitions.
 Six workflows still match every PR into `main`. All three scheduled and five
 reusable definitions are unchanged. Actual runs depend on changed paths,
 repository settings and the event.
@@ -165,8 +168,47 @@ retained unchanged.
   the PulseHash difficulty target. This is diagnostic evidence for POW-01.
   The active PulseHash candidate, GHOSTDAG, GPU and monetary gates remain
   separate and unchanged. No native admission or production setting changes.
-- Before retiring the old entry points, require the hosted candidate checks,
-  matched test names, source-route comparison and review of check consumers.
+- #1802 passed all 15 checks and automated code review on the exact head.
+  All four historical Rust names and the independent Python references passed.
+  The three retired workflow definitions were removed in that merge.
+
+## Native DAG and symbolic policy oracle follow-up
+
+Keep the lightweight Python references distinct from the Rust compilation.
+The five diagnostic workflows map to the following two checks.
+
+| Old file | Old job | Destination |
+| --- | --- | --- |
+| `v3-dormant-anticone-matrix.yml` | `dormant-anticone-matrix` | Native DAG Rust |
+| `v3-dormant-native-merge-set-regression.yml` | `dormant-merge-set-only` | Native DAG Rust |
+| `v3-dormant-topology-oracle.yml` | `topology-only` | Symbolic Python |
+| `v3-dormant-work-policy-candidates.yml` | `work-policy-candidates` | Symbolic Python |
+| `v3-native-ghostdag-symbolic-preflight.yml` | `frozen-symbolic-policy` | Symbolic Python (same file and job) |
+
+- [Rust](../.github/workflows/consensus-native-dag-oracles.yml) retains all
+  six original selectors, including the separately observable arrival-order
+  and all-parent subsets. The [driver](../scripts/run_native_dag_oracle_tests.sh)
+  requires the original exact counts and at least five pairwise and 14 full
+  merge-set tests. The named result count must match the single clean summary.
+  An invalid scope fails the job while the other selectors remain observable.
+- The two old Rust groups share one Rust 1.91.0 installation, format check,
+  cache and strict core all-targets Clippy. The union of the original source
+  paths runs the full group. This extends the anticone and Clippy checks to
+  header/PoW-only changes and PRs with a non-main base.
+- [Symbolic Python](../.github/workflows/v3-native-ghostdag-symbolic-preflight.yml)
+  keeps the original dispatch path, display name, exact checkout and delay
+  model artifact name and 14-day retention. All five original Python command
+  blocks execute, retaining the normal and optimized checks. After verified
+  checkout, a failure in one reference does not suppress the other references.
+  Upload the delay output only if its own step succeeds. Manual runs now
+  include the topology and work references. No new dispatch or schedule.
+- Preserve all original source routes and extend them to the shared driver,
+  manifest and toolchain dependencies. Both consolidated groups use their
+  source path union and the PR base restriction of their broader old workflow.
+  Push remains limited to main.
+- These are diagnostic GHOSTDAG and work-policy checks. No change to active
+  consensus, empirical delay claims, approved network identity or launch
+  state. Retire the four superseded paths only after exact-head CI and review.
 
 ## Task39 replay and storage
 
