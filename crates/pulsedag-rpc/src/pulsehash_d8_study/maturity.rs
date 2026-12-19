@@ -37,15 +37,15 @@ impl<'a> PulseHashMaturityRpc<'a> {
         issue: impl FnOnce(u64) -> Option<(u64, Vec<Transaction>)>,
     ) -> Result<Option<PulseHashMaturityWork>, String> {
         let mut slot = self.slot.lock().map_err(|_| "poisoned maturity RPC")?;
-        let current = self.journal.boundary()?;
+        let current = self.journal.accepted_base()?;
         if slot.is_none() {
-            let Some((timestamp_ns, transactions)) = issue(current.score) else {
+            let Some((timestamp_ns, transactions)) = issue(current.boundary().score) else {
                 return Ok(None);
             };
             *slot = Some(self.journal.build_job(timestamp_ns, transactions)?);
         }
         let job = slot.as_ref().ok_or("missing maturity job")?;
-        if job.base() != &current {
+        if job.accepted_base() != &current {
             return Err("maturity job no longer matches journal".into());
         }
         Ok(Some(PulseHashMaturityWork {
