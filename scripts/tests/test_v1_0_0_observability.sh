@@ -146,7 +146,7 @@ for _ in {1..50}; do
 done
 curl --fail --silent "http://127.0.0.1:${port}/status" >/dev/null
 
-python3 scripts/validate_v3_0_0_observability.py
+python3 scripts/validate_v1_0_0_observability.py
 python3 scripts/validate_observability_package.py
 python3 -m py_compile scripts/private_testnet/runtime_metrics_exporter.py
 

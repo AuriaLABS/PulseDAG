@@ -3,7 +3,7 @@ set -euo pipefail
 
 ENV_FILE="${1:-}"
 if [[ -z "$ENV_FILE" || ! -f "$ENV_FILE" ]]; then
-  echo "usage: bash scripts/v3_0_0_single_node_preflight.sh <env-file>" >&2
+  echo "usage: bash scripts/v1_0_0_single_node_preflight.sh <env-file>" >&2
   exit 2
 fi
 

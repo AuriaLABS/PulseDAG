@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   workspace-validation:
-    uses: ./.github/workflows/v3_0_0_workspace_validation.yml
+    uses: ./.github/workflows/v1_0_0_workspace_validation.yml
     with:
       candidate_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       test_compile_timeout_minutes: '30'
@@ -202,7 +202,7 @@ jobs:
       - name: Verify p2p sync/rpc baseline harness syntax
         run: |
           set -euo pipefail
-          python -m py_compile scripts/p2p_sync_rpc_baselines_v3_0_0.py
+          python -m py_compile scripts/p2p_sync_rpc_baselines_v1_0_0.py
 
       - name: Verify pre-burn-in docs, evidence, and checklist references
         run: |
@@ -218,7 +218,7 @@ jobs:
             scripts/release/standalone_operator_smoke.sh
             scripts/release/verify_release_artifacts.py
             scripts/hot-path-baseline.sh
-            scripts/p2p_sync_rpc_baselines_v3_0_0.py
+            scripts/p2p_sync_rpc_baselines_v1_0_0.py
           )
 
           for path in "${required[@]}"; do
@@ -246,7 +246,7 @@ jobs:
 
           python scripts/release/package_release_artifacts.py --help >/dev/null
           python scripts/release/verify_release_artifacts.py --help >/dev/null
-          python scripts/p2p_sync_rpc_baselines_v3_0_0.py --help >/dev/null
+          python scripts/p2p_sync_rpc_baselines_v1_0_0.py --help >/dev/null
           echo "python entrypoints verified"
 
       - name: Stop smoke node

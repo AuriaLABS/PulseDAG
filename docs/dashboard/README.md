@@ -15,8 +15,8 @@ The canonical exporter remains:
 Validation commands:
 
 ```bash
-python3 scripts/validate_v3_0_0_observability.py
-bash scripts/tests/test_v3_0_0_observability.sh
+python3 scripts/validate_v1_0_0_observability.py
+bash scripts/tests/test_v1_0_0_observability.sh
 ```
 
 The compatibility command delegates to the active v3.0.0 validator:

@@ -4,11 +4,11 @@
 
 The software release target is v1.0.0, using protocol v3. Public native-v3 testnet is the first deployed network; no prior chain migration or private live network is required.
 
-- `v3_0_0_preflight_check.sh` — repository candidate identity and claim checks.
-- `v3_0_0_single_node_preflight.sh` — isolated node preparation checks.
+- `v1_0_0_preflight_check.sh` — repository candidate identity and claim checks.
+- `v1_0_0_single_node_preflight.sh` — isolated node preparation checks.
 - `v3_public_testnet_identity_shape_gate.py` — pre-GO identity shape validation.
-- `validate_v3_0_0_public_hardening.py` — fail-closed public preparation checks.
-- `validate_v3_0_0_observability.py` — monitoring package validation.
+- `validate_v1_0_0_public_hardening.py` — fail-closed public preparation checks.
+- `validate_v1_0_0_observability.py` — monitoring package validation.
 - `v3_monetary_reachability.py` — monetary runtime boundary audit.
 - `v3_compact_relay_5n4m_rehearsal.sh` — development/CI harness, not evidence of a deployed native monetary network.
 

@@ -8,7 +8,7 @@ on:
       - crates/pulsedag-p2p/src/lib.rs
       - crates/pulsedag-p2p/src/sync_state.rs
       - crates/pulsedag-p2p/src/getblock.rs
-      - .github/workflows/v3_0_0_direct_peer_accounting.yml
+      - .github/workflows/v1_0_0_direct_peer_accounting.yml
   push:
     branches:
       - main
@@ -16,7 +16,7 @@ on:
       - crates/pulsedag-p2p/src/lib.rs
       - crates/pulsedag-p2p/src/sync_state.rs
       - crates/pulsedag-p2p/src/getblock.rs
-      - .github/workflows/v3_0_0_direct_peer_accounting.yml
+      - .github/workflows/v1_0_0_direct_peer_accounting.yml
   workflow_dispatch:
 
 permissions:

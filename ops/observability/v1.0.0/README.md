@@ -65,8 +65,8 @@ The block-production alert is meaningful only while the launch rehearsal explici
 Run:
 
 ```bash
-python3 scripts/validate_v3_0_0_observability.py
-bash scripts/tests/test_v3_0_0_observability.sh
+python3 scripts/validate_v1_0_0_observability.py
+bash scripts/tests/test_v1_0_0_observability.sh
 ```
 
 The validator checks:

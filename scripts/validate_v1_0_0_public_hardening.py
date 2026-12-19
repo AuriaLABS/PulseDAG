@@ -241,7 +241,7 @@ def main() -> None:
         "PULSEDAG_P2P_ENABLED=false",
         "GO_PUBLIC_TESTNET",
         "__TASK31_FREEZE_REQUIRED__",
-        "validate_v3_0_0_public_hardening.py",
+        "validate_v1_0_0_public_hardening.py",
         "no mandatory private live network",
         "legacy/ghostdag_v1",
         "native-v3",

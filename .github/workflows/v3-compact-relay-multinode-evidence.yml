@@ -46,7 +46,7 @@ jobs:
           tmp_out="$(mktemp -d)"
           trap 'rm -rf "$tmp_out"' EXIT
           OUT_DIR="$tmp_out" \
-          bash scripts/v3_0_0_preflight_check.sh
+          bash scripts/v1_0_0_preflight_check.sh
       - name: Run collector regressions
         run: |
           python3 scripts/tests/test_v3_compact_relay_multinode_evidence.py

@@ -9,10 +9,10 @@ on:
       - docs/dashboard/README.md
       - docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
       - scripts/private_testnet/runtime_metrics_exporter.py
-      - scripts/validate_v3_0_0_observability.py
+      - scripts/validate_v1_0_0_observability.py
       - scripts/validate_observability_package.py
-      - scripts/tests/test_v3_0_0_observability.sh
-      - .github/workflows/v3_0_0_observability.yml
+      - scripts/tests/test_v1_0_0_observability.sh
+      - .github/workflows/v1_0_0_observability.yml
       - VERSION
       - Cargo.toml
       - Cargo.lock
@@ -23,10 +23,10 @@ on:
       - ops/observability/v1.0.0/**
       - docs/dashboard/README.md
       - scripts/private_testnet/runtime_metrics_exporter.py
-      - scripts/validate_v3_0_0_observability.py
+      - scripts/validate_v1_0_0_observability.py
       - scripts/validate_observability_package.py
-      - scripts/tests/test_v3_0_0_observability.sh
-      - .github/workflows/v3_0_0_observability.yml
+      - scripts/tests/test_v1_0_0_observability.sh
+      - .github/workflows/v1_0_0_observability.yml
   workflow_dispatch:
 
 permissions:
@@ -57,15 +57,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m py_compile             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v3_0_0_observability.py             scripts/validate_observability_package.py
-          bash -n scripts/tests/test_v3_0_0_observability.sh
+          python3 -m py_compile             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v1_0_0_observability.py             scripts/validate_observability_package.py
+          bash -n scripts/tests/test_v1_0_0_observability.sh
 
       - name: Run v3 observability contract
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ci-evidence/v3.0.0-observability
-          bash scripts/tests/test_v3_0_0_observability.sh             | tee ci-evidence/v3.0.0-observability/observability-contract.log
+          bash scripts/tests/test_v1_0_0_observability.sh             | tee ci-evidence/v3.0.0-observability/observability-contract.log
 
       - name: Build v3 observability evidence
         shell: bash
@@ -91,7 +91,7 @@ jobs:
           }
           (output / "observability-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
-          sha256sum             ops/observability/v1.0.0/*             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v3_0_0_observability.py             scripts/tests/test_v3_0_0_observability.sh             ci-evidence/v3.0.0-observability/observability-contract.log             ci-evidence/v3.0.0-observability/observability-manifest.json             > ci-evidence/v3.0.0-observability/SHA256SUMS
+          sha256sum             ops/observability/v1.0.0/*             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v1_0_0_observability.py             scripts/tests/test_v1_0_0_observability.sh             ci-evidence/v3.0.0-observability/observability-contract.log             ci-evidence/v3.0.0-observability/observability-manifest.json             > ci-evidence/v3.0.0-observability/SHA256SUMS
 
       - name: Enforce v3 observability manifest
         shell: bash

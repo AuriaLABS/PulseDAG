@@ -7,8 +7,8 @@ on:
     paths:
       - configs/single-node/**
       - docs/ROADMAP_V1_0_0.md
-      - scripts/v3_0_0_single_node_preflight.sh
-      - .github/workflows/v3_0_0_single_node_profile.yml
+      - scripts/v1_0_0_single_node_preflight.sh
+      - .github/workflows/v1_0_0_single_node_profile.yml
   workflow_dispatch:
 
 permissions:
@@ -35,11 +35,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash -n scripts/v3_0_0_single_node_preflight.sh
+          bash -n scripts/v1_0_0_single_node_preflight.sh
 
       - name: Run v3 single-node contract
         shell: bash
-        run: OUT_DIR=ci-evidence/v1.0.0-task14 bash scripts/v3_0_0_single_node_preflight.sh configs/single-node/single-node.env.example
+        run: OUT_DIR=ci-evidence/v1.0.0-task14 bash scripts/v1_0_0_single_node_preflight.sh configs/single-node/single-node.env.example
 
       - name: Build single-node evidence
         shell: bash
@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           mkdir -p ci-evidence/v1.0.0-task14
           OUT_DIR=ci-evidence/v1.0.0-task14 \
-            bash scripts/v3_0_0_single_node_preflight.sh \
+            bash scripts/v1_0_0_single_node_preflight.sh \
               configs/single-node/single-node.env.example
           sha256sum \
             ci-evidence/v1.0.0-task14/single-node-preflight.json \

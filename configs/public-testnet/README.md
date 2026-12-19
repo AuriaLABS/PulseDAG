@@ -14,7 +14,7 @@ Do not advertise DNS names, bootnodes, public RPC, peer IDs or Day 0 from these 
 
 ## Active pre-GO template guard (offline only)
 
-`scripts/validate_v3_0_0_public_hardening.py` now checks the **active**
+`scripts/validate_v1_0_0_public_hardening.py` now checks the **active**
 `PULSEDAG_KEY=value` assignments in each unrendered seed/node/observer template,
 not merely the presence of `false` text. A required disabled flag hidden in
 a comment, an overridden or duplicate key, an unreviewed `PULSEDAG_` variable, weakened RPC rate limits,
@@ -54,6 +54,6 @@ Before `GO_PUBLIC_TESTNET`, Task31/#781 must freeze and record the exact source 
 
 Only after a new **native-v3** template and an implementation of testnet-only monetary activation pass exact-head CI, and #781 records `GO_PUBLIC_TESTNET`, may an operator render the verified network-specific configuration and expose approved nodes. The legacy `ghostdag_v1` examples in this directory must not be promoted into a monetary-v3 network. P2P/public exposure remains disabled before GO.
 
-The repository validator `scripts/validate_v3_0_0_public_hardening.py` fails if a pre-GO template loses these guardrails or accidentally contains apparent credentials/private keys.
+The repository validator `scripts/validate_v1_0_0_public_hardening.py` fails if a pre-GO template loses these guardrails or accidentally contains apparent credentials/private keys.
 
 See `docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md` and root `SECURITY.md`.

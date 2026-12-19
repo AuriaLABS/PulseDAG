@@ -9,7 +9,7 @@ on:
       - .github/workflows/task30-adversarial-runtime.yml
       - .github/workflows/task30-acceptance.yml
       - scripts/v2_2_20_preflight_check.sh
-      - scripts/v3_0_0_preflight_check.sh
+      - scripts/v1_0_0_preflight_check.sh
       - scripts/v2_2_20_private_5n_4m_rehearsal.sh
       - scripts/v2_3_0_lag_injection_selected_segment.sh
       - scripts/v2_3_0_mempool_tx_relay_evidence.sh
@@ -38,7 +38,7 @@ on:
       - .github/workflows/task30-adversarial-runtime.yml
       - .github/workflows/task30-acceptance.yml
       - scripts/v2_2_20_preflight_check.sh
-      - scripts/v3_0_0_preflight_check.sh
+      - scripts/v1_0_0_preflight_check.sh
       - scripts/v2_2_20_private_5n_4m_rehearsal.sh
       - scripts/v2_3_0_lag_injection_selected_segment.sh
       - scripts/v2_3_0_mempool_tx_relay_evidence.sh
@@ -111,7 +111,7 @@ jobs:
           PULSEDAG_REHEARSAL_VERSION=v1.0.0 \
           PULSEDAG_REHEARSAL_VERSION_SLUG=v1_0_0 \
           OUT_DIR="$out/version-preflight" \
-            bash scripts/v3_0_0_preflight_check.sh
+            bash scripts/v1_0_0_preflight_check.sh
           bash -n scripts/v2_2_20_private_5n_4m_rehearsal.sh
           python3 scripts/lib/patch_v2_3_0_lag_runtime_harness.py \
             scripts/lib/v2_3_0_runtime_harness.sh "$out/lag-runtime.sh"
@@ -172,7 +172,7 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/task30/multi-${{ matrix.miners }}m
           PULSEDAG_REHEARSAL_VERSION: v1.0.0
           PULSEDAG_REHEARSAL_VERSION_SLUG: v1_0_0
-          PULSEDAG_REHEARSAL_PREFLIGHT_SCRIPT: ${{ github.workspace }}/scripts/v3_0_0_preflight_check.sh
+          PULSEDAG_REHEARSAL_PREFLIGHT_SCRIPT: ${{ github.workspace }}/scripts/v1_0_0_preflight_check.sh
         run: bash scripts/v2_2_20_private_5n_4m_rehearsal.sh
 
       - name: Enforce exact Task30 multi-miner gate
