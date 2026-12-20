@@ -326,7 +326,9 @@ mod tests {
         for enabled in ["true", "TRUE", "1", "yes", "on"] {
             let err = validate_inactive_contract_env(Some(enabled))
                 .expect_err("v3 daemon must refuse contract enablement in all build profiles");
-            assert!(err.to_string().contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
+            assert!(err
+                .to_string()
+                .contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
         }
         for disabled in ["", "false", "FALSE", "0", "no", "off"] {
             validate_inactive_contract_env(Some(disabled)).unwrap();
@@ -340,7 +342,9 @@ mod tests {
         std::env::set_var(CONTRACTS_ENABLED_ENV, "true");
         let err = enforce_inactive_contracts_for_task31()
             .expect_err("daemon must reject contract execution even in feature-on builds");
-        assert!(err.to_string().contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
+        assert!(err
+            .to_string()
+            .contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
         std::env::remove_var(CONTRACTS_ENABLED_ENV);
         enforce_inactive_contracts_for_task31().unwrap();
     }
