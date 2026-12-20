@@ -116,7 +116,7 @@ fn native_v3_preflight_rejects_foreign_recipe_pins_and_runtime_arguments() {
     ] {
         let mut args = PIN;
         args[index] = replacement;
-        let output = bounded_output(&mut scratch.command().args(args));
+        let output = bounded_output(scratch.command().args(args));
         assert!(!output.status.success(), "{replacement}: {output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         scratch.assert_untouched();
@@ -127,11 +127,11 @@ fn native_v3_preflight_rejects_foreign_recipe_pins_and_runtime_arguments() {
         "--network",
         "--check-pulsehash-startup",
     ] {
-        let output = bounded_output(&mut scratch.command().args(PIN).arg(extra));
+        let output = bounded_output(scratch.command().args(PIN).arg(extra));
         assert!(!output.status.success(), "{extra}: {output:?}");
         scratch.assert_untouched();
     }
-    let missing = bounded_output(&mut scratch.command().arg(FLAG));
+    let missing = bounded_output(scratch.command().arg(FLAG));
     assert!(!missing.status.success(), "{missing:?}");
     scratch.assert_untouched();
 }
@@ -145,7 +145,7 @@ fn native_v3_preflight_feature_disabled_never_falls_through_to_legacy() {
         "--check-pulsehash-rocksdb",
     ] {
         let scratch = Scratch::new();
-        let output = bounded_output(&mut scratch.command().arg(flag));
+        let output = bounded_output(scratch.command().arg(flag));
         assert!(!output.status.success(), "{flag}: {output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr)
