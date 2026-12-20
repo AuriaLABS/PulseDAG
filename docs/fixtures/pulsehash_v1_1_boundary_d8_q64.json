@@ -1,0 +1,2208 @@
+{
+  "algorithm": "pulsehash-v1.1",
+  "kind": "POW-01 boundary, Q64 work and D=8 retarget reference",
+  "generator": "scripts/pulsehash_boundary_d8_q64.py --generate",
+  "work_rules_sha256": "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6",
+  "rules": {
+    "compare": "unsigned big-endian digest <= target",
+    "work": "floor(2^(256+p)/(T+1)), p in {0,64}",
+    "divisor": 8,
+    "window": 20,
+    "tick_ns": 500000000
+  },
+  "comparison": [
+    {
+      "kind": "interior",
+      "bits": "0x02010100",
+      "target": "0000000000000000000000000000000000000000000000000000000000000101",
+      "offset": -1,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000100",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x02010100",
+      "target": "0000000000000000000000000000000000000000000000000000000000000101",
+      "offset": 0,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000101",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x02010100",
+      "target": "0000000000000000000000000000000000000000000000000000000000000101",
+      "offset": 1,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000102",
+      "accepted": false
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1d00ffff",
+      "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+      "offset": -1,
+      "digest": "00000000fffeffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1d00ffff",
+      "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "digest": "00000000ffff0000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1d00ffff",
+      "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+      "offset": 1,
+      "digest": "00000000ffff0000000000000000000000000000000000000000000000000001",
+      "accepted": false
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1f7fffff",
+      "target": "007fffff00000000000000000000000000000000000000000000000000000000",
+      "offset": -1,
+      "digest": "007ffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1f7fffff",
+      "target": "007fffff00000000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "digest": "007fffff00000000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x1f7fffff",
+      "target": "007fffff00000000000000000000000000000000000000000000000000000000",
+      "offset": 1,
+      "digest": "007fffff00000000000000000000000000000000000000000000000000000001",
+      "accepted": false
+    },
+    {
+      "kind": "interior",
+      "bits": "0x200fffff",
+      "target": "0fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": -1,
+      "digest": "0ffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x200fffff",
+      "target": "0fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "digest": "0fffff0000000000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x200fffff",
+      "target": "0fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": 1,
+      "digest": "0fffff0000000000000000000000000000000000000000000000000000000001",
+      "accepted": false
+    },
+    {
+      "kind": "interior",
+      "bits": "0x207ffffe",
+      "target": "7ffffe0000000000000000000000000000000000000000000000000000000000",
+      "offset": -1,
+      "digest": "7ffffdffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x207ffffe",
+      "target": "7ffffe0000000000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "digest": "7ffffe0000000000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "interior",
+      "bits": "0x207ffffe",
+      "target": "7ffffe0000000000000000000000000000000000000000000000000000000000",
+      "offset": 1,
+      "digest": "7ffffe0000000000000000000000000000000000000000000000000000000001",
+      "accepted": false
+    },
+    {
+      "kind": "edge",
+      "bits": "0x01010000",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "offset": -1,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "edge",
+      "bits": "0x01010000",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "offset": 0,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+      "accepted": true
+    },
+    {
+      "kind": "edge",
+      "bits": "0x01010000",
+      "target": "0000000000000000000000000000000000000000000000000000000000000001",
+      "offset": 1,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000002",
+      "accepted": false
+    },
+    {
+      "kind": "edge",
+      "bits": "0x207fffff",
+      "target": "7fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": -1,
+      "digest": "7ffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "accepted": true
+    },
+    {
+      "kind": "edge",
+      "bits": "0x207fffff",
+      "target": "7fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "digest": "7fffff0000000000000000000000000000000000000000000000000000000000",
+      "accepted": true
+    },
+    {
+      "kind": "edge",
+      "bits": "0x207fffff",
+      "target": "7fffff0000000000000000000000000000000000000000000000000000000000",
+      "offset": 1,
+      "digest": "7fffff0000000000000000000000000000000000000000000000000000000001",
+      "accepted": false
+    }
+  ],
+  "headers": {
+    "bits": "0x200fffff",
+    "scan": {
+      "scanned": 2048,
+      "accepted": 139
+    },
+    "vectors": [
+      {
+        "name": "closest-accepted",
+        "chain_id": "pulsedag-testnet-v3",
+        "header": {
+          "version": 3,
+          "parents": [
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "4444444444444444444444444444444444444444444444444444444444444444"
+          ],
+          "timestamp_ns": 1800000000000000000,
+          "difficulty": 537919487,
+          "nonce": 1761,
+          "merkle_root": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state_root": "3333333333333333333333333333333333333333333333333333333333333333",
+          "blue_score": 12,
+          "height": 5
+        },
+        "target": "0fffff0000000000000000000000000000000000000000000000000000000000",
+        "pre_pow_hex": "2400000050756c73654441473a626c6f636b2d6865616465723a76333a6e616e6f7365636f6e64731300000070756c73656461672d746573746e65742d76330300000002000000400000003131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313140000000343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434340000b49376e2fa18ffff0f20400000003232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323240000000333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330c000000000000000500000000000000",
+        "digest": "0fd255aee7f77cc4000e990af17556045530952460963393134c54953f30bd33",
+        "accepted": true,
+        "margin": "80676699334311833981666979375774170105130159030851055234798173414224773837"
+      },
+      {
+        "name": "closest-rejected",
+        "chain_id": "pulsedag-testnet-v3",
+        "header": {
+          "version": 3,
+          "parents": [
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "4444444444444444444444444444444444444444444444444444444444444444"
+          ],
+          "timestamp_ns": 1800000000000000000,
+          "difficulty": 537919487,
+          "nonce": 938,
+          "merkle_root": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state_root": "3333333333333333333333333333333333333333333333333333333333333333",
+          "blue_score": 12,
+          "height": 5
+        },
+        "target": "0fffff0000000000000000000000000000000000000000000000000000000000",
+        "pre_pow_hex": "2400000050756c73654441473a626c6f636b2d6865616465723a76333a6e616e6f7365636f6e64731300000070756c73656461672d746573746e65742d76330300000002000000400000003131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313140000000343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434343434340000b49376e2fa18ffff0f20400000003232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323240000000333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333330c000000000000000500000000000000",
+        "digest": "1054915cf2e89c00c31dcfea619d448ba8345aedd3657e37d9e4649ec4b481de",
+        "accepted": false,
+        "margin": "149425314304373619091438633720641594171462444095888731217868100093894492638"
+      }
+    ]
+  },
+  "work_q64": {
+    "rows": [
+      {
+        "bits": "0x01010000",
+        "work_q0": "57896044618658097711785492504343953926634992332820282019728792003956564819968",
+        "work_q64": "1067993517960455041197510853084776057301352261178326384973520803911109862890320275011481043468288",
+        "q64_fraction_hex": "0000000000000000"
+      },
+      {
+        "bits": "0x02010100",
+        "work_q0": "448806547431458121796786763599565534314999940564498310230455751968655541240",
+        "work_q64": "8279019519073294893003960101432372537219784970374623139329618634969843898374575775282798786575",
+        "q64_fraction_hex": "0fe03f80fe03f80f"
+      },
+      {
+        "bits": "0x1d00ffff",
+        "work_q0": "4295032833",
+        "work_q64": "79229371458530977775699951617",
+        "q64_fraction_hex": "0001000100010001"
+      },
+      {
+        "bits": "0x1f7fffff",
+        "work_q0": "512",
+        "work_q64": "9444734091639331487760",
+        "q64_fraction_hex": "0004000008000010"
+      },
+      {
+        "bits": "0x200fffff",
+        "work_q0": "16",
+        "work_q64": "295148186654597972224",
+        "q64_fraction_hex": "0001000010000100"
+      },
+      {
+        "bits": "0x207ffffe",
+        "work_q0": "2",
+        "work_q64": "36893496943514222592",
+        "q64_fraction_hex": "0000080000200000"
+      },
+      {
+        "bits": "0x207fffff",
+        "work_q0": "2",
+        "work_q64": "36893492545466138624",
+        "q64_fraction_hex": "0000040000080000"
+      }
+    ],
+    "checked_sum_q64": "1076272537479528336090514813186208429838572046148701008112850422546158936169967051032322452027680",
+    "adjacent_q0_collision": [
+      {
+        "bits": "0x207fffff",
+        "work_q0": "2",
+        "work_q64": "36893492545466138624"
+      },
+      {
+        "bits": "0x207ffffe",
+        "work_q0": "2",
+        "work_q64": "36893496943514222592"
+      }
+    ]
+  },
+  "retarget_d8": {
+    "rows": [
+      {
+        "name": "deadband-upper-edge-10800",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999537037038",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999074074076",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998611111114",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998148148152",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997685185190",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997222222228",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996759259266",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996296296304",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995833333342",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995370370380",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994907407418",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994444444456",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993981481494",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993518518532",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993055555570",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992592592608",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992129629646",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991666666684",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991203703722",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 462962962,
+        "ratio": 10800,
+        "multiplier_bps": 10000,
+        "reciprocal": 10000,
+        "easing": false,
+        "scaled_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "rounding_changed": false,
+        "bounded_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x1d00ffff"
+      },
+      {
+        "name": "deadband-upper-out-10801",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999537079901",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999074159802",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998611239703",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998148319604",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997685399505",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997222479406",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996759559307",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996296639208",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995833719109",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995370799010",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994907878911",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994444958812",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993982038713",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993519118614",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993056198515",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992593278416",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992130358317",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991667438218",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991204518119",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 462920099,
+        "ratio": 10801,
+        "multiplier_bps": 10100,
+        "reciprocal": 9901,
+        "easing": false,
+        "scaled_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "rounding_changed": true,
+        "bounded_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "next_bits": "0x1d00fd76"
+      },
+      {
+        "name": "deadband-lower-edge-9200",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999456521740",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998913043480",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998369565220",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997826086960",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997282608700",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996739130440",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996195652180",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995652173920",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995108695660",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994565217400",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994021739140",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993478260880",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992934782620",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992391304360",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991847826100",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991304347840",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990760869580",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990217391320",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999989673913060",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 543478260,
+        "ratio": 9200,
+        "multiplier_bps": 10000,
+        "reciprocal": 10000,
+        "easing": false,
+        "scaled_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "rounding_changed": false,
+        "bounded_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x1d00ffff"
+      },
+      {
+        "name": "deadband-lower-out-9199-trunc-not-floor",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999456462659",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998912925318",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998369387977",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997825850636",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997282313295",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996738775954",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996195238613",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995651701272",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995108163931",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994564626590",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994021089249",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993477551908",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992934014567",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992390477226",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991846939885",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991303402544",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990759865203",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990216327862",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999989672790521",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 543537341,
+        "ratio": 9199,
+        "multiplier_bps": 9900,
+        "reciprocal": 10101,
+        "easing": true,
+        "scaled_target": "000000010294e74bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e560418938",
+        "rounding_changed": true,
+        "bounded_target": "000000010294e74bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e560418938",
+        "next_bits": "0x1d010294"
+      },
+      {
+        "name": "negative-807-truncates-to-100",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999456107909",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998912215818",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998368323727",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997824431636",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997280539545",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996736647454",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996192755363",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995648863272",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995104971181",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994561079090",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994017186999",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993473294908",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992929402817",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992385510726",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991841618635",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991297726544",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990753834453",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990209942362",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999989666050271",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 543892091,
+        "ratio": 9193,
+        "multiplier_bps": 9900,
+        "reciprocal": 10101,
+        "easing": true,
+        "scaled_target": "000000010294e74bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e560418938",
+        "rounding_changed": true,
+        "bounded_target": "000000010294e74bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e560418938",
+        "next_bits": "0x1d010294"
+      },
+      {
+        "name": "negative-808-exact-101",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999456048739",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998912097478",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998368146217",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997824194956",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997280243695",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996736292434",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996192341173",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995648389912",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995104438651",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994560487390",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994016536129",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993472584868",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992928633607",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992384682346",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991840731085",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991296779824",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990752828563",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990208877302",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999989664926041",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 543951261,
+        "ratio": 9192,
+        "multiplier_bps": 9899,
+        "reciprocal": 10102,
+        "easing": true,
+        "scaled_target": "00000001029b74fdf3b645a1cac083126e978d4fdf3b645a1cac083126e978d5",
+        "rounding_changed": true,
+        "bounded_target": "00000001029b74fdf3b645a1cac083126e978d4fdf3b645a1cac083126e978d5",
+        "next_bits": "0x1d01029b"
+      },
+      {
+        "name": "positive-807-truncates-to-100",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999537336912",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999074673824",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998612010736",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998149347648",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997686684560",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997224021472",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996761358384",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996298695296",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995836032208",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995373369120",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994910706032",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994448042944",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993985379856",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993522716768",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993060053680",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992597390592",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992134727504",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991672064416",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991209401328",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 462663088,
+        "ratio": 10807,
+        "multiplier_bps": 10100,
+        "reciprocal": 9901,
+        "easing": false,
+        "scaled_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "rounding_changed": true,
+        "bounded_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "next_bits": "0x1d00fd76"
+      },
+      {
+        "name": "positive-808-exact-101",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999537379719",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999074759438",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998612139157",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998149518876",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997686898595",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997224278314",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996761658033",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996299037752",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995836417471",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995373797190",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994911176909",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994448556628",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993985936347",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993523316066",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993060695785",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992598075504",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992135455223",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991672834942",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991210214661",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 462620281,
+        "ratio": 10808,
+        "multiplier_bps": 10101,
+        "reciprocal": 9900,
+        "easing": false,
+        "scaled_target": "00000000fd6fa666666666666666666666666666666666666666666666666666",
+        "rounding_changed": true,
+        "bounded_target": "00000000fd6fa666666666666666666666666666666666666666666666666666",
+        "next_bits": "0x1d00fd6f"
+      },
+      {
+        "name": "mean-floors-remainder-18-decides",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999537079883",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999074159784",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998611239685",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998148319586",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997685399487",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997222479388",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996759559289",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996296639190",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995833719091",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999995370798992",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994907878893",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999994444958794",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993982038695",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993519118596",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999993056198497",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992593278398",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999992130358299",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991667438200",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999991204518101",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 462920099,
+        "ratio": 10801,
+        "multiplier_bps": 10100,
+        "reciprocal": 9901,
+        "easing": false,
+        "scaled_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "rounding_changed": true,
+        "bounded_target": "00000000fd7634189374bc6a7ef9db22d0e5604189374bc6a7ef9db22d0e5604",
+        "next_bits": "0x1d00fd76"
+      },
+      {
+        "name": "upper-clamp-exact-30000",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999833333334",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999666666668",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999500000002",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999333333336",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999166666670",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999000000004",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998833333338",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998666666672",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998500000006",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998333333340",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998166666674",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999998000000008",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997833333342",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997666666676",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997500000010",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997333333344",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997166666678",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999997000000012",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999996833333346",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 166666666,
+        "ratio": 30000,
+        "multiplier_bps": 12500,
+        "reciprocal": 8000,
+        "easing": false,
+        "scaled_target": "00000000cccc0000000000000000000000000000000000000000000000000000",
+        "rounding_changed": false,
+        "bounded_target": "00000000cccc0000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x1d00cccc"
+      },
+      {
+        "name": "upper-clamp-saturated",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999999000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999998000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999997000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999996000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999995000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999994000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999993000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999992000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999991000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999990000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999989000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999988000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999987000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999986000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999985000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999984000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999983000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999982000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999999999981000",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 1000,
+        "ratio": 5000000000,
+        "multiplier_bps": 12500,
+        "reciprocal": 8000,
+        "easing": false,
+        "scaled_target": "00000000cccc0000000000000000000000000000000000000000000000000000",
+        "rounding_changed": false,
+        "bounded_target": "00000000cccc0000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x1d00cccc"
+      },
+      {
+        "name": "slowest-ratio-zero-gives-8750",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799994000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799988000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799982000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799976000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799970000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799964000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799958000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799952000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799946000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799940000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799934000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799928000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799922000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799916000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799910000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799904000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799898000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799892000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799886000000000000",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 6000000000000,
+        "ratio": 0,
+        "multiplier_bps": 8750,
+        "reciprocal": 11429,
+        "easing": true,
+        "scaled_target": "000000012493f395810624dd2f1a9fbe76c8b4395810624dd2f1a9fbe76c8b44",
+        "rounding_changed": true,
+        "bounded_target": "000000012493f395810624dd2f1a9fbe76c8b4395810624dd2f1a9fbe76c8b44",
+        "next_bits": "0x1d012493"
+      },
+      {
+        "name": "slow-10s",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999990000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999980000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999970000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999960000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999950000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999940000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999930000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999920000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999910000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999900000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999890000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999880000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999870000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999860000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999850000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999840000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999830000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999820000000000",
+            "bits": "0x1d00ffff"
+          },
+          {
+            "timestamp_ns": "1799999810000000000",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 10000000000,
+        "ratio": 500,
+        "multiplier_bps": 8813,
+        "reciprocal": 11347,
+        "easing": true,
+        "scaled_target": "00000001227a9083126e978d4fdf3b645a1cac083126e978d4fdf3b645a1cac1",
+        "rounding_changed": true,
+        "bounded_target": "00000001227a9083126e978d4fdf3b645a1cac083126e978d4fdf3b645a1cac1",
+        "next_bits": "0x1d01227a"
+      },
+      {
+        "name": "single-sample-no-interval",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x1d00ffff"
+          }
+        ],
+        "mean_ns": 500000000,
+        "ratio": 10000,
+        "multiplier_bps": 10000,
+        "reciprocal": 10000,
+        "easing": false,
+        "scaled_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "rounding_changed": false,
+        "bounded_target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x1d00ffff"
+      },
+      {
+        "name": "min-target-easing-ceil-recovers",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999999000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999998000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999997000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999996000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999995000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999994000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999993000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999992000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999991000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999990000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999989000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999988000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999987000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999986000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999985000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999984000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999983000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999982000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999981000000000",
+            "bits": "0x01010000"
+          }
+        ],
+        "mean_ns": 1000000000,
+        "ratio": 5000,
+        "multiplier_bps": 9375,
+        "reciprocal": 10667,
+        "easing": true,
+        "scaled_target": "0000000000000000000000000000000000000000000000000000000000000002",
+        "rounding_changed": true,
+        "bounded_target": "0000000000000000000000000000000000000000000000000000000000000002",
+        "next_bits": "0x01020000"
+      },
+      {
+        "name": "min-target-hardening-clamps",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999999750000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999999500000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999999250000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999999000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999998750000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999998500000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999998250000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999998000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999997750000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999997500000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999997250000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999997000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999996750000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999996500000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999996250000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999996000000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999995750000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999995500000000",
+            "bits": "0x01010000"
+          },
+          {
+            "timestamp_ns": "1799999995250000000",
+            "bits": "0x01010000"
+          }
+        ],
+        "mean_ns": 250000000,
+        "ratio": 20000,
+        "multiplier_bps": 11250,
+        "reciprocal": 8889,
+        "easing": false,
+        "scaled_target": "0000000000000000000000000000000000000000000000000000000000000000",
+        "rounding_changed": true,
+        "bounded_target": "0000000000000000000000000000000000000000000000000000000000000001",
+        "next_bits": "0x01010000"
+      },
+      {
+        "name": "small-target-257-easing-ceil",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999999400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999998800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999998200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999997600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999997000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999996400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999995800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999995200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999994600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999994000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999993400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999992800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999992200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999991600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999991000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999990400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999989800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999989200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999988600000000",
+            "bits": "0x02010100"
+          }
+        ],
+        "mean_ns": 600000000,
+        "ratio": 8333,
+        "multiplier_bps": 9792,
+        "reciprocal": 10212,
+        "easing": true,
+        "scaled_target": "0000000000000000000000000000000000000000000000000000000000000107",
+        "rounding_changed": true,
+        "bounded_target": "0000000000000000000000000000000000000000000000000000000000000107",
+        "next_bits": "0x02010700"
+      },
+      {
+        "name": "small-target-257-hardening-floor",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999999600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999999200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999998800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999998400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999998000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999997600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999997200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999996800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999996400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999996000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999995600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999995200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999994800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999994400000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999994000000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999993600000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999993200000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999992800000000",
+            "bits": "0x02010100"
+          },
+          {
+            "timestamp_ns": "1799999992400000000",
+            "bits": "0x02010100"
+          }
+        ],
+        "mean_ns": 400000000,
+        "ratio": 12500,
+        "multiplier_bps": 10312,
+        "reciprocal": 9697,
+        "easing": false,
+        "scaled_target": "00000000000000000000000000000000000000000000000000000000000000f9",
+        "rounding_changed": true,
+        "bounded_target": "00000000000000000000000000000000000000000000000000000000000000f9",
+        "next_bits": "0x0200f900"
+      },
+      {
+        "name": "pow-limit-easing-clamps",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999999000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999998000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999997000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999996000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999995000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999994000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999993000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999992000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999991000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999990000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999989000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999988000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999987000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999986000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999985000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999984000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999983000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999982000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999981000000000",
+            "bits": "0x207fffff"
+          }
+        ],
+        "mean_ns": 1000000000,
+        "ratio": 5000,
+        "multiplier_bps": 9375,
+        "reciprocal": 10667,
+        "easing": true,
+        "scaled_target": "88899f163f141205bc01a36e2eb1c432ca57a786c226809d495182a9930be0df",
+        "rounding_changed": true,
+        "bounded_target": "7fffff0000000000000000000000000000000000000000000000000000000000",
+        "next_bits": "0x207fffff"
+      },
+      {
+        "name": "pow-limit-hardening",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999999750000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999999500000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999999250000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999999000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999998750000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999998500000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999998250000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999998000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999997750000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999997500000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999997250000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999997000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999996750000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999996500000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999996250000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999996000000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999995750000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999995500000000",
+            "bits": "0x207fffff"
+          },
+          {
+            "timestamp_ns": "1799999995250000000",
+            "bits": "0x207fffff"
+          }
+        ],
+        "mean_ns": 250000000,
+        "ratio": 20000,
+        "multiplier_bps": 11250,
+        "reciprocal": 8889,
+        "easing": false,
+        "scaled_target": "71c778c32617c1bda5119ce075f6fd21ff2e48e8a71de69ad42c3c9eecbfb15b",
+        "rounding_changed": true,
+        "bounded_target": "71c778c32617c1bda5119ce075f6fd21ff2e48e8a71de69ad42c3c9eecbfb15b",
+        "next_bits": "0x2071c778"
+      },
+      {
+        "name": "interior-200fffff-easing",
+        "samples": [
+          {
+            "timestamp_ns": "1800000000000000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999999300000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999998600000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999997900000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999997200000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999996500000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999995800000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999995100000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999994400000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999993700000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999993000000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999992300000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999991600000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999990900000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999990200000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999989500000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999988800000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999988100000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999987400000000",
+            "bits": "0x200fffff"
+          },
+          {
+            "timestamp_ns": "1799999986700000000",
+            "bits": "0x200fffff"
+          }
+        ],
+        "mean_ns": 700000000,
+        "ratio": 7142,
+        "multiplier_bps": 9643,
+        "reciprocal": 10370,
+        "easing": true,
+        "scaled_target": "10978c4666666666666666666666666666666666666666666666666666666667",
+        "rounding_changed": true,
+        "bounded_target": "10978c4666666666666666666666666666666666666666666666666666666667",
+        "next_bits": "0x2010978c"
+      }
+    ],
+    "notes": {
+      "min_reachable_multiplier": 8750,
+      "exact_half_reciprocals": [],
+      "closest_to_half": {
+        "multiplier": 9042,
+        "fraction": "2261/4521",
+        "reciprocal": 11060
+      }
+    }
+  }
+}

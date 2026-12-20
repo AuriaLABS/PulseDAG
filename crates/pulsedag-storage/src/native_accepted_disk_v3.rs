@@ -5,6 +5,9 @@
 //! authority and atomic writer DO NOT exist yet. All write helpers below are
 //! gated to unit tests and can only establish *test* membership, not real
 //! economic acceptance. This module must never activate a GetBlock route.
+//! The isolated PulseHash D=8 maturity journal uses its own format and writer.
+//! Neither its study membership nor this legacy fixture format establishes
+//! the native production accepted-state contract.
 
 use bincode::Options as _;
 use rocksdb::{Options, ReadOptions, Snapshot, DB};
