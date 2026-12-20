@@ -9,6 +9,8 @@ pub const DEFAULT_MAX_PENDING_BLOCK_REQUESTS: usize = 512;
 pub const DEFAULT_MAX_PENDING_BLOCK_REQUESTS_PER_PEER: usize = 128;
 pub const DEFAULT_BLOCK_REQUEST_BACKOFF_SECS: u64 = 8;
 pub const MAX_BLOCK_REQUEST_BACKOFF_SECS: u64 = 120;
+/// Upper bound on dependency-source hints kept per peer.
+pub const MAX_DEPENDENCY_SOURCE_HINTS_PER_PEER: usize = 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MissingParentRequestState {
@@ -650,7 +652,6 @@ impl BlockRequestTracker {
         }
     }
 
-    #[allow(dead_code)]
     pub fn note_peer_set_changed(&mut self) -> usize {
         self.peer_inventory_generation = self.peer_inventory_generation.saturating_add(1);
         let exhausted = self.exhausted_hashes.iter().cloned().collect::<Vec<_>>();
@@ -760,6 +761,18 @@ impl BlockRequestTracker {
         snapshots
     }
 
+    /// Remember that `peer` delivered a block that references `hash` as a
+    /// parent, so it is asked first when a request for `hash` is retried.
+    /// Unlike `note_peer_inventory` this never reopens an exhausted hash:
+    /// a sender cannot force new requests by repeating children. Bounded
+    /// per peer; cleared when the hash resolves.
+    pub fn note_dependency_source(&mut self, peer: impl Into<String>, hash: &str) {
+        let hints = self.peer_hints.entry(peer.into()).or_default();
+        if hints.inventory.len() < MAX_DEPENDENCY_SOURCE_HINTS_PER_PEER {
+            hints.inventory.insert(hash.to_string());
+        }
+    }
+
     #[allow(dead_code)]
     pub fn note_successful_blockdata_response(&mut self, peer: impl Into<String>, hash: &str) {
         let hints = self.peer_hints.entry(peer.into()).or_default();
@@ -769,7 +782,7 @@ impl BlockRequestTracker {
         self.resolve(hash);
     }
 
-    fn eligible_peers_for_hash(&self, hash: &str, peers: &[String]) -> Vec<String> {
+    fn eligible_peers_for_hash(&self, hash: &str, peers: &[String]) -> Vec<(String, i64)> {
         let mut scored = peers
             .iter()
             .map(|peer| {
@@ -796,12 +809,11 @@ impl BlockRequestTracker {
                 (peer.clone(), score)
             })
             .collect::<Vec<_>>();
-        let has_positive = scored.iter().any(|(_, score)| *score > 0);
-        if has_positive {
-            scored.retain(|(_, score)| *score > 0);
-        }
+        // Hints only order the candidates. Dropping peers without a hint
+        // would let one hinted peer that times out exhaust the hash while
+        // other connected peers were never asked.
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scored.into_iter().map(|(peer, _)| peer).collect()
+        scored
     }
 
     fn retry_backoff_secs(timeout_secs: u64, retry_count: u8) -> u64 {
@@ -835,18 +847,31 @@ impl BlockRequestTracker {
         }
         let not_found = self.not_found_by_hash.get(hash);
         let timed_out = self.timed_out_by_hash.get(hash);
-        for offset in 0..peers.len() {
-            let idx = (self.next_peer_index + offset) % peers.len();
-            let peer = &peers[idx];
-            if not_found.is_some_and(|failed| failed.contains(peer))
-                || timed_out.is_some_and(|failed| failed.contains(peer))
-            {
-                continue;
+        // Peers are tried by score tier, best first; round-robin applies only
+        // among peers of equal score, so a shared cursor advanced by another
+        // hash can never skip a better-hinted peer for this one.
+        let mut tier_start = 0;
+        while tier_start < peers.len() {
+            let score = peers[tier_start].1;
+            let tier_len = peers[tier_start..]
+                .iter()
+                .take_while(|(_, s)| *s == score)
+                .count();
+            let tier = &peers[tier_start..tier_start + tier_len];
+            for offset in 0..tier_len {
+                let idx = (self.next_peer_index + offset) % tier_len;
+                let peer = &tier[idx].0;
+                if not_found.is_some_and(|failed| failed.contains(peer))
+                    || timed_out.is_some_and(|failed| failed.contains(peer))
+                {
+                    continue;
+                }
+                if counts.get(peer.as_str()).copied().unwrap_or(0) < self.max_pending_per_peer {
+                    self.next_peer_index = idx.wrapping_add(1);
+                    return Some(peer.clone());
+                }
             }
-            if counts.get(peer.as_str()).copied().unwrap_or(0) < self.max_pending_per_peer {
-                self.next_peer_index = (idx + 1) % peers.len();
-                return Some(peer.clone());
-            }
+            tier_start += tier_len;
         }
         None
     }
@@ -1198,6 +1223,9 @@ impl BlockRequestTracker {
         self.requested_by_hash.remove(hash);
         self.request_state_by_hash.remove(hash);
         self.exhausted_hashes.remove(hash);
+        for hints in self.peer_hints.values_mut() {
+            hints.inventory.remove(hash);
+        }
     }
 
     /// Remember the p2p registration id of a dependency request that was
@@ -1464,6 +1492,95 @@ mod tests {
                 height,
             },
         }
+    }
+
+    /// Saturation recovery (#1807 CI): the broadcast for a missing parent
+    /// goes unanswered, most connected peers are silent flooders, and only
+    /// the peer that relayed the child holds the parent. The retry must go
+    /// to that sender first instead of walking the silent peers.
+    #[test]
+    fn unanswered_dependency_broadcast_retries_the_child_sender_first() {
+        let peers = || {
+            ["flood-a", "flood-b", "flood-c", "holder", "miner"]
+                .map(String::from)
+                .to_vec()
+        };
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        tracker.note_dependency_source("miner", "parent");
+        assert!(tracker.should_issue_getblock("parent", 100));
+        assert_eq!(tracker.pending["parent"].peer, None);
+
+        let outcome = tracker.retry_after_timeout("parent", 108, peers());
+        assert!(outcome.retry);
+        assert_eq!(outcome.peer.as_deref(), Some("miner"));
+        // The unassigned broadcast did not count as a failure of any peer.
+        assert!(!tracker.has_timed_out_peer("parent"));
+    }
+
+    /// The round-robin cursor is shared across hashes; it must not skip the
+    /// hinted sender of a second missing parent (Codex review on #1830).
+    #[test]
+    fn hinted_sender_is_chosen_for_every_parent_despite_round_robin() {
+        let peers = || ["flood-a", "flood-b", "miner"].map(String::from).to_vec();
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        for parent in ["parent-1", "parent-2", "parent-3"] {
+            tracker.note_dependency_source("miner", parent);
+            assert!(tracker.should_issue_getblock(parent, 100));
+            let outcome = tracker.retry_after_timeout(parent, 108, peers());
+            assert_eq!(outcome.peer.as_deref(), Some("miner"), "{parent}");
+        }
+    }
+
+    /// A hinted peer that fails must not exhaust a hash while other
+    /// connected peers were never asked.
+    #[test]
+    fn failed_hinted_peer_falls_through_to_unhinted_peers() {
+        let peers = || ["miner", "other"].map(String::from).to_vec();
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        tracker.note_dependency_source("miner", "parent");
+        assert!(tracker.should_issue_getblock_from_peer("parent", 100, "miner"));
+
+        let outcome = tracker.retry_after_timeout("parent", 108, peers());
+        assert!(outcome.retry);
+        assert_eq!(outcome.peer.as_deref(), Some("other"));
+        assert!(!tracker.is_all_peers_exhausted("parent"));
+
+        let outcome = tracker.retry_after_timeout("parent", 116, peers());
+        assert!(!outcome.retry);
+        assert!(outcome.all_peers_exhausted);
+    }
+
+    /// Dependency-source hints never reopen an exhausted hash (a sender
+    /// cannot force requests by repeating children); a peer-set change does.
+    #[test]
+    fn exhausted_parent_reopens_on_peer_set_change_not_on_source_hint() {
+        let peers = || ["flood-a"].map(String::from).to_vec();
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        assert!(tracker.should_issue_getblock_from_peer("parent", 100, "flood-a"));
+        let outcome = tracker.retry_after_timeout("parent", 108, peers());
+        assert!(outcome.all_peers_exhausted);
+
+        tracker.note_dependency_source("flood-a", "parent");
+        assert!(tracker.is_all_peers_exhausted("parent"));
+        assert!(!tracker.should_issue_getblock("parent", 200));
+
+        assert_eq!(tracker.note_peer_set_changed(), 1);
+        assert!(!tracker.is_all_peers_exhausted("parent"));
+        assert!(tracker.should_issue_getblock_from_peer("parent", 200, "miner"));
+    }
+
+    #[test]
+    fn dependency_source_hints_are_bounded_and_cleared_on_resolve() {
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        for i in 0..(super::MAX_DEPENDENCY_SOURCE_HINTS_PER_PEER + 10) {
+            tracker.note_dependency_source("peer", &format!("h{i}"));
+        }
+        assert_eq!(
+            tracker.peer_hints["peer"].inventory.len(),
+            super::MAX_DEPENDENCY_SOURCE_HINTS_PER_PEER
+        );
+        tracker.resolve("h0");
+        assert!(!tracker.peer_hints["peer"].inventory.contains("h0"));
     }
 
     #[test]
