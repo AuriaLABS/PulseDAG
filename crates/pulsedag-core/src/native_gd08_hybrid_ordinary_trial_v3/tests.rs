@@ -96,9 +96,26 @@ enum Tamper {
     Ed25519Component,
     MlDsaComponent,
     WrongChainSignature,
+    /// Both components valid, but over the D9 message of a foreign genesis.
+    WrongGenesisSignature,
+    /// Valid Ed25519 for a foreign chain beside a valid local ML-DSA-65.
+    ForeignChainEd25519,
+    /// Valid local Ed25519 beside a valid ML-DSA-65 for a foreign genesis.
+    ForeignGenesisMlDsa,
     DuplicateInput,
     RepeatedTransaction,
 }
+
+/// Every tamper whose components are well-formed signatures over some D9
+/// message but not over the local (chain, genesis) message for both.
+const BINDING_TAMPERS: [Tamper; 6] = [
+    Tamper::Ed25519Component,
+    Tamper::MlDsaComponent,
+    Tamper::WrongChainSignature,
+    Tamper::WrongGenesisSignature,
+    Tamper::ForeignChainEd25519,
+    Tamper::ForeignGenesisMlDsa,
+];
 
 /// A hybrid spend of `inputs` paying everything but `fee` to `to`. Signature
 /// tampers re-mine a valid witness commitment, so only authorization fails.
@@ -129,15 +146,24 @@ fn spend(
         fee,
         nonce,
     };
-    let wrong = ChainBindingV3::new("another-chain", *binding.genesis_hash()).unwrap();
-    let message_binding = if tamper == Tamper::WrongChainSignature {
-        &wrong
-    } else {
-        binding
+    let wrong_chain = ChainBindingV3::new("another-chain", *binding.genesis_hash()).unwrap();
+    let wrong_genesis = ChainBindingV3::new(binding.chain_id(), [0x77; 32]).unwrap();
+    assert_ne!(wrong_genesis.genesis_hash(), binding.genesis_hash());
+    // (Ed25519 message binding, ML-DSA-65 message binding).
+    let (ed_binding, ml_binding) = match tamper {
+        Tamper::WrongChainSignature => (&wrong_chain, &wrong_chain),
+        Tamper::WrongGenesisSignature => (&wrong_genesis, &wrong_genesis),
+        Tamper::ForeignChainEd25519 => (&wrong_chain, binding),
+        Tamper::ForeignGenesisMlDsa => (binding, &wrong_genesis),
+        _ => (binding, binding),
     };
-    let message = signing_message_v3(&tx, message_binding).unwrap();
+    let ed_message = signing_message_v3(&tx, ed_binding).unwrap();
+    let ml_message = signing_message_v3(&tx, ml_binding).unwrap();
     for (input, (_, owner)) in tx.inputs.iter_mut().zip(inputs) {
-        let mut signature = sign_hybrid(&owner.ed25519, &owner.ml_dsa_65[..], &message).unwrap();
+        let mut signature = sign_hybrid(&owner.ed25519, &owner.ml_dsa_65[..], &ed_message).unwrap();
+        signature.ml_dsa_65 = sign_hybrid(&owner.ed25519, &owner.ml_dsa_65[..], &ml_message)
+            .unwrap()
+            .ml_dsa_65;
         match tamper {
             Tamper::Ed25519Component => signature.ed25519[0] ^= 1,
             Tamper::MlDsaComponent => signature.ml_dsa_65[0] ^= 1,
@@ -537,11 +563,7 @@ fn assert_rejected(corpus: &Corpus, reason: &str) {
 fn invalid_authorizations_fail_before_any_accounting() {
     // Y would be a conflict loser in some orders: a bad component must still
     // fail the whole corpus rather than be reported as a skipped conflict.
-    for tamper in [
-        Tamper::Ed25519Component,
-        Tamper::MlDsaComponent,
-        Tamper::WrongChainSignature,
-    ] {
+    for tamper in BINDING_TAMPERS {
         assert_rejected(&build(0, tamper), "hybrid signature does not verify");
     }
 }
@@ -900,12 +922,36 @@ fn pulsehash_d8_first_mature_hybrid_spend() {
                 let mature = &study.coins()[&coin.outpoint];
                 assert!(mature.coinbase);
                 assert_eq!(mature.amount, coin.amount);
-                for fault in [Tamper::Ed25519Component, Tamper::MlDsaComponent] {
+                for fault in BINDING_TAMPERS {
                     let forged = make(root.clone(), Some(signed(fault)));
+                    // Isolate the cause: the forged block carries its own valid
+                    // PulseHash proof and witness commitment, the same root and
+                    // the same signature-free txid as the accepted spend.
+                    assert_eq!(forged.transactions[1].txid, tx.txid);
+                    assert_eq!(
+                        profile
+                            .verify_header(&forged.header, BITS)
+                            .unwrap()
+                            .block_hash,
+                        forged.hash
+                    );
+                    assert_eq!(
+                        forged.header.merkle_root,
+                        inspect_dormant_native_hybrid_witness_root_v3(
+                            &forged.transactions,
+                            &binding,
+                            budget()
+                        )
+                        .unwrap()
+                    );
                     assert!(study
                         .build_draft(forged.header.timestamp_ns, forged.transactions.clone())
                         .is_err());
-                    assert!(study.append(&forged).is_err());
+                    let error = study.append(&forged).unwrap_err().to_string();
+                    assert!(
+                        error.contains("hybrid signature does not verify"),
+                        "{fault:?}: {error}"
+                    );
                     assert!(study.prepare_job_id(2, &unsolved(forged)).is_err());
                     assert_eq!(study.boundary(), &prior);
                     assert!(study.coins().contains_key(&coin.outpoint));
