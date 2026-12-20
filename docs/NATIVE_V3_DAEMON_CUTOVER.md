@@ -47,9 +47,11 @@ dual-signature startup-pin boundary; do not extend or replace it here.
 
 The existing post-open monetary sidecar refusal remains unchanged. Explicit
 `native_v3` and `monetary_v3` runtime requests fail before storage.
-The offline flag is intercepted even in a build without the study feature
-(where it errors), because the current runtime CLI parser ignores unknown
-options. Mixed offline/runtime arguments fail closed. No public network
+All three offline identity/startup flags (`--check-native-v3-identity`,
+`--check-pulsehash-startup`, `--check-pulsehash-rocksdb`) fail closed before
+configuration in builds without the study feature, because the current runtime
+CLI parser ignores unknown options. Mixed native identity/runtime arguments
+fail closed. No public network
 start, proof switch, signer trust, database migration, monetary writer or
 miner integration is included.
 
@@ -62,5 +64,6 @@ cargo test --locked -p pulsedagd --no-default-features --test native_v3_identity
 
 Require positive independent vector, foreign chain/genesis/config, changed
 timestamp, malformed or public label, uppercase pin, missing arguments,
-mixed runtime flags, feature-disabled refusal and pre-open runtime refusal.
+mixed runtime flags, feature-disabled refusal of all three offline flags and
+pre-open runtime refusal.
 Neither successful preflight nor candidate CI is a launch GO.

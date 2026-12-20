@@ -2420,6 +2420,17 @@ async fn main() -> Result<()> {
         #[cfg(not(feature = "pulsehash-study"))]
         anyhow::bail!("native-v3 identity preflight requires the pulsehash-study feature");
     }
+    // The existing signed-pin diagnostics must fail closed in a normal build
+    // too. Do not let an omitted feature route them into Config and storage.
+    #[cfg(not(feature = "pulsehash-study"))]
+    if cli_args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--check-pulsehash-startup" | "--check-pulsehash-rocksdb"
+        )
+    }) {
+        anyhow::bail!("PulseHash startup check requires the pulsehash-study feature");
+    }
     if cli_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))

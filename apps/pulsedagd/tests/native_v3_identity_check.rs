@@ -139,13 +139,21 @@ fn native_v3_preflight_rejects_foreign_recipe_pins_and_runtime_arguments() {
 #[cfg(not(feature = "pulsehash-study"))]
 #[test]
 fn native_v3_preflight_feature_disabled_never_falls_through_to_legacy() {
-    let scratch = Scratch::new();
-    let output = bounded_output(&mut scratch.command().arg(FLAG));
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("requires the pulsehash-study feature")
-    );
-    scratch.assert_untouched();
+    for flag in [
+        FLAG,
+        "--check-pulsehash-startup",
+        "--check-pulsehash-rocksdb",
+    ] {
+        let scratch = Scratch::new();
+        let output = bounded_output(&mut scratch.command().arg(flag));
+        assert!(!output.status.success(), "{flag}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("requires the pulsehash-study feature"),
+            "{flag}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{flag}: {output:?}");
+        scratch.assert_untouched();
+    }
 }
 
 #[test]
