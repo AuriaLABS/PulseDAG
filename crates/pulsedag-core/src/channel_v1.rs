@@ -4,7 +4,7 @@
 //! L1 does not store the off-chain transcript. Default evaluation is
 //! fail-closed: the template is not mempool-admitted.
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::pulseclock_v1::{PulseClockV1Error, PulseObservationV1};
 
@@ -248,7 +248,7 @@ fn verify_pk_signature(
         .map_err(|_| ChannelV1Error::InvalidSignature { party })?;
     let signature = Signature::from_bytes(&sig_arr);
     verifying_key
-        .verify(message, &signature)
+        .verify_strict(message, &signature)
         .map_err(|_| ChannelV1Error::InvalidSignature { party })
 }
 
@@ -542,5 +542,30 @@ mod tests {
             ),
             Err(ChannelV1Error::PulseClockUnavailable)
         );
+    }
+
+    /// Small-order public key (compressed identity) with R = identity and S = 0:
+    /// plain `verify` accepts it for every message; `verify_strict` does not.
+    const WEAK_PK: &str = "0100000000000000000000000000000000000000000000000000000000000000";
+    const FORGED_SIG: &str = "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+    fn plain_verify_accepts_forgery(message: &[u8]) -> bool {
+        use ed25519_dalek::Verifier as _;
+        let pk: [u8; 32] = hex::decode(WEAK_PK).unwrap().try_into().unwrap();
+        let sig: [u8; 64] = hex::decode(FORGED_SIG).unwrap().try_into().unwrap();
+        ed25519_dalek::VerifyingKey::from_bytes(&pk)
+            .unwrap()
+            .verify(message, &ed25519_dalek::Signature::from_bytes(&sig))
+            .is_ok()
+    }
+
+    #[test]
+    fn small_order_key_forgery_is_rejected() {
+        let message = b"channel close message";
+        assert!(plain_verify_accepts_forgery(message));
+        assert!(matches!(
+            verify_pk_signature(WEAK_PK, FORGED_SIG, message, "a"),
+            Err(ChannelV1Error::InvalidSignature { party: "a" })
+        ));
     }
 }

@@ -1,0 +1,87 @@
+name: "Consensus / native DAG relation and merge-set oracles (TEST ONLY)"
+
+# Cross-module diagnostic tests share one exact candidate and locked build.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/consensus-native-dag-oracles.yml"
+      - "Cargo.lock"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/lib.rs"
+      - "crates/pulsedag-core/src/native_anticone_matrix_v3.rs"
+      - "crates/pulsedag-core/src/native_dag_relation_v3.rs"
+      - "crates/pulsedag-core/src/native_merge_set_v3.rs"
+      - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
+      - "crates/pulsedag-core/src/native_topological_evaluation_v3.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "rust-toolchain.toml"
+      - "scripts/run_native_dag_oracle_tests.sh"
+      - "scripts/tests/test_native_dag_oracle_ci.sh"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/consensus-native-dag-oracles.yml"
+      - "Cargo.lock"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/lib.rs"
+      - "crates/pulsedag-core/src/native_anticone_matrix_v3.rs"
+      - "crates/pulsedag-core/src/native_dag_relation_v3.rs"
+      - "crates/pulsedag-core/src/native_merge_set_v3.rs"
+      - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
+      - "crates/pulsedag-core/src/native_topological_evaluation_v3.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "rust-toolchain.toml"
+      - "scripts/run_native_dag_oracle_tests.sh"
+      - "scripts/tests/test_native_dag_oracle_ci.sh"
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  dormant-merge-set-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Verify checked-out exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Check fail-closed named test driver
+        run: bash scripts/tests/test_native_dag_oracle_ci.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          toolchain: 1.91.0
+          components: rustfmt,clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Exact candidate format
+        run: cargo fmt --all -- --check
+
+      - name: Verify anticone, pairwise, arrival order, topology and merge-set scopes
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: bash scripts/run_native_dag_oracle_tests.sh
+
+      - name: Strict all-targets Clippy
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo clippy --locked -p pulsedag-core --all-targets -- -D warnings
+
+      - name: Lockfile unchanged
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: git diff --exit-code -- Cargo.lock

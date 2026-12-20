@@ -1,0 +1,140 @@
+name: "Consensus / independent PoW and header oracles (TEST ONLY)"
+
+# Preserve independent reference implementations and the old-work rejection pin.
+# All four named Rust tests share one exact candidate and locked build.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/consensus-pow-oracles.yml"
+      - "Cargo.lock"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/lib.rs"
+      - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_native_kheavyhash.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "crates/pulsedag-core/src/retarget.rs"
+      - "docs/fixtures/native_v3_header_hash_vectors.json"
+      - "docs/fixtures/native_v3_kheavyhash_vectors.json"
+      - "docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
+      - "rust-toolchain.toml"
+      - "scripts/native_v3_compact_target_oracle.py"
+      - "scripts/native_v3_header_hash_oracle.py"
+      - "scripts/native_v3_kheavyhash_oracle.py"
+      - "scripts/run_pow_oracle_tests.sh"
+      - "scripts/tests/test_pow_oracle_ci.sh"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/consensus-pow-oracles.yml"
+      - "Cargo.lock"
+      - "crates/pulsedag-core/Cargo.toml"
+      - "crates/pulsedag-core/src/header_v3.rs"
+      - "crates/pulsedag-core/src/lib.rs"
+      - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_native_kheavyhash.rs"
+      - "crates/pulsedag-core/src/pow_v3.rs"
+      - "crates/pulsedag-core/src/retarget.rs"
+      - "docs/fixtures/native_v3_header_hash_vectors.json"
+      - "docs/fixtures/native_v3_kheavyhash_vectors.json"
+      - "docs/fixtures/pulsehash_v1_1_consensus_vectors.json"
+      - "rust-toolchain.toml"
+      - "scripts/native_v3_compact_target_oracle.py"
+      - "scripts/native_v3_header_hash_oracle.py"
+      - "scripts/native_v3_kheavyhash_oracle.py"
+      - "scripts/run_pow_oracle_tests.sh"
+      - "scripts/tests/test_pow_oracle_ci.sh"
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  independent-pow-header-oracles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Verify checked-out exact commit
+        id: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Run independent Python unsigned-256 reference
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        shell: bash
+        run: |
+          python3 scripts/native_v3_compact_target_oracle.py
+
+      - name: Check Python-standard-library canonical byte reference
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/native_v3_header_hash_oracle.py --self-test docs/fixtures/native_v3_header_hash_vectors.json
+
+      - name: Check independent Keccak/SHA3/Kaspa stage reference and 7 goldens
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/native_v3_kheavyhash_oracle.py --self-test docs/fixtures/native_v3_kheavyhash_vectors.json
+          # Fail closed under PYTHONOPTIMIZE too: no dropped cryptographic
+          # stage-vector checks or missing-adversarial-fixture assertions.
+          python3 -O scripts/native_v3_kheavyhash_oracle.py --self-test docs/fixtures/native_v3_kheavyhash_vectors.json
+
+      - name: Verify the historical proof of the PulseHash rejection vector
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from native_v3_kheavyhash_oracle import canonical_header, kheavy_stages
+
+          path = Path("docs/fixtures/pulsehash_v1_1_consensus_vectors.json")
+          cases = json.loads(path.read_text(encoding="utf-8"))["vectors"]
+          case, = [c for c in cases if c["name"] == "old-kheavyhash-work"]
+          header = case["header"]
+          pre = canonical_header(header, case["chain_id"], False)
+          old = kheavy_stages(pre, header["nonce"])["kheavyhash"]
+          if not (header["nonce"] == 52 and pre.hex() == case["pre_pow_hex"]
+                  and old == "00c1425c9fb893b6253dfe980b26269dcd26a6b18e89ef5c54a53a9f3b102eb2"
+                  and int(old, 16) <= int(case["target"], 16) < int(case["digest"], 16)
+                  and case["expect"] == "reject"):
+              raise ValueError("the historical proof no longer distinguishes the two engines")
+          print("PASS legacy-valid PulseHash rejection pin")
+          PY
+
+      - name: Check fail-closed exact-test driver
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: bash scripts/tests/test_pow_oracle_ci.sh
+
+      - name: Install pinned Rust 1.91
+        id: rust
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && steps.rust.outcome == 'success' }}
+
+      - name: Run four exact independent PoW and header oracle tests
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && steps.rust.outcome == 'success' }}
+        run: bash scripts/run_pow_oracle_tests.sh
+
+      - name: Lockfile unchanged
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: git diff --exit-code -- Cargo.lock

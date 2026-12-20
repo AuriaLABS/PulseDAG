@@ -1,10 +1,10 @@
-use anyhow::{anyhow, Result};
+#[cfg(feature = "gpu")]
+use anyhow::anyhow;
+use anyhow::Result;
 use pulsedag_core::pow::{
     canonical_pow_adapter, pow_accepts, pow_hash_score_u64, pow_preimage_bytes,
 };
 use pulsedag_core::types::BlockHeader;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 extern crate self as pulsedag_miner;
 
@@ -616,6 +616,8 @@ mod opencl {
     }
 }
 
+/// Raw historical vectors below use the original seconds-based encoding.
+/// Use the version-checked work builder for mining and submission.
 pub fn miner_pow_preimage_bytes(header: &BlockHeader) -> Vec<u8> {
     pow_preimage_bytes(header)
 }
@@ -631,47 +633,23 @@ pub fn miner_pow_score_u64(header: &BlockHeader) -> u64 {
     pow_hash_score_u64(header)
 }
 
+/// Raw target comparison for historical fixtures. This does not resolve a
+/// version or authorize a backend result.
 pub fn miner_pow_accepts(header: &BlockHeader) -> bool {
     pow_accepts(header)
-}
-
-fn miner_pow_eval_at_target_bits(header: &BlockHeader, target_bits: u32) -> Result<(bool, String)> {
-    let verification = verify_backend_result_with_core(header, target_bits)?;
-    Ok((verification.accepted, verification.final_hash_hex))
 }
 
 pub fn miner_pow_accepts_target_bits(header: &BlockHeader, target_bits: u32) -> Result<bool> {
     Ok(verify_backend_result_with_core(header, target_bits)?.accepted)
 }
 
-/// Verifies a backend-proposed final header through the canonical CPU/core PoW adapter.
-///
-/// All mining backends, including future GPU implementations, must pass through
-/// this gate before the miner submits a block to a node. The supplied
-/// `target_bits` are applied to a verification clone so compact targets from
-/// mining templates are checked consistently with the CPU/core adapter without
-/// mutating the caller's header.
+/// Verify identity-free v1 work through the same gate as the CPU search.
+/// Callers with an explicit identity use the protocol-bound verifier.
 pub fn verify_backend_result_with_core(
     header: &BlockHeader,
     target_bits: u32,
 ) -> Result<BackendVerification> {
-    if target_bits == 0 {
-        return Err(anyhow!("invalid target bits: 0"));
-    }
-
-    let mut h = header.clone();
-    h.difficulty = target_bits;
-    let attempt = canonical_pow_adapter()
-        .evaluate_header(&h)
-        .map_err(|reason| anyhow!("invalid PoW header material: {}", reason.code()))?;
-
-    Ok(BackendVerification {
-        accepted: attempt.comparison.accepted(),
-        final_hash_hex: attempt.final_hash.hash_hex,
-        target_hex: pulsedag_core::pow::target_hex(&pulsedag_core::pow::target_from_bits(
-            target_bits,
-        )),
-    })
+    protocol_backend::verify_for_identity(header, target_bits, None)
 }
 
 /// Verifies that a backend search result is canonical before the caller submits it.
@@ -687,106 +665,23 @@ pub fn verify_backend_search_result(
     verify_backend_result_with_core(&result.header, target_bits)
 }
 
-fn nonce_for_attempt(thread_id: usize, stride: usize, iteration: u64) -> u64 {
-    thread_id as u64 + (stride as u64 * iteration)
-}
-
+/// Mine a legacy v1 header without protocol identity. A v2 template needs an
+/// explicit identity. Native v3 uses a separate header and job format.
 pub fn mine_header_strided(
     header: BlockHeader,
     max_tries: u64,
     threads: usize,
     target_bits: u32,
 ) -> Result<NonceSearchResult> {
-    let max_tries = max_tries.max(1);
-    let effective_threads = threads.max(1).min(max_tries as usize);
-    let found = Arc::new(AtomicBool::new(false));
-    let tries = Arc::new(AtomicU64::new(0));
-    let winner: Arc<Mutex<Option<(BlockHeader, String)>>> = Arc::new(Mutex::new(None));
-    let mut handles = Vec::with_capacity(effective_threads);
-
-    for thread_id in 0..effective_threads {
-        let found = Arc::clone(&found);
-        let tries = Arc::clone(&tries);
-        let winner = Arc::clone(&winner);
-        let thread_header = header.clone();
-
-        let handle = std::thread::spawn(move || -> Result<()> {
-            let mut local_tries = 0u64;
-            let mut iteration = 0u64;
-
-            loop {
-                let nonce = nonce_for_attempt(thread_id, effective_threads, iteration);
-                if nonce >= max_tries {
-                    break;
-                }
-
-                if found.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                let mut candidate = thread_header.clone();
-                candidate.nonce = nonce;
-                local_tries = local_tries.saturating_add(1);
-
-                let (accepted, hash_hex) = miner_pow_eval_at_target_bits(&candidate, target_bits)?;
-                if accepted {
-                    let already_found = found.swap(true, Ordering::SeqCst);
-                    if !already_found {
-                        let mut guard = winner.lock().map_err(|_| {
-                            anyhow!("winner mutex poisoned during candidate selection")
-                        })?;
-                        *guard = Some((candidate, hash_hex));
-                    }
-                    break;
-                }
-
-                iteration = iteration.saturating_add(1);
-            }
-
-            tries.fetch_add(local_tries, Ordering::Relaxed);
-            Ok(())
-        });
-        handles.push(handle);
-    }
-
-    for handle in handles {
-        let thread_result = handle
-            .join()
-            .map_err(|_| anyhow!("a mining thread panicked during execution"))?;
-        thread_result?;
-    }
-
-    let total_tries = tries.load(Ordering::Relaxed).min(max_tries);
-    let winner_candidate = winner
-        .lock()
-        .map_err(|_| anyhow!("winner mutex poisoned when finalizing result"))?
-        .clone();
-    if let Some((winner_header, winner_hash)) = winner_candidate {
-        return Ok(NonceSearchResult {
-            header: winner_header,
-            accepted: true,
-            tries: total_tries,
-            final_hash_hex: winner_hash,
-        });
-    }
-
-    let mut fallback_header = header;
-    fallback_header.nonce = max_tries.saturating_sub(1);
-    let (_, fallback_hash) = miner_pow_eval_at_target_bits(&fallback_header, target_bits)?;
-    Ok(NonceSearchResult {
-        header: fallback_header,
-        accepted: false,
-        tries: total_tries.max(1),
-        final_hash_hex: fallback_hash,
-    })
+    protocol_backend::mine_for_identity(header, max_tries, threads, target_bits, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         miner_pow_accepts, miner_pow_hash_hex, miner_pow_preimage_bytes, miner_pow_score_u64,
-        nonce_for_attempt, verify_backend_result_with_core, verify_backend_search_result,
-        CpuMiningBackend, MiningBackend, NonceSearchResult,
+        protocol_backend::protocol_nonce_partition, verify_backend_result_with_core,
+        verify_backend_search_result, CpuMiningBackend, MiningBackend, NonceSearchResult,
     };
     use pulsedag_core::pow::{
         canonical_pow_adapter, canonical_pow_engine, target_from_bits, target_hex, PowEngine,
@@ -800,8 +695,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
 
         for tid in 0..threads {
+            let lane = protocol_nonce_partition(threads as u64 * samples_per_thread, threads, tid)
+                .unwrap();
             for i in 0..samples_per_thread {
-                let n = nonce_for_attempt(tid, threads, i);
+                let n = lane.nonce_at(i).unwrap().unwrap();
                 assert!(seen.insert(n), "duplicate nonce generated in schedule: {n}");
             }
         }
@@ -812,7 +709,8 @@ mod tests {
     #[test]
     fn strided_schedule_is_deterministic_per_worker() {
         let threads = 4usize;
-        let worker_two: Vec<u64> = (0..8).map(|i| nonce_for_attempt(2, threads, i)).collect();
+        let lane = protocol_nonce_partition(32, threads, 2).unwrap();
+        let worker_two: Vec<u64> = (0..8).map(|i| lane.nonce_at(i).unwrap().unwrap()).collect();
         assert_eq!(worker_two, vec![2, 6, 10, 14, 18, 22, 26, 30]);
     }
 

@@ -162,6 +162,97 @@ async fn submit_block(state: &TestState, template_id: String, block: Block) -> V
 }
 
 #[tokio::test]
+async fn pulsehash_reservations_cover_auxiliary_mining_routes() {
+    // Even a regression in the jobs or capture handlers must not touch the
+    // caller's template store, job files or metrics.
+    const CHILD: &str = "PULSEDAG_RESERVED_RPC_TEST_DIR";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pulsehash_reservations_cover_auxiliary_mining_routes",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed;"));
+        assert!(!dir.path().join("data").exists());
+        return;
+    }
+
+    let dir = PathBuf::from(std::env::var_os(CHILD).unwrap());
+    assert_eq!(
+        std::env::current_dir().unwrap().canonicalize().unwrap(),
+        dir.canonicalize().unwrap()
+    );
+    let state = TestState {
+        chain: Arc::new(RwLock::new(pulsedag_core::genesis::init_chain_state(
+            "ordinary-v1".into(),
+        ))),
+        storage: Arc::new(Storage::open("reserved-test-db").unwrap()),
+        runtime: Arc::new(RwLock::new(NodeRuntimeStats::default())),
+    };
+    let app = routes::router_with_admin::<TestState>(true, None).with_state(state.clone());
+    for raw in [
+        include_str!("../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"),
+        include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
+        include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_d8.json"),
+        include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+    ] {
+        let fixture: Value = serde_json::from_str(raw).unwrap();
+        let id = fixture["chain"].as_str().unwrap();
+        let chain = pulsedag_core::genesis::init_chain_state(id.to_owned());
+        let genesis = chain.dag.blocks[&chain.dag.genesis_hash].clone();
+        *state.chain.write().await = chain;
+        let mine = serde_json::json!({"miner_address":"kaspa:qptestminer","pow_max_tries":1});
+        let routes = [
+            ("/mine/preview", mine.clone()),
+            ("/mine", mine.clone()),
+            ("/pow/mine-and-capture", mine.clone()),
+            (
+                "/pow/auto/run",
+                serde_json::json!({"miner_address":"kaspa:qptestminer","rounds":1,"pow_max_tries":1}),
+            ),
+            (
+                "/mining/jobs/claim",
+                serde_json::json!({"worker_id":"test","miner_address":"kaspa:qptestminer"}),
+            ),
+            (
+                "/mining/jobs/submit",
+                serde_json::json!({"worker_id":"test","job_id":"reserved","block":genesis}),
+            ),
+            ("/blocks/validate", serde_json::json!({"block":genesis})),
+        ];
+        for (uri, body) in routes {
+            let request = Request::post(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{id} {uri}");
+            let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                result["error"]["code"], "PROTOCOL_MISMATCH",
+                "{id} {uri} {result}"
+            );
+            assert!(result["data"].is_null(), "{id} {uri}");
+        }
+        let chain = state.chain.read().await;
+        assert_eq!(chain.dag.blocks.len(), 1);
+        assert_eq!(chain.chain_state_generation, 0);
+    }
+}
+
+#[tokio::test]
 async fn mining_contract_routes_cover_accept_reject_codes_serially() {
     scenario_node_rejects_invalid_pow_with_stable_code().await;
     scenario_node_rejects_stale_submit_with_stable_code().await;

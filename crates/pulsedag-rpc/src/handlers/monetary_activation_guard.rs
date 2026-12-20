@@ -35,6 +35,16 @@ pub fn ensure_legacy_mining_disabled_when_monetary_v3_active<S: RpcStateLike>(
     ensure_storage_has_no_monetary_v3_activation(&state.storage(), surface)
 }
 
+/// Reserved PulseHash identities cannot use seconds-based work, even
+/// on a node without a v3 activation record. Use only the node's chain.
+pub(super) fn legacy_pow_refusal<T>(
+    chain: &pulsedag_core::state::ChainState,
+) -> Option<crate::api::ApiResponse<T>> {
+    pulsedag_core::pow_protocol::check_seconds_pow_chain(&chain.chain_id)
+        .err()
+        .map(|error| crate::api::ApiResponse::err("PROTOCOL_MISMATCH", error.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

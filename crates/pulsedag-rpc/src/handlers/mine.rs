@@ -55,6 +55,9 @@ pub async fn post_mine_preview<S: RpcStateLike>(
     }
     let chain_handle = state.chain();
     let chain = chain_handle.read().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     let parent_hashes = chain.dag.tips.iter().cloned().collect::<Vec<_>>();
     let next_height = chain.dag.best_height + 1;
     let coinbase_amount = 50;
@@ -107,6 +110,9 @@ pub async fn post_mine<S: RpcStateLike>(
     }
     let chain_handle = state.chain();
     let mut chain = chain_handle.write().await;
+    if let Some(refusal) = super::monetary_activation_guard::legacy_pow_refusal(&chain) {
+        return Json(refusal);
+    }
     let parents = chain.dag.tips.iter().cloned().collect::<Vec<_>>();
     let height = chain.dag.best_height + 1;
     let reward = 50;

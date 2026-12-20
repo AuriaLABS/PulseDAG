@@ -20,15 +20,16 @@ pub async fn post_pow_hash_header(
 ) -> Json<ApiResponse<PowHashHeaderData>> {
     let preimage = pulsedag_core::pow_preimage_string(&req.header);
     let pow = pulsedag_core::pow_validation_result(&req.header);
+    let engine = super::pow::evaluated_engine(pow.hash_hex.as_deref());
     let hash_hex = pow.hash_hex.unwrap_or_default();
     Json(ApiResponse::ok(PowHashHeaderData {
-        declared_algorithm: pulsedag_core::selected_pow_name().to_string(),
-        effective_hash_mode: "dev-surrogate-blake3".to_string(),
+        declared_algorithm: pow.algorithm.to_string(),
+        effective_hash_mode: engine.to_string(),
         preimage,
         hash_hex,
         notes: vec![
-            "This is an effective development hash for the PoW pipeline".to_string(),
-            "It is not a final kHeavyHash-compatible consensus hash yet".to_string(),
+            "The preimage field is a debug rendering of the header material.".to_string(),
+            "An empty digest means core rejected the header encoding before hashing.".to_string(),
         ],
     }))
 }
