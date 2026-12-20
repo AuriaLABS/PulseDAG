@@ -169,10 +169,13 @@ fn check_witness_switch<'a>(
     };
     for (old, winner) in [(signed, &lower), (&higher, signed)] {
         let journal = create();
-        let parent = journal
-            .submit(&journal.boundary().unwrap(), release)
+        journal
+            .submit(&journal.accepted_base().unwrap(), release)
             .unwrap();
-        let prior = journal.submit(&parent, old).unwrap();
+        let prior = journal
+            .submit(&journal.accepted_base().unwrap(), old)
+            .unwrap();
+        let prior_base = journal.accepted_base().unwrap();
         let coins = head(&journal)["coins"].clone();
         assert_eq!(coins.as_array().unwrap().len(), 2);
         assert_eq!(prior.fees, 1);
@@ -182,11 +185,11 @@ fn check_witness_switch<'a>(
         // Same txid, valid signature, valid header proof, wrong witness commitment.
         let mut mixed = winner.clone();
         mixed.transactions = old.transactions.clone();
-        let error = journal.replace_terminal(&prior, &mixed).unwrap_err();
+        let error = journal.replace_terminal(&prior_base, &mixed).unwrap_err();
         assert!(error.contains("witness root mismatch"));
         assert_eq!(journal.boundary().unwrap(), prior);
         assert_eq!(head(&journal)["generation"], 3);
-        let receipt = journal.replace_terminal(&prior, winner).unwrap();
+        let receipt = journal.replace_terminal(&prior_base, winner).unwrap();
         let mut expected = prior;
         expected.tip.clone_from(&winner.hash);
         assert_eq!(receipt, expected);
@@ -275,7 +278,7 @@ fn k32_settlement_survives_atomic_reopen() {
         |history| PulseHashMaturityJournal::recover(&path, opening.clone(), history),
     );
     let journal = PulseHashMaturityJournal::create(&path, opening).unwrap();
-    let base = journal.boundary().unwrap();
+    let base = journal.accepted_base().unwrap();
     let release = journal.submit(&base, &suffix[0]).unwrap();
     check(&release, 1);
     drop(journal);
@@ -283,17 +286,18 @@ fn k32_settlement_survives_atomic_reopen() {
     // Rebuild the opening from genesis before authorizing the spend.
     let journal = PulseHashMaturityJournal::recover(&path, replay(), &suffix[..1]).unwrap();
     assert_eq!(journal.boundary().unwrap(), release);
+    let release_base = journal.accepted_base().unwrap();
     assert!(journal
         .submit(&base, &suffix[1])
         .unwrap_err()
         .contains("stale"));
     let mut forged = suffix[1].clone();
     forged.transactions[1].fee += 1;
-    assert!(journal.submit(&release, &forged).is_err());
+    assert!(journal.submit(&release_base, &forged).is_err());
     assert_eq!(journal.boundary().unwrap(), release);
     let receipt = thread::scope(|scope| {
-        let a = scope.spawn(|| journal.submit(&release, &suffix[1]));
-        let b = scope.spawn(|| journal.submit(&release, &suffix[1]));
+        let a = scope.spawn(|| journal.submit(&release_base, &suffix[1]));
+        let b = scope.spawn(|| journal.submit(&release_base, &suffix[1]));
         match (a.join().unwrap(), b.join().unwrap()) {
             (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => {
                 assert!(error.contains("stale"));
@@ -342,6 +346,36 @@ fn k32_settlement_survives_atomic_reopen() {
         journal.prepare_job(&draft(&suffix[0])).unwrap().id()
     );
     assert!(journal.prepare_job(&suffix[0]).is_err());
+    let base = journal.accepted_base().unwrap();
+    let head = journal.db.get("head").unwrap();
+    for field in 0..5 {
+        let mut forged = base.clone();
+        match field {
+            0 => forged.commitments.generation += 1,
+            1 => forged.commitments.history = "0".repeat(64),
+            2 => forged.commitments.order = "0".repeat(64),
+            3 => forged.commitments.chain.push_str("-foreign"),
+            _ => forged.commitments.genesis = "0".repeat(64),
+        }
+        assert_eq!(forged.boundary(), base.boundary());
+        assert_eq!(
+            journal.publish_with(
+                &forged,
+                "stale maturity proposal".to_owned(),
+                |_| panic!("stale base reached evaluator"),
+                |_, _| panic!("stale base reached persistence"),
+            ),
+            Err("stale maturity proposal".to_owned())
+        );
+        assert_eq!(journal.accepted_base().unwrap(), base);
+        assert_eq!(journal.db.get("head").unwrap(), head);
+    }
+    let mut stale_job = journal.prepare_job(&draft(&suffix[0])).unwrap();
+    stale_job.base.commitments.generation += 1;
+    assert_eq!(
+        journal.submit_nonce(&stale_job, stale_job.id(), suffix[0].header.nonce),
+        Err(PulseHashNonceError::Stale)
+    );
     assert_eq!(
         journal.submit_nonce(&job, "wrong", 0),
         Err(PulseHashNonceError::Stale)
@@ -404,6 +438,57 @@ fn k32_settlement_survives_atomic_reopen() {
     let history = [suffix[0].clone(), winner.clone()];
     let journal = PulseHashMaturityJournal::recover(&path, opening.clone(), &history).unwrap();
     assert_eq!(journal.boundary().unwrap(), accepted);
+    // Exercise returned I/O errors, separately from the subprocess exit
+    // regressions. A failure result is not proof of durable rollback.
+    for after_sync in [false, true] {
+        let fault_path = path.with_extension(if after_sync {
+            "after-sync"
+        } else {
+            "before-batch"
+        });
+        let writer = PulseHashMaturityJournal::create(&fault_path, opening.clone()).unwrap();
+        let base = writer.accepted_base().unwrap();
+        let first = &suffix[0];
+        let failure = writer.publish_with(
+            &base,
+            "stale maturity proposal".to_owned(),
+            |state| state.advance(Step::Extend, first, encode(first)?),
+            |state, db| {
+                if after_sync {
+                    state.persist(db)?;
+                }
+                Err("injected uncertain storage result".to_owned())
+            },
+        );
+        assert_eq!(failure, Err("injected uncertain storage result".to_owned()));
+        assert!(writer.accepted_base().is_err());
+        assert!(writer.submit(&base, first).is_err());
+        drop(writer);
+        let expected = usize::from(after_sync);
+        let recovered =
+            PulseHashMaturityJournal::recover(&fault_path, opening.clone(), &suffix[..expected])
+                .unwrap();
+        assert_eq!(
+            recovered.commitments().unwrap().generation,
+            1 + expected as u64
+        );
+        assert_eq!(
+            recovered.boundary().unwrap().tip,
+            if after_sync {
+                first.hash.clone()
+            } else {
+                base.boundary().tip.clone()
+            }
+        );
+        drop(recovered);
+        assert!(PulseHashMaturityJournal::recover(
+            &fault_path,
+            opening.clone(),
+            &suffix[..1 - expected],
+        )
+        .is_err());
+        fs::remove_dir_all(fault_path).unwrap();
+    }
     // Even identical head and journal records with a valid monetary root
     // cannot substitute a different authenticated order.
     let mut fake: Value =
@@ -503,7 +588,7 @@ fn first_mature_spend_survives_atomic_reopen() {
             assert_eq!(edge.balance + edge.reserved, edge.issued);
             assert_eq!(edge.fees, u64::from(count == 2));
             if stage == BEFORE_BATCH {
-                previous = Some(edge);
+                previous = Some(journal.accepted_base().unwrap());
             } else {
                 let retry = journal.submit(previous.as_ref().unwrap(), block);
                 assert!(retry.unwrap_err().contains("stale"));
@@ -514,19 +599,20 @@ fn first_mature_spend_survives_atomic_reopen() {
     fs::remove_dir_all(&interrupted).unwrap();
 
     let opening = replay();
-    let base = opening.boundary().clone();
     let journal = PulseHashMaturityJournal::create(&path, opening).unwrap();
+    let base = journal.accepted_base().unwrap();
     let first = journal.submit(&base, &suffix[0]).unwrap();
+    let first_base = journal.accepted_base().unwrap();
     assert_eq!(edges[1]["tip"], first.tip);
     assert_eq!(first.balance, 366_296_897);
     assert!(journal.submit(&base, &suffix[1]).is_err());
     let mut forged = suffix[1].clone();
     forged.transactions[1].fee += 1;
-    assert!(journal.submit(&first, &forged).is_err());
+    assert!(journal.submit(&first_base, &forged).is_err());
     assert_eq!(journal.boundary().unwrap(), first);
     let receipt = thread::scope(|scope| {
-        let a = scope.spawn(|| journal.submit(&first, &suffix[1]));
-        let b = scope.spawn(|| journal.submit(&first, &suffix[1]));
+        let a = scope.spawn(|| journal.submit(&first_base, &suffix[1]));
+        let b = scope.spawn(|| journal.submit(&first_base, &suffix[1]));
         match (a.join().unwrap(), b.join().unwrap()) {
             (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => {
                 assert!(error.contains("stale"));
@@ -551,8 +637,9 @@ fn first_mature_spend_survives_atomic_reopen() {
         assert_eq!(recovered.boundary(), &receipt);
         assert_eq!(recovered.coins().len(), 2);
     }
+    let receipt_base = journal.accepted_base().unwrap();
     journal.db.delete("journal/7201").unwrap();
-    assert!(journal.submit(&receipt, &suffix[1]).is_err());
+    assert!(journal.submit(&receipt_base, &suffix[1]).is_err());
     assert!(journal.boundary().is_err());
     drop(journal);
     assert!(PulseHashMaturityJournal::recover(&path, replay(), suffix).is_err());
@@ -600,22 +687,24 @@ fn check_terminal_switches<'a>(
     // the displaced fee nor an output from the old branch may carry over.
     for (old, winner, expected) in [(signed, &lower, &pins), (&higher, signed, spend)] {
         let journal = create();
-        let opening = journal.boundary().unwrap();
-        let first = journal.submit(&opening, release).unwrap();
+        let opening = journal.accepted_base().unwrap();
+        journal.submit(&opening, release).unwrap();
+        let first = journal.accepted_base().unwrap();
         assert!(journal.replace_terminal(&first, winner).is_err());
         let prior = journal.submit(&first, old).unwrap();
+        let prior_base = journal.accepted_base().unwrap();
         drop(journal);
         let history = [release.clone(), old.clone(), winner.clone()];
         let journal = recover(&history[..2]).unwrap();
-        let reject = |block| journal.replace_terminal(&prior, block).unwrap_err();
+        let reject = |block| journal.replace_terminal(&prior_base, block).unwrap_err();
         assert!(reject(&wrong).contains("root mismatch"));
         assert!(reject(&higher).contains("does not win"));
         assert!(reject(release).contains("direct selected child"));
-        assert!(journal.submit(&prior, winner).is_err());
+        assert!(journal.submit(&prior_base, winner).is_err());
         assert_eq!(journal.boundary().unwrap(), prior);
         let receipt = thread::scope(|scope| {
-            let a = scope.spawn(|| journal.replace_terminal(&prior, winner));
-            let b = scope.spawn(|| journal.replace_terminal(&prior, winner));
+            let a = scope.spawn(|| journal.replace_terminal(&prior_base, winner));
+            let b = scope.spawn(|| journal.replace_terminal(&prior_base, winner));
             match (a.join().unwrap(), b.join().unwrap()) {
                 (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => {
                     assert!(error.contains("stale"));
@@ -644,7 +733,9 @@ fn check_terminal_switches<'a>(
         }
         let journal = recover(&history).unwrap();
         assert_eq!(journal.boundary().unwrap(), receipt);
-        assert!(journal.replace_terminal(&receipt, &lower).is_err());
+        assert!(journal
+            .replace_terminal(&journal.accepted_base().unwrap(), &lower)
+            .is_err());
         let db = &journal.db;
         let head: Value = serde_json::from_slice(&db.get("head").unwrap().unwrap()).unwrap();
         assert_eq!(head["generation"], 4);
@@ -764,18 +855,20 @@ fn two_position_replacement() {
             let stage = value.parse::<i32>().unwrap();
             assert!(matches!(stage, BEFORE_BATCH | AFTER_SYNC));
             let journal = restore(&history[..2]).unwrap();
-            let base = journal.boundary().unwrap();
+            let base = journal.accepted_base().unwrap();
             STOP.set(stage);
             journal.replace_pair(&base, &fast.release, winner).unwrap();
             panic!("pair switch did not stop at the armed boundary");
         }
         let journal = PulseHashMaturityJournal::create(&path, opening.clone()).unwrap();
-        let base = journal.boundary().unwrap();
-        let release = journal.submit(&base, &slow.release).unwrap();
+        let base = journal.accepted_base().unwrap();
+        journal.submit(&base, &slow.release).unwrap();
+        let release = journal.accepted_base().unwrap();
         assert!(journal
             .replace_pair(&release, &fast.release, winner)
             .is_err());
         let prior = journal.submit(&release, old).unwrap();
+        let prior_base = journal.accepted_base().unwrap();
         drop(journal);
 
         // A better ID cannot outweigh more verified work. Check the reverse
@@ -790,7 +883,7 @@ fn two_position_replacement() {
         let journal = restore(&history[..2]).unwrap();
         let reject = |second| {
             journal
-                .replace_pair(&prior, &fast.release, second)
+                .replace_pair(&prior_base, &fast.release, second)
                 .unwrap_err()
         };
         assert!(reject(old).contains("direct selected child"));
@@ -818,7 +911,7 @@ fn two_position_replacement() {
                 }
             }
         } else {
-            let switch = || journal.replace_pair(&prior, &fast.release, winner);
+            let switch = || journal.replace_pair(&prior_base, &fast.release, winner);
             thread::scope(|scope| {
                 let a = scope.spawn(switch);
                 let b = scope.spawn(switch);
@@ -845,11 +938,15 @@ fn two_position_replacement() {
         assert_eq!(edge.issued, 2_638_070_254_443);
         assert_eq!(edge.balance + edge.reserved, edge.issued);
         assert!(journal
-            .replace_pair(&prior, &fast.release, winner)
+            .replace_pair(&prior_base, &fast.release, winner)
             .unwrap_err()
             .contains("stale"));
-        assert!(journal.replace_terminal(&edge, &fast.plain).is_err());
-        assert!(journal.replace_pair(&edge, &slow.release, old).is_err());
+        assert!(journal
+            .replace_terminal(&journal.accepted_base().unwrap(), &fast.plain)
+            .is_err());
+        assert!(journal
+            .replace_pair(&journal.accepted_base().unwrap(), &slow.release, old)
+            .is_err());
         for (i, block) in history.iter().enumerate() {
             for prefix in ["body", "member"] {
                 assert_eq!(

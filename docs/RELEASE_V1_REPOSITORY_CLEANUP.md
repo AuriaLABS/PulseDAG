@@ -6,7 +6,7 @@
 
 **Current cutover blocker on main (49d3073):** the daemon startup selector still supports Legacy and GhostdagV1, defaults to Legacy, and rejects monetary_v3. The external miner selects LegacyV1 or ActivatedV2 PoW paths and has no production native-v3 PulseHash path. Core still declares block-header versions V1/V2/V3 and transaction versions V1/V2; documentation currently treats some v2 component formats as part of the v3 candidate. Audit whether each is a separately selectable/negotiated protocol or only an internal encoding used inside v3. The public node/miner must expose and accept only protocol v3; any retained component encoding must be explicitly subordinate to v3 and cannot select a v1/v2 network path. Map each consumer and format before removing it. First deliver the complete, identity-bound v3 path through daemon, miner, wallet, P2P, RPC and storage; then remove v1/v2 runtime compatibility and revise the active protocol specs. Preserve historical vectors only as offline regression evidence where they protect a documented v3 invariant; they must never be selectable by a public node or miner. Until the v3 path is integrated, do not delete the old paths from main because that would leave no working first-network protocol.
 
-## Current repository inventory
+## Initial repository inventory (19 December)
 
 Snapshot: main at 49d3073cdc3cd3ad9b165909eddc03487aebefa1, using the recursive Git tree. These are counts of tracked paths, not a deletion list.
 
@@ -48,6 +48,39 @@ Line counts and byte sizes below come from the tracked files at main 49d3073. Th
 
 The line-count audit is based on the exact retrieved source at the recorded commit, not a local execution of the cleanup scanner. It is a starting map only.
 
+## Refreshed inventory — 20 December 2026
+
+Exact recursive Git tree at `main@47b741847fe599fcd7868693120ad0bfabb2509d` (non-truncated). Count tracked blob paths; count workflow YAML files directly under `.github/workflows/`. Line totals below exclude the empty split element after a final newline; blob byte counts come from Git metadata. This snapshot is a measurement, not release approval or a deletion list.
+
+| Area | Tracked files |
+| --- | ---: |
+| All blobs | 1,106 |
+| Workflow YAML files | 111 |
+| docs/ | 200 |
+| scripts/ | 206 |
+| crates/ | 460 |
+| apps/ | 64 |
+| Paths matching test/fixture directory segments or test Rust filenames | 223 |
+| Paths containing v2_2_ | 27 |
+
+The current test/fixture count uses an explicit path heuristic (test, tests or fixtures directory segments; test.rs, tests.rs, *_test.rs or *_tests.rs); do not compare it as a precise test-count reduction against the earlier broader heuristic. There are exactly 111 workflow YAMLs, meeting the earlier inventory-count target, not establishing coverage equivalence or final release CI completion.
+
+| Measured source file | Lines | Blob bytes | Git blob prefix |
+| --- | ---: | ---: | --- |
+| `apps/pulsedag-miner/src/main.rs` | 2,841 | 105,889 | `8952cbed9efe` |
+| `apps/pulsedagd/src/main.rs` | 12,839 | 668,387 | `015e09020e72` |
+| `crates/pulsedag-core/src/native_gd08_linear_monetary_trial_v3.rs` | 5,292 | 199,849 | `87f881418e06` |
+| `crates/pulsedag-p2p/src/lib.rs` | 17,160 | 705,731 | `c6012d334f66` |
+| `crates/pulsedag-storage/src/lib.rs` | 2,505 | 98,778 | `09e2cd671458` |
+
+### Integration checkpoint
+
+- **Integrated:** P2P inbound admission, selected-tip inventory and outbound relay extractions (#1758, #1813, #1816); storage test extraction (#1821); consensus/Task39 oracle CI consolidation (#1806). Recovery after saturation (#1830) added production daemon recovery code and must remain intact.
+- **Pending separate PR review/CI:** daemon and miner test extractions (#1819, #1822), RPC runtime extraction (#1823), ordered P2P extraction (#1820 then #1824; #1832 is validation-only), and widened P2P CI guards (#1834).
+- **Release surfaces:** `VERSION` on this main still reads `v3.0.0`. #1817 is the canonical 1.0.0 candidate consolidating #1818; merge only after exact-head CI/review. #1831 and #1833 are stacked cleanup candidates, not independently mergeable into main.
+- **Protocol cutover:** #1835 prepares a gated offline native-v3 identity check, and #1829 prepares the separate signed startup boundary. Neither activates native-v3 runtime. The complete production accepted-state writer, authenticated identity, live miner/RPC/P2P and retirement of legacy/v2 paths remain blockers. Keep existing runtime safety guards and the historical regressions until their approved native-v3 replacements pass.
+- **Launch:** #781 remains separate; no tag, release, network launch, monetary mining, or smart-contract activation follows from this inventory.
+
 ## Work sequence
 
 ### 1. Freeze the 1.0.0 version surface
@@ -86,4 +119,4 @@ The cleanup is ready for release review only when:
 - release artifacts and provenance are reproducible and the testnet identity is bound to the exact candidate;
 - #781 records the separate public-testnet GO before any public launch.
 
-**Current status:** audit snapshot prepared; no source, test, workflow or version files removed or changed in this plan. No 1.0.0 tag exists or is authorized.
+**Current status:** initial and refreshed audit snapshots prepared; no source, test, workflow or version files removed or changed by this documentation-only plan. No 1.0.0 tag exists or is authorized.
