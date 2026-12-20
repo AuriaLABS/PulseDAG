@@ -1684,12 +1684,12 @@ mod tests;
 
 #[path = "runtime_events.rs"]
 mod runtime_events;
+#[cfg(test)]
+use runtime_events::{build_runtime_events_stream, RuntimeEventStreamEnvelope, StreamDeduper};
 pub use runtime_events::{
     get_runtime_events, get_runtime_events_stream, get_runtime_events_summary,
     RuntimeEventStreamQuery, RuntimeEventsData, RuntimeEventsQuery, RuntimeEventsSummaryData,
 };
-#[cfg(test)]
-use runtime_events::{build_runtime_events_stream, RuntimeEventStreamEnvelope, StreamDeduper};
 
 #[cfg(test)]
 #[allow(clippy::useless_vec)]
