@@ -1,19 +1,19 @@
 mod bootnodes;
 mod getblock;
 mod gossip_relay;
-mod identity;
 mod inbound_admission;
 mod inbound_bounds;
 mod live_compact_relay_v1;
 mod live_fast_sync_v1;
 mod live_protocol_sync_v1;
 pub mod messages;
+mod p2p_identity;
 mod sync_state;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
 
@@ -104,7 +104,7 @@ pub fn connected_peers_semantics(mode: &str) -> &'static str {
     }
 }
 
-pub use crate::identity::{
+pub use crate::p2p_identity::{
     default_p2p_identity_path, load_or_create_identity, P2pIdentityLoadResult,
     DEFAULT_P2P_IDENTITY_FILE,
 };
