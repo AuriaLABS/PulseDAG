@@ -123,7 +123,7 @@ Activation intent for the v1.0.0 candidate genesis:
 
 - `contracts_enabled=false` remains mandatory;
 - `covenants_enabled` may be true only for the frozen template set defined here;
-- **Live** PulseVM/PulseScript execution and generic ZK verification stay out of 3.0; the **dormant core implementation** of bounded PulseScript/VM is required READY before mainnet (#1333), with separately versioned activation later.
+- **Live** PulseVM/PulseScript execution and generic ZK verification stay out of release 1.0.0; the **dormant core implementation** of bounded PulseScript/VM is required READY before mainnet (#1333), with separately versioned activation later.
 
 ## Non-negotiable principles
 

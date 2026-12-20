@@ -60,7 +60,7 @@ Transaction/header v2 documents remain protocol-component specifications inside 
 - [`BURN_IN_GATE.md`](BURN_IN_GATE.md)
 - [`checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md`](checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md)
 
-Earlier development evidence may be retained for applicable regression and provenance, not network compatibility. It does not satisfy a v1.0.0 launch gate unless the corresponding v3 workflow reruns it against the exact v3 candidate SHA.
+Earlier development evidence may be retained for applicable regression and provenance, not network compatibility. It does not satisfy a v1.0.0 launch gate unless the corresponding workflow reruns it against the exact v1.0.0 candidate SHA.
 
 ## v1.0.0 product and native-v3 protocol work
 
@@ -76,7 +76,7 @@ Earlier development evidence may be retained for applicable regression and prove
 - [`WORK_CERTIFICATE_V1.md`](WORK_CERTIFICATE_V1.md)
 - [`USER_SURFACE_V1.md`](USER_SURFACE_V1.md)
 
-These surfaces remain independently gated. The v3 version identity does not by itself enable contracts, covenants, high cadence, GPU production claims, or any other disabled feature.
+These surfaces remain independently gated. The native-v3 protocol identity does not by itself enable contracts, covenants, high cadence, GPU production claims, or any other disabled feature.
 
 ## Maintenance and history
 
