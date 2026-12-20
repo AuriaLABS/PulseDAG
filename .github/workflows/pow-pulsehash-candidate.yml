@@ -52,6 +52,7 @@ on:
       - "crates/pulsedag-core/src/state.rs"
       - "crates/pulsedag-core/src/monetary_v3.rs"
       - "scripts/pulsehash_v1_1_oracle.py"
+      - "scripts/pulsehash_boundary_d8_q64.py"
       - "scripts/pulsehash_matrix_controls.py"
       - "scripts/pulsehash_round_study.mjs"
       - "scripts/pulsehash_identity_study.py"
@@ -61,6 +62,7 @@ on:
       - "scripts/pulsehash_mixed_study.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed.rs"
+      - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/boundary.rs"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs"
       - "scripts/pulsehash_d8_k32.py"
       - "crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs"
@@ -191,6 +193,15 @@ jobs:
           python3 -O scripts/pulsehash_d8_k32.py | tee ci-evidence/pulsehash/k32.txt
           grep -Fq '::k32::d8_k32_matches_independent_header_and_order_vectors ... ok' ci-evidence/pulsehash/rust-tests.txt
           grep -Fq '::k32::d8_k32_checks_red_proof_score_target_ancestry_and_parent_limit ... ok' ci-evidence/pulsehash/rust-tests.txt
+          python3 -I scripts/pulsehash_boundary_d8_q64.py --self-test docs/fixtures/pulsehash_v1_1_boundary_d8_q64.json \
+            | tee ci-evidence/pulsehash/boundary-d8-q64.txt
+          for t in comparison_function_accepts_through_t_and_rejects_t_plus_one \
+                   real_headers_apply_the_same_comparison_at_an_interior_target \
+                   q64_work_matches_the_independent_integer_table \
+                   d8_retarget_rounding_matches_the_independent_reference \
+                   fixture_pins_the_selected_d8_work_rules; do
+            grep -Fq "::boundary::$t ... ok" ci-evidence/pulsehash/rust-tests.txt
+          done
 
       - name: Selected PulseHash header verifier
         run: |
