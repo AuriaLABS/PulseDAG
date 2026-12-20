@@ -2,7 +2,7 @@
 
 ## Activation decision
 
-**The protocol owner approved activation of PulseHash matrix v1.1 with Q64 work and D=8 retarget damping on 19 December 2026.** This follows the 16 December selection and supersedes earlier statements limiting that selection to implementation. This approval applies to the single canonical native v3 proof. Runtime activation remains pending.
+**The protocol owner approved activation of PulseHash matrix v1.1 with Q64 work and D=8 retarget damping on 19 December 2026.** This follows the 16 December selection and supersedes earlier statements limiting that selection to implementation. This approval applies to the single canonical native v3 proof. Activation is approved; production runtime integration and exact-candidate evidence remain pending.
 
 | Scope | Status |
 | --- | --- |

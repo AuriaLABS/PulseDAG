@@ -163,7 +163,7 @@ v1.0.0 must not ship unless all of the following are true:
 - Public, operator, and development RPC boundaries are documented.
 - Smart-contract execution is proven inactive and non-interfering under the v1.0.0 mainnet activation state.
 
-Smart-contract implementation completeness is explicitly **not** a v1.0.0 minimum gate.
+The bounded smart-contract core implementation must be recorded `CONTRACT_IMPLEMENTATION_READY` (#1333) before the separate final **mainnet** GO, as required by [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). It is not a prerequisite for public-testnet GO. Implementation readiness never authorizes deployment or execution.
 
 ## Guardrails
 
