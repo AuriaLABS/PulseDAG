@@ -172,7 +172,9 @@ fn check_witness_switch<'a>(
         journal
             .submit(&journal.accepted_base().unwrap(), release)
             .unwrap();
-        let prior = journal.submit(&journal.accepted_base().unwrap(), old).unwrap();
+        let prior = journal
+            .submit(&journal.accepted_base().unwrap(), old)
+            .unwrap();
         let prior_base = journal.accepted_base().unwrap();
         let coins = head(&journal)["coins"].clone();
         assert_eq!(coins.as_array().unwrap().len(), 2);
@@ -439,7 +441,11 @@ fn k32_settlement_survives_atomic_reopen() {
     // Exercise returned I/O errors, separately from the subprocess exit
     // regressions. A failure result is not proof of durable rollback.
     for after_sync in [false, true] {
-        let fault_path = path.with_extension(if after_sync { "after-sync" } else { "before-batch" });
+        let fault_path = path.with_extension(if after_sync {
+            "after-sync"
+        } else {
+            "before-batch"
+        });
         let writer = PulseHashMaturityJournal::create(&fault_path, opening.clone()).unwrap();
         let base = writer.accepted_base().unwrap();
         let first = &suffix[0];
@@ -459,18 +465,26 @@ fn k32_settlement_survives_atomic_reopen() {
         assert!(writer.submit(&base, first).is_err());
         drop(writer);
         let expected = usize::from(after_sync);
-        let recovered = PulseHashMaturityJournal::recover(
-            &fault_path, opening.clone(), &suffix[..expected],
-        )
-        .unwrap();
-        assert_eq!(recovered.commitments().unwrap().generation, 1 + expected as u64);
+        let recovered =
+            PulseHashMaturityJournal::recover(&fault_path, opening.clone(), &suffix[..expected])
+                .unwrap();
+        assert_eq!(
+            recovered.commitments().unwrap().generation,
+            1 + expected as u64
+        );
         assert_eq!(
             recovered.boundary().unwrap().tip,
-            if after_sync { first.hash.clone() } else { base.boundary().tip.clone() }
+            if after_sync {
+                first.hash.clone()
+            } else {
+                base.boundary().tip.clone()
+            }
         );
         drop(recovered);
         assert!(PulseHashMaturityJournal::recover(
-            &fault_path, opening.clone(), &suffix[..1 - expected],
+            &fault_path,
+            opening.clone(),
+            &suffix[..1 - expected],
         )
         .is_err());
         fs::remove_dir_all(fault_path).unwrap();
@@ -719,7 +733,9 @@ fn check_terminal_switches<'a>(
         }
         let journal = recover(&history).unwrap();
         assert_eq!(journal.boundary().unwrap(), receipt);
-        assert!(journal.replace_terminal(&journal.accepted_base().unwrap(), &lower).is_err());
+        assert!(journal
+            .replace_terminal(&journal.accepted_base().unwrap(), &lower)
+            .is_err());
         let db = &journal.db;
         let head: Value = serde_json::from_slice(&db.get("head").unwrap().unwrap()).unwrap();
         assert_eq!(head["generation"], 4);
@@ -925,8 +941,12 @@ fn two_position_replacement() {
             .replace_pair(&prior_base, &fast.release, winner)
             .unwrap_err()
             .contains("stale"));
-        assert!(journal.replace_terminal(&journal.accepted_base().unwrap(), &fast.plain).is_err());
-        assert!(journal.replace_pair(&journal.accepted_base().unwrap(), &slow.release, old).is_err());
+        assert!(journal
+            .replace_terminal(&journal.accepted_base().unwrap(), &fast.plain)
+            .is_err());
+        assert!(journal
+            .replace_pair(&journal.accepted_base().unwrap(), &slow.release, old)
+            .is_err());
         for (i, block) in history.iter().enumerate() {
             for prefix in ["body", "member"] {
                 assert_eq!(
