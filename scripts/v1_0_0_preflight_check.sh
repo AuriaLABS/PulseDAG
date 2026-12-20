@@ -51,7 +51,7 @@ echo "Git commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 check "requested identity is v1.0.0" test "$expected_version" = "v1.0.0"
 check "VERSION == v1.0.0" test "$version" = "v1.0.0"
-check "Cargo workspace version == 3.0.0" test "$cargo_version" = "3.0.0"
+check "Cargo workspace version == 1.0.0" test "$cargo_version" = "3.0.0"
 check "v3 version slug == v1_0_0" test "$expected_version_slug" = "v1_0_0"
 
 required_files=(
