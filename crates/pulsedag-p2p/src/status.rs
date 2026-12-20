@@ -173,8 +173,6 @@ pub struct RemoteSelectedTipStatus {
     pub connected: bool,
 }
 
-
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactRelayTransportTelemetryV1 {
     pub outbound_carriers_encoded_total: u64,

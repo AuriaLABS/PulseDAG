@@ -12,6 +12,11 @@ on:
       - "crates/pulsedag-core/src/ml_dsa_65.rs"
       - "crates/pulsedag-core/src/hybrid_authorization.rs"
       - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/tests/pq_d9_network_genesis_vectors.rs"
+      - "docs/fixtures/pq_d9_network_genesis_vectors.json"
+      - "scripts/pq_d9_network_genesis_check.py"
+      - "scripts/tests/test_pq_d9_network_genesis_check.py"
       - "crates/pulsedag-core/Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/pq02-ml-dsa-65.yml"
@@ -23,6 +28,11 @@ on:
       - "crates/pulsedag-core/src/ml_dsa_65.rs"
       - "crates/pulsedag-core/src/hybrid_authorization.rs"
       - "crates/pulsedag-core/src/tx_v3.rs"
+      - "crates/pulsedag-core/src/tx_v3_bin.rs"
+      - "crates/pulsedag-core/tests/pq_d9_network_genesis_vectors.rs"
+      - "docs/fixtures/pq_d9_network_genesis_vectors.json"
+      - "scripts/pq_d9_network_genesis_check.py"
+      - "scripts/tests/test_pq_d9_network_genesis_check.py"
       - "crates/pulsedag-core/Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/pq02-ml-dsa-65.yml"
@@ -94,3 +104,26 @@ jobs:
 
       - name: Verifier robustness
         run: cargo test --locked -p pulsedag-crypto --test ml_dsa_65_robustness
+
+      - name: D9 network and genesis separation per component (frozen vector)
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-core --test pq_d9_network_genesis_vectors -- --exact \
+            d9_vector_separates_network_and_genesis_per_component 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "$out" | grep -Fxq 'test d9_vector_separates_network_and_genesis_per_component ... ok'
+
+      - name: D9 vector re-verified with independent Ed25519 and ML-DSA-65
+        run: |
+          set -euo pipefail
+          # Isolated Python ignores user-site installs, including in the child checks.
+          venv="$(mktemp -d)"
+          python3 -I -m venv "$venv"
+          py="$venv/bin/python"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            py="$venv/Scripts/python.exe"
+          fi
+          "$py" -I -m pip install --disable-pip-version-check --quiet "cryptography==50.0.1" "dilithium-py==1.5.1"
+          "$py" -I -m pip show cryptography dilithium-py
+          "$py" -I scripts/pq_d9_network_genesis_check.py docs/fixtures/pq_d9_network_genesis_vectors.json
+          "$py" -I scripts/tests/test_pq_d9_network_genesis_check.py -v

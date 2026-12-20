@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 pub struct MemoryP2pHandle {
-    inner: Arc<Mutex<InnerState>>,
+    pub(crate) inner: Arc<Mutex<InnerState>>,
 }
 
 impl MemoryP2pHandle {
@@ -755,5 +755,3 @@ impl P2pHandle for MemoryP2pHandle {
         })
     }
 }
-
-#[derive(Clone)]
