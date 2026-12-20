@@ -148,7 +148,8 @@ fn native_v3_preflight_feature_disabled_never_falls_through_to_legacy() {
         let output = bounded_output(&mut scratch.command().arg(flag));
         assert!(!output.status.success(), "{flag}: {output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("requires the pulsehash-study feature"),
+            String::from_utf8_lossy(&output.stderr)
+                .contains("requires the pulsehash-study feature"),
             "{flag}: {output:?}"
         );
         assert!(output.stdout.is_empty(), "{flag}: {output:?}");
