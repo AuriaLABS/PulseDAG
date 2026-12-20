@@ -543,7 +543,7 @@ jobs:
           }
           passed = all(value == "success" for value in results.values())
           payload = {
-              "task": "v3.0.0-task30-adversarial-runtime",
+              "task": "v1.0.0-task30-adversarial-runtime",
               "candidate_sha": os.environ["CANDIDATE_SHA"],
               "captured_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
               "result": "PASS" if passed else "FAIL",

@@ -91,7 +91,7 @@ jobs:
           grep -Fq '`public_testnet_ready=false`' docs/VERSION_MATRIX.md
           grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
           grep -Fq '`contracts_enabled=false`' docs/VERSION_MATRIX.md
-          grep -Fq 'ACTIVE v1.0.0 CANDIDATE ROADMAP' docs/ROADMAP_V1_0_0.md
+          grep -Fq 'ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP' docs/ROADMAP_V1_0_0.md
 
       - name: Record no-GO evidence
         shell: bash

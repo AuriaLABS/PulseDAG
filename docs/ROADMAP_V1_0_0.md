@@ -7,7 +7,7 @@ Last status reconciliation: 2026-12-19 (Europe/Madrid)
 
 This document is the active product/protocol roadmap for the `v1.0.0` candidate line.
 
-The repository/version bump and v3 CI target are authorized for development. They do **not** authorize a tag, GitHub Release, public-testnet launch, mainnet launch, default high-cadence activation, PulseVM activation, or `contracts_enabled=true`.
+The v1.0.0 repository/version bump and native-v3 CI target are authorized for development. They do **not** authorize a tag, GitHub Release, public-testnet launch, mainnet launch, default high-cadence activation, PulseVM activation, or `contracts_enabled=true`.
 
 PulseDAG 1.0.0 is the software release line. Native-v3 is the sole supported network protocol (initial and only). PulseDAG has never deployed a public network. There are no predecessor network releases, historical balances or compatibility/migration obligations. The first network is native-v3 public testnet. Applicable prototype regressions remain useful but do not establish native acceptance. All launch evidence must be bound to the exact candidate SHA.
 

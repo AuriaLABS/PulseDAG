@@ -1,6 +1,6 @@
 # PulseDAG documentation
 
-Active development, CI, release evidence, and readiness work target **v1.0.0**.
+Active development, CI, release evidence, and readiness work target **v1.0.0**. Native-v3 is the initial and sole supported network protocol; component schema versions do not imply additional network protocols.
 
 `main` is the moving v1.0.0 construction line, not a frozen tag. The exact candidate is not yet frozen, and this state does not authorize a GitHub Release, public-testnet launch, mainnet launch, Day 0, default high-cadence activation, or smart contracts.
 
@@ -29,7 +29,7 @@ Current guardrails:
 
 ## Current v1.0.0 authority
 
-The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting and pre-maturity reserve checks (#1752, #1759, #1764, #1766, #1769, #1770). The owner [approved and authorized GD-08 as the monetary authority](MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 19 December 2026. Production integration and network-bound activation remain pending. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
+The owner-selected first-network PoW is PulseHash matrix v1.1 / Q64 / D=8. Integration includes gated header/frame verification and offline signed RocksDB recovery with ordinary-spend accounting and pre-maturity reserve checks (#1752, #1759, #1764, #1766, #1769, #1770). The owner [approved and authorized GD-08 as the monetary authority](MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 19 December 2026. Activation is approved; production integration and exact-candidate network-bound evidence remain pending. See the roadmap status and PoW migration contract below. The first public testnet remains NO-GO.
 
 - [`ROADMAP_V1_0_0.md`](ROADMAP_V1_0_0.md)
 - [`ROADMAP_V1_0_LONG_LIVED_CORE.md`](ROADMAP_V1_0_LONG_LIVED_CORE.md)
@@ -62,7 +62,7 @@ Transaction/header v2 documents remain protocol-component specifications inside 
 
 Earlier development evidence may be retained for applicable regression and provenance, not network compatibility. It does not satisfy a v1.0.0 launch gate unless the corresponding v3 workflow reruns it against the exact v3 candidate SHA.
 
-## v3 product and protocol work
+## v1.0.0 product and native-v3 protocol work
 
 - [`ACCESS_SET_V1.md`](ACCESS_SET_V1.md)
 - [`COVENANT_VAULT_V1.md`](COVENANT_VAULT_V1.md)

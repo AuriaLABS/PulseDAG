@@ -67,18 +67,18 @@ for file in "${required_files[@]}"; do
 done
 
 check "README identifies v1.0.0" grep -Fq '# PulseDAG v1.0.0' README.md
-check "version matrix identifies active v3 candidate" grep -Fq 'Active candidate construction' docs/VERSION_MATRIX.md
+check "version matrix identifies active v1.0.0 candidate" grep -Fq 'Active candidate construction' docs/VERSION_MATRIX.md
 check "contracts remain disabled" grep -Fq '`contracts_enabled=false`' docs/VERSION_MATRIX.md
 check "public testnet remains unapproved" grep -Fq '`public_testnet_ready=false`' docs/VERSION_MATRIX.md
 check "public testnet clock remains stopped" grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
 
 checks=$((checks + 1))
 if grep -Eiq 'public testnet (is|now) live|mainnet (is|now) live|(v1\.0(\.0)?|v3\.0(\.0)?) (is )?ready|ready for (v1\.0(\.0)?|v3\.0(\.0)?)' README.md docs/VERSION_MATRIX.md; then
-  echo "FAIL: unsupported v3 launch/readiness claim detected" >&2
+  echo "FAIL: unsupported launch/readiness claim detected" >&2
   fail=1
 else
   passes=$((passes + 1))
-  echo "PASS: no unsupported v3 launch/readiness claim"
+  echo "PASS: no unsupported launch/readiness claim"
 fi
 
 checks=$((checks + 1))

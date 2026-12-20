@@ -1,5 +1,7 @@
 # PulseDAG Version Matrix
 
+PulseDAG 1.0.0 is the software release identity. Native-v3 is the initial and sole supported network/consensus protocol. Production integration is pending.
+
 ## Current baseline
 
 | Area | Value |
@@ -33,9 +35,9 @@ No earlier deployed network or state migration obligation exists.
 
 All release/readiness evidence that can affect launch must be regenerated or explicitly validated on the exact v1.0.0 candidate SHA. Prototype evidence may support applicable regression and provenance only; it does not establish native launch acceptance.
 
-The active v3 candidate is closing:
+The active v1.0.0 candidate is closing:
 
-- exact v3 repository/binary identity;
+- exact v1.0.0 repository/binary identity and native-v3 network identity;
 - multi-node compact-relay and fast-sync convergence;
 - deterministic replay/snapshot/prune evidence;
 - launch-path GPU-consensus isolation;
@@ -59,7 +61,7 @@ The active v3 candidate is closing:
 
 ## Repository version rule
 
-Primary active repository surfaces must identify `v1.0.0` / `1.0.0` consistently. Active pull-request, release, evidence, and readiness workflows must be v3.0 workflows. Retire obsolete prototype material from the active tree once its useful requirements and regressions are preserved. No prior network compatibility or migration gate.
+Primary active repository surfaces must identify `v1.0.0` / `1.0.0` consistently. Active pull-request, release, evidence, and readiness workflows must bind to the v1.0.0 software candidate and native-v3 protocol. Retire obsolete prototype material from the active tree once its useful requirements and regressions are preserved. No prior network compatibility or migration gate.
 
 ## What `main` is
 
@@ -70,7 +72,7 @@ Presence of inactive modules does not activate them. In particular, `contracts_e
 | Line | Meaning |
 |---|---|
 | `main` | Moving v1.0.0 candidate construction line |
-| Frozen v3 candidate | Does not exist until an exact SHA is recorded and all mandatory evidence is rerun |
+| Frozen v1.0.0 candidate | Does not exist until an exact SHA is recorded and all mandatory evidence is rerun |
 | Earlier development | Git provenance and applicable regression only |
 
 ## Live control issues

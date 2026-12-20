@@ -153,10 +153,15 @@ def main() -> int:
     )
 
     if version != "v1.0.0":
-        failures.append(f"unsupported first-network candidate identity: {version}")
+        failures.append(f"unsupported software release identity: {version}")
     require_markers(
         Path("docs/ROADMAP_V1_0_0.md"),
-        ["v1.0.0", "ACTIVE v1.0.0 CANDIDATE ROADMAP", "contracts_enabled=false"],
+        [
+            "v1.0.0",
+            "ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP",
+            "Native-v3 is the sole supported network protocol",
+            "contracts_enabled=false",
+        ],
         failures,
     )
     require_markers(

@@ -25,4 +25,4 @@ rc=0
 OUT_DIR="$tmp/obsolete" PULSEDAG_REHEARSAL_VERSION=v2.4.0 PULSEDAG_REHEARSAL_VERSION_SLUG=v1_0_0 bash scripts/v1_0_0_preflight_check.sh >"$tmp/obsolete.log" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
 grep -Fq 'result: FAIL' "$tmp/obsolete/preflight-summary.md"
-echo "PASS: v3-only identity and environment failure regressions"
+echo "PASS: 1.0.0 identity and environment failure regressions"

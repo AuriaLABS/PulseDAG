@@ -277,7 +277,7 @@ def main() -> None:
     )
     require(
         "docs/ROADMAP_V1_0_0.md",
-        "ACTIVE v1.0.0 CANDIDATE ROADMAP",
+        "ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP",
         "contracts_enabled=true",
     )
     require(
