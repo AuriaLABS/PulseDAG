@@ -1,4 +1,3 @@
-
 use super::AcceleratorDeviceKey;
 use super::{
     acquire_template_and_runtime_job, apply_mined_header, default_worker_id,
