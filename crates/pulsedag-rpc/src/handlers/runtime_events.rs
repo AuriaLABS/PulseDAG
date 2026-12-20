@@ -1,4 +1,22 @@
-use super::*;
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    convert::Infallible,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_stream::stream;
+use axum::{
+    extract::{Query, State},
+    response::sse::{Event, KeepAlive, Sse},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    build_runtime_trend_windows, runtime_incident_snapshot, runtime_surface_rollup,
+    RuntimeIncidentSnapshot, RuntimeSurfaceRollup, RuntimeTrendWindow,
+};
+use crate::api::{ApiResponse, RpcStateLike};
 
 #[derive(Debug, Deserialize)]
 pub struct RuntimeEventsQuery {
@@ -85,21 +103,21 @@ pub async fn get_runtime_events_summary<S: RpcStateLike>(
 }
 
 #[derive(Debug, Serialize)]
-struct RuntimeEventStreamEnvelope {
-    sequence: u64,
-    dropped_count: usize,
-    event: pulsedag_storage::RuntimeEvent,
+pub(super) struct RuntimeEventStreamEnvelope {
+    pub(super) sequence: u64,
+    pub(super) dropped_count: usize,
+    pub(super) event: pulsedag_storage::RuntimeEvent,
 }
 
 #[derive(Debug)]
-struct StreamDeduper {
+pub(super) struct StreamDeduper {
     seen: VecDeque<String>,
     seen_lookup: HashSet<String>,
     cap: usize,
 }
 
 impl StreamDeduper {
-    fn new(cap: usize) -> Self {
+    pub(super) fn new(cap: usize) -> Self {
         Self {
             seen: VecDeque::with_capacity(cap),
             seen_lookup: HashSet::with_capacity(cap),
@@ -107,7 +125,7 @@ impl StreamDeduper {
         }
     }
 
-    fn unseen<'a>(
+    pub(super) fn unseen<'a>(
         &mut self,
         events: impl IntoIterator<Item = &'a pulsedag_storage::RuntimeEvent>,
     ) -> Vec<pulsedag_storage::RuntimeEvent> {
@@ -155,7 +173,7 @@ pub async fn get_runtime_events_stream<S: RpcStateLike>(
     )
 }
 
-fn build_runtime_events_stream(
+pub(super) fn build_runtime_events_stream(
     storage: std::sync::Arc<pulsedag_storage::Storage>,
     poll_interval_ms: u64,
     scan_limit: usize,

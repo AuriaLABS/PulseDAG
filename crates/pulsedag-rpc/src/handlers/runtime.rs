@@ -1,17 +1,8 @@
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
-    convert::Infallible,
-    time::Duration,
-};
 
-use async_stream::stream;
-use axum::{
-    extract::{Query, State},
-    response::sse::{Event, KeepAlive, Sse},
-    Json,
-};
-use serde::{Deserialize, Serialize};
+use axum::{extract::State, Json};
+use serde::Serialize;
 
 use crate::api::{ApiResponse, RpcStateLike};
 use pulsedag_core::mempool::{MEMPOOL_PRESSURE_HIGH_BPS, MEMPOOL_PRESSURE_SATURATED_BPS};
@@ -1691,11 +1682,14 @@ pub async fn get_runtime_status<S: RpcStateLike>(
 #[path = "runtime_tests/tests.rs"]
 mod tests;
 
+#[path = "runtime_events.rs"]
 mod runtime_events;
 pub use runtime_events::{
     get_runtime_events, get_runtime_events_stream, get_runtime_events_summary,
     RuntimeEventStreamQuery, RuntimeEventsData, RuntimeEventsQuery, RuntimeEventsSummaryData,
 };
+#[cfg(test)]
+use runtime_events::{build_runtime_events_stream, RuntimeEventStreamEnvelope, StreamDeduper};
 
 #[cfg(test)]
 #[allow(clippy::useless_vec)]
