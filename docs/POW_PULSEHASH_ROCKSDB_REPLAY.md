@@ -83,6 +83,79 @@ to a red exclusion under `eligible_only`. Both yield the same root in this
 fixture. The check cannot choose a red policy. It assumes one mature test
 output and excludes all reward claims and issuance.
 
+## First maturity from an empty genesis
+
+A separate in-memory experiment fixes the verified five-sibling fork
+at its join under trial K=3. It replays every selected child through
+economic position 7,202. Each child has one parent. The D=8 window uses
+only the selected ancestry. Each proof, claim, witness root and spendable
+root is checked before advancing. There is no opening coin, supplied
+score, finality signal, rollback or database restoration in this test.
+
+Under the trial rule, spends see the parent state. Releases enter the
+closing view after ordinary spends. The first claim earns its subsidy at
+position 1. Its age first reaches 3,600 economic seconds at position
+7,201. A valid spend at that same position fails. At 7,202 it pays one
+atom in fees and the second claim matures. The fee goes back into the
+reserve. The spendable balance plus the reserve equals issuance.
+
+| Score | Height including red | Height excluding red | Issued atoms | Reserved atoms | Spendable atoms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7,200 | 7,196 | 7,197 | 2,637,337,660,648 | 2,637,337,660,648 | 0 |
+| 7,201 | 7,197 | 7,198 | 2,637,703,957,546 | 2,637,337,660,649 | 366,296,897 |
+| 7,202 | 7,198 | 7,199 | 2,638,070,254,443 | 2,637,337,660,650 | 732,593,793 |
+
+Run `python3 scripts/pulsehash_d8_maturity.py` to re-mine both transcripts
+from the pinned owner and transaction IDs. Regeneration with `--emit`
+uses OpenSSL 3.5 and public test seeds. Rust regenerates and checks the
+Ed25519 and ML-DSA-65 spend in
+`cargo test --locked -p pulsedag-core --features pulsehash-study --lib pulsehash_d8_first_mature_hybrid_spend`.
+Both implementations compare the SHA-256 digest of the concatenated raw
+suffix block IDs and all six boundary reports. The height difference
+depends on the red rule. Neither alternative is approved for deployment.
+
+### Durable first spend in the selected-and-blue study
+
+The feature-gated `PulseHashMaturityJournal` starts with a verified
+`FirstMaturity` at 7,200. The journal stores the next two bodies, membership
+keys and a complete closing view for each economic position in a separate
+directory. The disposable v2 store requires a fresh replay. It cannot
+open or upgrade a v1 journal. Each synchronous batch includes all live
+UTXOs, the reserve, supply, cumulative fees, root, tip, generation, chain,
+genesis, eligibility rule, header history digest and GD-08 order digest.
+A mutex serializes
+comparison of the full prior boundary, audit, validation and publication.
+An uncertain write leaves the writer unavailable until audited recovery.
+
+The exchange uses the eligible-only example and a public test signature
+generated with `python3 scripts/pulsehash_d8_maturity.py --emit-spend`.
+A fresh temporary directory is required. From the repository root run
+
+```sh
+scratch=$(mktemp -d)
+export PULSEDAG_MATURITY_EXCHANGE="$scratch/mature.json"
+python3 scripts/pulsehash_d8_maturity.py --exchange "$PULSEDAG_MATURITY_EXCHANGE"
+cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \
+  first_mature_spend_survives_atomic_reopen -- --ignored
+```
+
+Recovery replays the opening from genesis and requires an independent
+suffix. It compares all keys, including prior journal entries. The database
+cannot serve as a checkpoint by itself. This experiment covers a duplicate
+signed submission, a bad fee, a stale base, an incomplete expected suffix
+and a missing journal key. It has no production identity, general fork
+rollback, live route or authority over accepted storage.
+
+The same test opens a second store for four child-process exits. For each
+of the release at 7,201 and the signed spend at 7,202, the child stops
+after validation just before persistence (86), then a fresh child retries
+and stops after synchronous write success but before publication (87).
+The parent replays from genesis on every open. It must reject the opposite
+suffix, match every expected key, verify the pinned tip and root, and
+reject a stale retry after the acknowledged write. The hooks exist only
+in the storage unit-test binary. An exit at these two boundaries leaves
+mid-write failure, power loss and device durability untested.
+
 ## Pending rewards before the first maturity
 
 The `pulsehash-study` entry `inspect_pulsehash_d8_from_genesis` takes the
@@ -121,6 +194,78 @@ These projections cannot select the red policy, validate finality, spend a
 mature reward or authorize a write to accepted storage. No live RPC, mining
 or launch gate changes.
 
+## Competing children at the first spend
+
+The first-maturity storage test above also reopens the release at 7,201
+and its first child at 7,202. One explicit `replace_terminal` call can
+replace that child with a preferred sibling. The writer retains the
+verified parent and evaluates the new body from that parent. Both children
+must have the same parent, expected target, height and blue score. Their
+Q64 work is equal, so the smaller verified block ID wins the study tie.
+Regular submissions cannot request this switch.
+
+| Winning body at 7,202 | Spendable atoms | Reserved atoms | Fee included in reserve |
+| --- | ---: | ---: | ---: |
+| Claim and signed spend | 732,593,793 | 2,637,337,660,650 | 1 |
+| Claim only | 732,593,794 | 2,637,337,660,649 | 0 |
+
+Both outcomes conserve 2,638,070,254,443 atoms. Each switch advances the
+local generation from 3 to 4 at the same economic position. One synchronous
+batch removes the displaced body and membership, records the displaced ID
+and replaces the head, UTXOs and journal entry. Reopening requires a fresh
+replay through 7,200 followed by the release, displaced child and winner in
+commit order. Supplying only the final chain or a different displaced ID
+fails the audit.
+
+The [sibling vectors](fixtures/pulsehash_v1_1_maturity_siblings_d8.json)
+are checked during `--exchange`. Regenerate them with
+`python3 scripts/pulsehash_d8_maturity.py --emit-siblings`. The two
+claim-only IDs straddle the signed ID. A third child wins the ID comparison
+and has valid work but commits the wrong UTXO root. The test checks both
+directions of the switch, competing retries and an extra membership key.
+This bounded study cannot select among arbitrary branches, establish
+finality, roll back a checkpoint or write production state.
+
+## Replacing the release and the spend
+
+The offline `replace_pair` test starts from a common verified opening at
+7,200. Each branch has its own release at 7,201 and child at 7,202. The
+writer verifies each body, derives the target from its own selected
+history and compares the sum of the two Q64 work values. The shared prefix
+cancels. Equal work uses the smaller tip ID. Both stronger tips in this
+fixture have **larger** IDs than the weaker tips.
+
+| Release interval | Child bits | Q64 work for both blocks |
+| --- | --- | ---: |
+| 500 ms | `0x207fffff` | 73,786,985,090,932,277,248 |
+| 50 ms | `0x207e5c90` | 74,265,348,547,247,645,134 |
+
+Both outcomes match the balances in the table above. One batch replaces
+both journal entries, removes the two old bodies and memberships, records
+both displaced IDs and publishes generation 4. Recovery requires the old
+release and child followed by the new release and child. An exit before
+the batch leaves generation 3. An exit after sync leaves generation 4.
+Two concurrent callers using the same base receive one success and one
+stale result. A second switch, an incorrect child target, a bad state root
+or an incomplete audit trail must fail.
+
+Use the fresh exchange from the first-spend example above. The existing
+cross-architecture job runs this case with the K=3 fixture. The generator
+also recognizes the separate K=32 transcript from #1792 when used with
+its matching replay implementation.
+
+```sh
+export PULSEDAG_PAIR_SOURCE="$PULSEDAG_MATURITY_EXCHANGE"
+export PULSEDAG_PAIR_CASES="$scratch/pairs.json"
+python3 -O scripts/pulsehash_d8_pair.py "$PULSEDAG_PAIR_SOURCE" "$PULSEDAG_PAIR_CASES"
+cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \
+  pulsehash_history_disk::maturity::tests::two_position_replacement -- --ignored --exact
+```
+
+The writer retains just two rollback points and consumes both on either
+kind of switch. This study has no live admission route, arbitrary-depth
+reorganization, production writer or public network activation.
+
 ## Competing solutions from the same generation
 
 The [independent vector](fixtures/pulsehash_v1_1_atomic_d8.json) starts at
@@ -158,7 +303,7 @@ spend, production database writer or crash-durability claim.
 ## Two-process HTTP and durable receipt
 
 Run `python3 scripts/test_pulsehash_d8_loopback.py` from the repository root.
-This compiles two opt-in Rust tests. The daemon test binds an ephemeral port
+This compiles two opt-in test binaries. The daemon test binds an ephemeral port
 on 127.0.0.1. A separate miner test connects directly with redirects and
 proxies disabled. Only this test process registers the one-generation route.
 The regular node, public RPC, network configuration and mining flags stay
@@ -187,9 +332,82 @@ then returns 410. After shutdown the daemon reopens the database, checks all
 rows and replays the frames. The harness requires the HTTP receipt and the
 recovered tip to match the same independently pinned successor.
 
-This checks a bounded, claim-only D=8 fixture before maturity. A public
-endpoint, a continuous job publisher, authenticated production parameters,
-mature spends and unrestricted candidate admission remain outside the test.
+This first pair checks a bounded, claim-only D=8 fixture before maturity.
+
+### First signed spend across two loopback sessions
+
+For each K=3 and K=32 example the runner starts two new daemon and CPU
+worker pairs in sequence.
+The first daemon replays the eligible-only example to 7,200 and creates a
+private journal. Its successor must recover the release at 7,201 from that
+directory and a separate genesis replay. Only then can it offer the signed
+spend at 7,202. A local issuer supplies a timestamp and transactions.
+The journal derives the parent, height, blue score and target from its
+audited view. The core derives the witness and spendable state roots,
+checking spends before releasing newly mature coins. The journal then
+preflights the nonce-zero body on a disposable copy, including the target,
+hybrid witness, spend, supply and state root. It retains the full draft.
+The worker receives only the chain, job ID and nonce-zero header.
+
+The job ID is lowercase SHA3-256 over these concatenated fields in order.
+Integers use unsigned 64-bit little-endian encoding and digests use 64
+lowercase ASCII hex digits.
+
+1. The ASCII domain `PulseDAG/PulseHash-D8/maturity-job/v2` and one zero byte.
+2. The publication generation, starting at one for the opening.
+3. The RPC history digest over chain, genesis, generation, tip and sorted
+   non-genesis header IDs, including reds.
+4. The authenticated GD-08 order digest, including genesis, anchor indices
+   and roles for the entire verified fork and selected continuation.
+5. The prior UTXO root and canonical nonce-zero block ID.
+6. Prior economic score, spendable atoms, reserve, issuance and cumulative fees.
+
+Under the writer lock the journal audits the database, recomputes the job
+ID and rebuilds the proposed block from the retained draft and submitted
+nonce. It checks the actual D=8 proof and monetary transition before a
+synchronous write. The expected tip is checked by the harness after
+acceptance. Python reconstructs the job ID and compares both history and
+order before work and after reopening. This bounded replay keeps all IDs
+in memory and rehashes them at publication and work boundaries.
+
+Workers search from zero. The first valid nonces are 5 and 2 for K=3 and
+zero at both positions for K=32.
+Injected transactions and invalid work must fail. Concurrent identical
+submissions must yield one 201 and one 409, and a retry must return 409.
+The second daemon must also reject the first worker's original submission.
+Each reopened tip must equal the HTTP receipt and the Python block ID.
+The K=32 storage test also races two distinct valid nonces for one signed
+draft. Only the winner may leave a body or membership key. Recovery must
+reject an altered order even if the head and journal agree on the forgery.
+
+### Two jobs from one issuer without a restart
+
+The same runner tests a single server and CPU worker per profile. The server
+receives the verified prefix through 7,200 and two local proposals. Neither
+proposal includes a header, expected tip, target or job ID. Two 50 ms gaps
+ending at 7,200 and 7,201 take the signed child's target out of the D=8
+deadband. The child itself follows the release by 500 ms.
+
+| Profile | Release search | Release nonce at `207fffff` | Spend nonce at `207e5c90` |
+| --- | --- | --- | --- |
+| K=3 | Odd nonces | 5 | 0 |
+| K=32 | Even nonces | 10 | 0 |
+
+Both searches deliberately skip the fixture's release winner. The next
+job must name the actual winner as its only parent. Two concurrent work
+requests share a job. Each read audits the journal, including cache hits.
+An invalid proof returns 422 and leaves the job available. Exactly one
+duplicate submission earns a 201 after sync. A stale retry returns 409
+even while the next job is active. The issuer returns 410 at the end of
+the two positions. A failed storage audit stops issuance and maps to 503.
+
+Python independently searches the same nonce ranges and checks both
+headers, job IDs and receipts. After shutdown the daemon replays from
+genesis and reopens the journal with the two actual blocks. The recovered
+history, order and tip must match the independent replay. Run
+`python3 scripts/test_pulsehash_d8_loopback.py` for both profiles.
+This feature-gated study uses disposable storage and fixed local bodies.
+It has no live mempool, production writer, public route or network identity.
 
 ## Restart and replay
 

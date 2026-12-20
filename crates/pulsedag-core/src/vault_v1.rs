@@ -4,7 +4,7 @@
 //! outputs into mempool or consensus. Default evaluation is fail-closed:
 //! `covenants_enabled` and template admission are both off.
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::pulseclock_v1::{PulseClockV1Error, PulseObservationV1};
 
@@ -188,7 +188,7 @@ pub fn verify_vault_spend_signature_v1(
         VerifyingKey::from_bytes(&pk_arr).map_err(|_| VaultV1Error::InvalidSignature)?;
     let signature = Signature::from_bytes(&sig_arr);
     verifying_key
-        .verify(&message, &signature)
+        .verify_strict(&message, &signature)
         .map_err(|_| VaultV1Error::InvalidSignature)
 }
 
@@ -516,5 +516,36 @@ mod tests {
             hex::encode(Sha256::digest(&private)),
             "5aa937374d363d70b250919df7d475127ac3a65936efc63470b79566827f302b"
         );
+    }
+
+    /// Small-order public key (compressed identity) with R = identity and S = 0:
+    /// plain `verify` accepts it for every message; `verify_strict` does not.
+    const WEAK_PK: &str = "0100000000000000000000000000000000000000000000000000000000000000";
+    const FORGED_SIG: &str = "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+    fn plain_verify_accepts_forgery(message: &[u8]) -> bool {
+        use ed25519_dalek::Verifier as _;
+        let pk: [u8; 32] = hex::decode(WEAK_PK).unwrap().try_into().unwrap();
+        let sig: [u8; 64] = hex::decode(FORGED_SIG).unwrap().try_into().unwrap();
+        ed25519_dalek::VerifyingKey::from_bytes(&pk)
+            .unwrap()
+            .verify(message, &ed25519_dalek::Signature::from_bytes(&sig))
+            .is_ok()
+    }
+
+    #[test]
+    fn small_order_key_forgery_is_rejected() {
+        let (owner, _, mut output) = fixture();
+        output.owner_pk = WEAK_PK.into();
+        let mut witness = sign(&owner, VaultSpendPathV1::Owner, "vault-test");
+        witness.public_key = WEAK_PK.into();
+        witness.signature_hex = FORGED_SIG.into();
+        assert!(plain_verify_accepts_forgery(
+            &vault_spend_signing_message_v1(&witness).unwrap()
+        ));
+        assert!(matches!(
+            verify_vault_spend_signature_v1(&output, &witness),
+            Err(VaultV1Error::InvalidSignature)
+        ));
     }
 }

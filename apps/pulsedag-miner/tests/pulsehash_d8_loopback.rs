@@ -23,9 +23,7 @@ async fn send(client: &Client, url: &str, body: &Value) -> Response {
     client.post(url).json(body).send().await.unwrap()
 }
 
-#[tokio::test]
-#[ignore = "paired with a disposable daemon by scripts/test_pulsehash_d8_loopback.py"]
-async fn mine_and_submit() {
+fn connection() -> (Client, String) {
     let token = std::env::var("PULSEDAG_D8_TEST_TOKEN").unwrap();
     assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
     let port: u16 = std::env::var("PULSEDAG_D8_TEST_PORT")
@@ -40,6 +38,13 @@ async fn mine_and_submit() {
         .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
+    (client, url)
+}
+
+#[tokio::test]
+#[ignore = "paired with a disposable daemon by scripts/test_pulsehash_d8_loopback.py"]
+async fn mine_and_submit() {
+    let (client, url) = connection();
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let work: Work = response.json().await.unwrap();
@@ -98,4 +103,155 @@ async fn mine_and_submit() {
     let retired = client.get(&url).send().await.unwrap();
     assert_eq!(retired.status(), StatusCode::GONE);
     println!("D8_ACK {receipt}");
+}
+
+#[tokio::test]
+#[ignore = "paired with the maturity journal by scripts/test_pulsehash_d8_loopback.py"]
+async fn mine_maturity() {
+    let (client, url) = connection();
+    let index: usize = std::env::var("PULSEDAG_D8_STEP").unwrap().parse().unwrap();
+    assert!(index < 2);
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let work: Work = response.json().await.unwrap();
+    let (fixture, rejected_nonce) = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+        "k3" => (
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
+            0,
+        ),
+        // Both K=32 templates have a valid nonce zero. Send work that
+        // succeeds under KHeavyHash only, cross-checked in the core test.
+        "k32" => (
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+            [3, 5][index],
+        ),
+        _ => panic!("unknown maturity fixture"),
+    };
+    let pins: Value = serde_json::from_str(fixture).unwrap();
+    let edges = &pins.get("eligible_only").unwrap_or(&pins)["edges"];
+    let next = &edges[index + 1];
+    assert_eq!(pins["chain"], work.chain_id);
+    assert_eq!(work.header.nonce, 0);
+    assert_eq!(work.header.parents.len(), 1);
+    assert_eq!(edges[index]["tip"], work.header.parents[0]);
+    assert_eq!(next["root"], work.header.state_root);
+    assert_eq!(next["height"], work.header.height);
+    assert_eq!(work.job_id, std::env::var("PULSEDAG_D8_TEST_JOB").unwrap());
+
+    if index == 1 {
+        let old = std::env::var("PULSEDAG_D8_PREVIOUS").unwrap();
+        let stale = send(&client, &url, &serde_json::from_str(&old).unwrap()).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+    }
+    let profile = CpuProfile::new(&work.chain_id).unwrap();
+    let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
+    assert!(!job.meets_target(rejected_nonce));
+    let bad = json!({"job_id": work.job_id, "nonce": rejected_nonce});
+    let rejected = send(&client, &url, &bad).await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let partition = ProtocolNoncePartition::new(0, 1, 4096).unwrap();
+    let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+    let mut solved = work.header;
+    solved.nonce = nonce;
+    let id = compute_block_hash_v3(&solved, &work.chain_id).unwrap();
+    assert_eq!(next["tip"], id);
+    let solution = json!({"job_id": work.job_id, "nonce": nonce});
+    let mut injection = solution.clone();
+    injection["transactions"] = json!([]);
+    let extra = send(&client, &url, &injection).await;
+    assert_eq!(extra.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let (a, b) = tokio::join!(
+        send(&client, &url, &solution),
+        send(&client, &url, &solution)
+    );
+    let winner = match (a.status(), b.status()) {
+        (StatusCode::CREATED, StatusCode::CONFLICT) => a,
+        (StatusCode::CONFLICT, StatusCode::CREATED) => b,
+        pair => panic!("expected exactly one maturity receipt, got {pair:?}"),
+    };
+    assert_eq!(winner.text().await.unwrap(), id);
+    let retry = send(&client, &url, &solution).await;
+    assert_eq!(retry.status(), StatusCode::CONFLICT);
+    let retired = client.get(&url).send().await.unwrap();
+    assert_eq!(retired.status(), StatusCode::GONE);
+    println!("D8_SOLUTION {solution}");
+    println!("D8_ACK {id}");
+}
+
+/// A single worker pulls two generations without restarting. Neither an
+/// expected job ID nor a winning nonce is passed to the process.
+#[tokio::test]
+#[ignore = "paired with a continuous maturity issuer by the loopback runner"]
+async fn mine_stream() {
+    let (client, url) = connection();
+    let lane = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+        "k3" => 1,
+        "k32" => 0,
+        _ => panic!("unknown profile"),
+    };
+    let mut previous: Option<(Value, String)> = None;
+    for (index, bits) in [0x207f_ffff, 0x207e_5c90].into_iter().enumerate() {
+        let get = || async {
+            let r = client.get(&url).send().await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.json::<Work>().await.unwrap()
+        };
+        let (work, again) = tokio::join!(get(), get());
+        assert_eq!(work.job_id, again.job_id);
+        assert_eq!(work.header, again.header);
+        assert_eq!(work.chain_id, again.chain_id);
+        assert_eq!(work.header.nonce, 0);
+        assert_eq!(work.header.difficulty, bits);
+        if let Some((old, tip)) = &previous {
+            assert_ne!(old["job_id"], work.job_id);
+            assert_eq!(work.header.parents.as_slice(), std::slice::from_ref(tip));
+            assert_eq!(
+                send(&client, &url, old).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        let profile = CpuProfile::new(&work.chain_id).unwrap();
+        let job = profile.prepare(&work.header, bits).unwrap();
+        let bad = (0..4096).find(|n| !job.meets_target(*n)).unwrap();
+        let invalid = json!({"job_id": work.job_id, "nonce":bad});
+        assert_eq!(
+            send(&client, &url, &invalid).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(get().await.job_id, work.job_id);
+
+        // Skip the first valid solution on the release. The second parent
+        // must be this lane's actual winner, never the canonical fixture tip.
+        let (start, stride) = if index == 0 { (lane, 2) } else { (0, 1) };
+        let partition = ProtocolNoncePartition::new(start, stride, 4096).unwrap();
+        let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
+        let mut solved = work.header;
+        solved.nonce = nonce;
+        let id = compute_block_hash_v3(&solved, &work.chain_id).unwrap();
+        let solution = json!({"job_id": work.job_id, "nonce":nonce});
+        let (left, right) = tokio::join!(
+            send(&client, &url, &solution),
+            send(&client, &url, &solution)
+        );
+        let winner = match (left.status(), right.status()) {
+            (StatusCode::CREATED, StatusCode::CONFLICT) => left,
+            (StatusCode::CONFLICT, StatusCode::CREATED) => right,
+            pair => panic!("expected one receipt, got {pair:?}"),
+        };
+        assert_eq!(winner.text().await.unwrap(), id);
+        assert_eq!(
+            send(&client, &url, &solution).await.status(),
+            StatusCode::CONFLICT
+        );
+        println!(
+            "D8_MINED {}",
+            json!({"chain":work.chain_id,"solution":solution,"header":solved,"tip":id})
+        );
+        previous = Some((solution, id));
+    }
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::GONE
+    );
+    println!("D8_ACK {}", previous.unwrap().1);
 }

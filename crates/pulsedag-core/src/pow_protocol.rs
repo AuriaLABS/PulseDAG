@@ -33,9 +33,28 @@ fn invalid_identity(message: impl Into<String>) -> PulseError {
     ))
 }
 
+/// Exclude the exact offline study IDs from seconds-based work. This check
+/// alone never authenticates an identity or selects a replacement protocol.
+pub fn check_seconds_pow_chain(chain_id: &str) -> Result<(), PulseError> {
+    if crate::pow_v3::PULSEHASH_ONLY_STUDIES.contains(&chain_id) {
+        return Err(PulseError::InvalidBlock(
+            "seconds-based PoW is disabled for this reserved PulseHash D=8 study".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A missing activation record does not erase the local chain's reservation.
+/// Callers must still enforce v1 header format before using this fallback.
+pub fn resolve_legacy_pow_fallback(state: &ChainState) -> Result<PowValidationPath, PulseError> {
+    check_seconds_pow_chain(&state.chain_id)?;
+    Ok(PowValidationPath::LegacyV1)
+}
+
 fn resolve_validated_pow_identity_path(
     identity: &ProtocolActivationIdentity,
 ) -> Result<PowValidationPath, PulseError> {
+    check_seconds_pow_chain(&identity.chain_id)?;
     match (
         identity.transaction_protocol_version,
         identity.block_header_protocol_version,
@@ -55,7 +74,7 @@ fn resolve_validated_pow_identity_path(
     }
 }
 
-/// Resolve only the protocol-version/consensus tuple carried by an activation
+/// Check the chain reservation and protocol tuple carried by an activation
 /// identity. This is intentionally independent of `ChainState` so external
 /// protocol-aware components such as the standalone miner can select the exact
 /// v1/v2 PoW domain without duplicating the consensus tuple match.
@@ -172,6 +191,64 @@ mod tests {
             resolve_pow_identity_path(&activated).unwrap(),
             PowValidationPath::ActivatedV2
         );
+    }
+
+    #[test]
+    fn pulsehash_reservations_cannot_select_seconds_pow() {
+        let fixtures = [
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"),
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_d8.json"),
+            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+        ];
+        for raw in fixtures {
+            let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let state = init_chain_state(fixture["chain"].as_str().unwrap().to_owned());
+            let reserved = resolve_legacy_pow_fallback(&state).unwrap_err().to_string();
+            assert!(reserved.contains("PulseHash"));
+            let derived = init_chain_state(format!("{}-other", state.chain_id));
+            assert_eq!(
+                resolve_legacy_pow_fallback(&derived).unwrap(),
+                PowValidationPath::LegacyV1
+            );
+            assert_eq!(
+                canonical_pow_v2_adapter()
+                    .pre_pow_material(&sample_header(BLOCK_HEADER_VERSION_V2), &state.chain_id)
+                    .unwrap_err()
+                    .to_string(),
+                reserved
+            );
+            let legacy = ProtocolActivationIdentity::legacy_from_state(&state);
+            let mut dev = legacy.clone();
+            dev.consensus_mode = ProtocolConsensusMode::GhostdagDev;
+            let v2 = ProtocolActivationIdentity::activated_v2(
+                &state.chain_id,
+                &state.dag.genesis_hash,
+                GHOSTDAG_V1_ORDERING_VERSION,
+            );
+            for identity in [legacy, dev, v2] {
+                identity.validate().unwrap();
+                let h = sample_header(identity.block_header_protocol_version);
+                assert_eq!(
+                    resolve_pow_identity_path(&identity)
+                        .unwrap_err()
+                        .to_string(),
+                    reserved
+                );
+                assert_eq!(
+                    resolve_pow_validation_path(&identity, &state)
+                        .unwrap_err()
+                        .to_string(),
+                    reserved
+                );
+                assert_eq!(
+                    evaluate_pow_for_protocol(&h, &state, &identity)
+                        .unwrap_err()
+                        .to_string(),
+                    reserved
+                );
+            }
+        }
     }
 
     #[test]

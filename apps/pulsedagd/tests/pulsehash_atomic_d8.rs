@@ -31,8 +31,12 @@ const BUDGET: DormantNativeHybridBodyBudgetV3 =
     DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
 type Rows = BTreeMap<String, Vec<u8>>;
 
+#[path = "pulsehash_atomic_d8/legacy_boundaries.rs"]
+mod legacy_boundaries;
 #[path = "pulsehash_atomic_d8/loopback.rs"]
 mod loopback;
+#[path = "pulsehash_atomic_d8/maturity.rs"]
+mod maturity;
 
 #[derive(Clone, Deserialize)]
 struct Fixture {

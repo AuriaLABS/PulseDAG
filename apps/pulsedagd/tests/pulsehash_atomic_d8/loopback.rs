@@ -78,11 +78,28 @@ async fn submit(
         .unwrap()
 }
 
+pub(super) async fn serve(routes: Router, finished: Arc<Notify>) {
+    let token = std::env::var("PULSEDAG_D8_TEST_TOKEN").unwrap();
+    assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let app = Router::new()
+        .nest(&format!("/{token}"), routes)
+        .layer(DefaultBodyLimit::max(512));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write("port.tmp", port.to_string()).unwrap();
+    fs::rename("port.tmp", "port").unwrap();
+    let serve = async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { finished.notified().await })
+            .await
+            .unwrap();
+    };
+    timeout(Duration::from_secs(60), serve).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "paired with the CPU miner by scripts/test_pulsehash_d8_loopback.py"]
 async fn serve_and_recover() {
-    let token = std::env::var("PULSEDAG_D8_TEST_TOKEN").unwrap();
-    assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
     let fixture = fixture();
     let path = Path::new("db");
     let writer = Writer::seed(&fixture, path);
@@ -105,22 +122,10 @@ async fn serve_and_recover() {
         writer,
         finished: finished.clone(),
     });
-    let route = format!("/{token}/work");
-    let app = Router::new()
-        .route(&route, get(get_work).post(submit))
-        .layer(DefaultBodyLimit::max(512))
+    let routes = Router::new()
+        .route("/work", get(get_work).post(submit))
         .with_state(node.clone());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    fs::write("port.tmp", port.to_string()).unwrap();
-    fs::rename("port.tmp", "port").unwrap();
-    let serve = async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move { finished.notified().await })
-            .await
-            .unwrap();
-    };
-    timeout(Duration::from_secs(60), serve).await.unwrap();
+    serve(routes, finished).await;
 
     let writer = Arc::try_unwrap(node).ok().unwrap().writer;
     let rows = scan(&writer.db);

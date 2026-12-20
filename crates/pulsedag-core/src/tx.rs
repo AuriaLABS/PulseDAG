@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -240,7 +240,7 @@ fn verify_transaction_signatures_with_message(
             VerifyingKey::from_bytes(&pk_arr).map_err(|_| PulseError::InvalidSignature)?;
         let signature = Signature::from_bytes(&sig_arr);
         verifying_key
-            .verify(message, &signature)
+            .verify_strict(message, &signature)
             .map_err(|_| PulseError::InvalidSignature)?;
     }
 
@@ -364,6 +364,52 @@ mod tests {
             verify_transaction_signatures(&v2, &state),
             Err(PulseError::InvalidTransaction(message))
                 if message.contains("legacy transaction validation requires version 1")
+        ));
+    }
+
+    /// Small-order public key (compressed identity) with R = identity and S = 0:
+    /// plain `verify` accepts it for every message; `verify_strict` does not.
+    const WEAK_PK: &str = "0100000000000000000000000000000000000000000000000000000000000000";
+    const FORGED_SIG: &str = "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+    fn plain_verify_accepts_forgery(message: &[u8]) -> bool {
+        use ed25519_dalek::Verifier as _;
+        let pk: [u8; 32] = hex::decode(WEAK_PK).unwrap().try_into().unwrap();
+        let sig: [u8; 64] = hex::decode(FORGED_SIG).unwrap().try_into().unwrap();
+        ed25519_dalek::VerifyingKey::from_bytes(&pk)
+            .unwrap()
+            .verify(message, &ed25519_dalek::Signature::from_bytes(&sig))
+            .is_ok()
+    }
+
+    #[test]
+    fn legacy_spend_rejects_small_order_key_forgery() {
+        let mut state = crate::genesis::init_chain_state("pulsedag-testnet".to_string());
+        let outpoint = OutPoint {
+            txid: "ab".repeat(32),
+            index: 0,
+        };
+        let address = address_from_public_key(WEAK_PK);
+        state.utxo.utxos.insert(
+            outpoint.clone(),
+            crate::types::Utxo {
+                outpoint: outpoint.clone(),
+                address,
+                amount: 50,
+                coinbase: false,
+                height: 1,
+            },
+        );
+        let mut tx = sample_transaction(TRANSACTION_VERSION_V1);
+        tx.inputs = vec![crate::types::TxInput {
+            previous_output: outpoint,
+            public_key: WEAK_PK.into(),
+            signature: FORGED_SIG.into(),
+        }];
+        assert!(plain_verify_accepts_forgery(&signing_message(&tx)));
+        assert!(matches!(
+            verify_transaction_signatures(&tx, &state),
+            Err(PulseError::InvalidSignature)
         ));
     }
 }

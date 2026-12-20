@@ -495,6 +495,22 @@ fn load_template_from_dir(dir: &Path, template_id: &str) -> Option<StoredMiningT
     serde_json::from_slice::<StoredMiningTemplate>(&bytes).ok()
 }
 
+#[cfg(not(test))]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    action(Path::new("./data/mining_templates"))
+}
+
+// The first write may prune existing files. Keep unit tests on real disk
+// without sharing a working directory or changing the process-wide cwd.
+#[cfg(test)]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    thread_local! {
+        static DIRECTORY: tempfile::TempDir =
+            tempfile::tempdir().expect("create isolated RPC template directory");
+    }
+    DIRECTORY.with(|dir| action(dir.path()))
+}
+
 pub(crate) fn store_template(record: &StoredMiningTemplate) {
     let _guard = template_store_lock()
         .lock()
@@ -503,20 +519,16 @@ pub(crate) fn store_template(record: &StoredMiningTemplate) {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    let _ = store_template_in_dir_at(
-        Path::new("./data/mining_templates"),
-        record,
-        MAX_STORED_MINING_TEMPLATES,
-        now_unix,
-        false,
-    );
+    with_template_dir(|dir| {
+        store_template_in_dir_at(dir, record, MAX_STORED_MINING_TEMPLATES, now_unix, false);
+    });
 }
 
 pub(crate) fn load_template(template_id: &str) -> Option<StoredMiningTemplate> {
     let _guard = template_store_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    load_template_from_dir(Path::new("./data/mining_templates"), template_id)
+    with_template_dir(|dir| load_template_from_dir(dir, template_id))
 }
 
 fn sanitize(s: &str) -> String {
@@ -718,8 +730,9 @@ pub async fn post_mining_template<S: RpcStateLike>(
         ),
     );
 
+    let engine = pulsedag_core::canonical_pow_engine();
     let metrics_hint = PowMetricsData {
-        algorithm: pulsedag_core::selected_pow_name().to_string(),
+        algorithm: engine.algorithm_name().to_string(),
         best_height: chain.dag.best_height,
         window_size: snapshot.policy.window_size,
         observed_block_count: snapshot.observed_block_count,
@@ -736,8 +749,8 @@ pub async fn post_mining_template<S: RpcStateLike>(
     Json(ApiResponse::ok(MiningTemplateData {
         protocol_version: MINING_PROTOCOL_VERSION,
         mode: "external-miner-template".to_string(),
-        algorithm: "kHeavyHash".to_string(),
-        pow_engine: "kaspa-kheavyhash".to_string(),
+        algorithm: engine.algorithm_name().to_string(),
+        pow_engine: engine.engine_name().to_string(),
         miner_address: req.miner_address,
         template_id,
         selected_tip,
@@ -1056,6 +1069,24 @@ mod tests {
     }
 
     #[test]
+    fn unit_test_template_stores_are_isolated_across_threads() {
+        let id = "shared-work-id";
+        let record = stored_template_fixture(id, 1, u64::MAX);
+        super::store_template(&record);
+        assert_eq!(load_template(id).unwrap().height, 1);
+        std::thread::spawn(move || {
+            assert!(load_template(id).is_none());
+            let mut other = record;
+            other.height = 2;
+            super::store_template(&other);
+            assert_eq!(load_template(id).unwrap().height, 2);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(load_template(id).unwrap().height, 1);
+    }
+
+    #[test]
     fn task29_template_store_retention_is_bounded_and_prunes_expired() {
         let dir = temp_db_path("task29-template-retention");
         let expired = stored_template_fixture("expired", 1, 2);
@@ -1151,6 +1182,10 @@ mod tests {
         let template = response
             .data
             .unwrap_or_else(|| panic!("template expected: {:?}", response.error));
+        let engine = pulsedag_core::canonical_pow_engine();
+        assert_eq!(template.algorithm, engine.algorithm_name());
+        assert_eq!(template.pow_engine, engine.engine_name());
+        assert_eq!(template.metrics_hint.algorithm, template.algorithm);
         let included = template.block.transactions.len() - 1;
         assert!(included > 0 && included < ordered.len());
         pulsedag_core::block_size::validate_block_size_budget(&template.block)
