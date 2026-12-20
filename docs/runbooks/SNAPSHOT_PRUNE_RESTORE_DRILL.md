@@ -1,4 +1,6 @@
-# v2.3.0 Snapshot / Prune / Restore Drill (private testnet)
+# Snapshot / prune / restore regression drill
+
+> **Transitional prototype regression reference only.** The commands and fixed retention examples below describe the retained development harness, not a native-v3 public operator procedure. Do not execute against public data or claim native acceptance; validate replacement commands and retention rules on the exact native candidate.
 
 ## Purpose
 
@@ -130,5 +132,5 @@ The retained bundle must include:
 - `docs/runbooks/SNAPSHOT_RESTORE.md`
 - `docs/runbooks/REBUILD_FROM_SNAPSHOT_AND_DELTA.md`
 - `docs/runbooks/MAINTENANCE_SELF_CHECK.md`
-- `docs/runbooks/V2_3_0_PRIVATE_TESTNET_OPERATIONS.md`
+- `docs/runbooks/NODE_OPERATIONS.md`
 - [first-network release evidence policy](../RELEASE_EVIDENCE.md)

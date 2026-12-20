@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNBOOKS = ROOT / "docs/runbooks"
 INDEX = RUNBOOKS / "INDEX.md"
-OPERATIONS = RUNBOOKS / "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md"
-INCIDENT = RUNBOOKS / "V2_3_0_INCIDENT_RESPONSE.md"
-SECURITY = RUNBOOKS / "V2_3_0_SECURITY_AND_CAPACITY.md"
+OPERATIONS = RUNBOOKS / "NODE_OPERATIONS.md"
+INCIDENT = RUNBOOKS / "INCIDENT_RESPONSE.md"
+SECURITY = RUNBOOKS / "SECURITY_AND_CAPACITY.md"
 COLLECTOR = ROOT / "scripts/private_testnet/collect_incident_evidence.py"
 ALERTS = ROOT / "ops/observability/v1.0.0/alert-rules.yml"
 LAUNCH = RUNBOOKS / "V1_0_0_TESTNET_FIRST_LAUNCH.md"
@@ -52,16 +52,23 @@ def validate_required_files(validation: Validation) -> None:
     for path in (INDEX, OPERATIONS, INCIDENT, SECURITY, COLLECTOR, ALERTS, LAUNCH, PREP):
         validation.require(path.is_file(), f"required file exists: {path.relative_to(ROOT)}")
 
+    for retired in (
+        "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md",
+        "V2_3_0_INCIDENT_RESPONSE.md",
+        "V2_3_0_SECURITY_AND_CAPACITY.md",
+    ):
+        validation.require(not (RUNBOOKS / retired).exists(), f"retired runbook absent: {retired}")
+
 
 def validate_index(validation: Validation) -> None:
-    """Validate active and compatibility runbook index references."""
+    """Validate active and transitional runbook index references."""
 
     text = read(INDEX)
     validation.require(text.startswith("# PulseDAG first-network"), "runbook index identifies the first network")
     required_references = [
-        "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md",
-        "V2_3_0_INCIDENT_RESPONSE.md",
-        "V2_3_0_SECURITY_AND_CAPACITY.md",
+        "NODE_OPERATIONS.md",
+        "INCIDENT_RESPONSE.md",
+        "SECURITY_AND_CAPACITY.md",
         "SNAPSHOT_RESTORE.md",
         "REBUILD_FROM_SNAPSHOT_AND_DELTA.md",
         "RELEASE_EVIDENCE.md",
