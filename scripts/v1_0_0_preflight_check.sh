@@ -46,13 +46,13 @@ fi
 version="$(tr -d '\r' < VERSION)"
 cargo_version="$(awk '/^[[:space:]]*version[[:space:]]*=/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml | tr -d '\r')"
 
-echo "Expected v3 rehearsal version: $expected_version"
+echo "Expected software rehearsal version: $expected_version"
 echo "Git commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 check "requested identity is v1.0.0" test "$expected_version" = "v1.0.0"
 check "VERSION == v1.0.0" test "$version" = "v1.0.0"
-check "Cargo workspace version == 1.0.0" test "$cargo_version" = "3.0.0"
-check "v3 version slug == v1_0_0" test "$expected_version_slug" = "v1_0_0"
+check "Cargo workspace version == 1.0.0" test "$cargo_version" = "1.0.0"
+check "release version slug == v1_0_0" test "$expected_version_slug" = "v1_0_0"
 
 required_files=(
   docs/VERSION_MATRIX.md
@@ -73,7 +73,7 @@ check "public testnet remains unapproved" grep -Fq '`public_testnet_ready=false`
 check "public testnet clock remains stopped" grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
 
 checks=$((checks + 1))
-if grep -Eiq 'public testnet (is|now) live|mainnet (is|now) live|v3\.0(\.0)? (is )?ready|ready for v3\.0(\.0)?' README.md docs/VERSION_MATRIX.md; then
+if grep -Eiq 'public testnet (is|now) live|mainnet (is|now) live|(v1\.0(\.0)?|v3\.0(\.0)?) (is )?ready|ready for (v1\.0(\.0)?|v3\.0(\.0)?)' README.md docs/VERSION_MATRIX.md; then
   echo "FAIL: unsupported v3 launch/readiness claim detected" >&2
   fail=1
 else

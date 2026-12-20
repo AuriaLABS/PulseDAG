@@ -50,8 +50,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${CANDIDATE_SHA}"
-          test "$(tr -d '\r\n' < VERSION)" = "v3.0.0"
-          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "3.0.0"
+          test "$(tr -d '\r\n' < VERSION)" = "v1.0.0"
+          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "1.0.0"
 
       - name: Validate v3 observability syntax
         shell: bash
@@ -64,8 +64,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p ci-evidence/v3.0.0-observability
-          bash scripts/tests/test_v1_0_0_observability.sh             | tee ci-evidence/v3.0.0-observability/observability-contract.log
+          mkdir -p ci-evidence/v1.0.0-observability
+          bash scripts/tests/test_v1_0_0_observability.sh             | tee ci-evidence/v1.0.0-observability/observability-contract.log
 
       - name: Build v3 observability evidence
         shell: bash
@@ -74,11 +74,11 @@ jobs:
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          output = Path("ci-evidence/v3.0.0-observability")
+          output = Path("ci-evidence/v1.0.0-observability")
           manifest = {
-              "gate": "v3.0.0-observability",
+              "gate": "v1.0.0-observability",
               "candidate_sha": os.environ["CANDIDATE_SHA"],
-              "release_line": "v3.0.0",
+              "release_line": "v1.0.0",
               "result": "PASS",
               "rust_field_grounded": True,
               "prometheus_exporter": True,
@@ -91,26 +91,26 @@ jobs:
           }
           (output / "observability-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
-          sha256sum             ops/observability/v1.0.0/*             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v1_0_0_observability.py             scripts/tests/test_v1_0_0_observability.sh             ci-evidence/v3.0.0-observability/observability-contract.log             ci-evidence/v3.0.0-observability/observability-manifest.json             > ci-evidence/v3.0.0-observability/SHA256SUMS
+          sha256sum             ops/observability/v1.0.0/*             scripts/private_testnet/runtime_metrics_exporter.py             scripts/validate_v1_0_0_observability.py             scripts/tests/test_v1_0_0_observability.sh             ci-evidence/v1.0.0-observability/observability-contract.log             ci-evidence/v1.0.0-observability/observability-manifest.json             > ci-evidence/v1.0.0-observability/SHA256SUMS
 
       - name: Enforce v3 observability manifest
         shell: bash
         run: |
           jq -e '
-            .gate == "v3.0.0-observability" and
+            .gate == "v1.0.0-observability" and
             .candidate_sha == env.CANDIDATE_SHA and
-            .release_line == "v3.0.0" and
+            .release_line == "v1.0.0" and
             .result == "PASS" and
             .public_testnet_ready == false and
             .thirty_day_public_testnet_clock_started == false and
             .contracts_enabled == false
-          ' ci-evidence/v3.0.0-observability/observability-manifest.json >/dev/null
+          ' ci-evidence/v1.0.0-observability/observability-manifest.json >/dev/null
 
       - name: Upload v3 observability evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3_0_0_observability_${{ github.run_id }}
-          path: ci-evidence/v3.0.0-observability
+          name: v1_0_0_observability_${{ github.run_id }}
+          path: ci-evidence/v1.0.0-observability
           if-no-files-found: error
           retention-days: 90

@@ -100,7 +100,7 @@ This estimate assumes sustained engineering availability and parallel work with 
 - **Contracts:** all v3.0 public network deployment/execution/state transitions and contract RPC remain **INACTIVE** and fail closed. The bounded core can remain under development while testnet runs; `CONTRACT_IMPLEMENTATION_READY` (#1333) is mandatory for final mainnet GO, not for opening testnet.
 - **Current state:** public testnet **NO-GO**, mainnet **NO-GO**. `monetary_v3` startup currently rejects; changing the roadmap does **not** deploy a testnet, turn on mining or waive CI/security. Require a tested testnet-only activation path before real testnet startup.
 
-Track public-testnet delivery on #1418 and approval on #781; use `docs/runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md` (PR #1417).
+Track public-testnet delivery on #1418 and approval on #781; use `docs/runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md` (PR #1417).
 
 ## Pre-mainnet smart-contract readiness with full v3.0 non-activation (decision 2026-10-21)
 

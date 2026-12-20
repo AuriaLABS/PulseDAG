@@ -248,13 +248,13 @@ def main() -> None:
     )
     public_runbook = require(
         "docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md",
-        "v1.0.0",
+        "PulseDAG 1.0.0",
         "PRE-GO / NOT LAUNCHED",
         "no mandatory private live network",
         "first live native-v3 monetary-mining network",
         "GO_PUBLIC_TESTNET",
         "PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=true",
-        "Smart contracts remain INACTIVE throughout public testnet and mainnet v1.0.0",
+        "Smart contracts remain INACTIVE throughout public testnet and mainnet using software release 1.0.0 and protocol v3",
     )
     for path, body in (
         ("configs/public-testnet/README.md", templates_readme),

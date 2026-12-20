@@ -268,8 +268,8 @@ mod tests {
 
         assert!(index.contains("docs/dashboard/README.md"));
         assert!(dashboard_readme.contains("ops/observability/v1.0.0/grafana-dashboard.json"));
-        assert!(dashboard_json.contains("PulseDAG v3.0.0 Release-Candidate Observability"));
-        assert!(dashboard_json.contains("pulsedag-v300-ops"));
+        assert!(dashboard_json.contains("PulseDAG v1.0.0 Release-Candidate Observability"));
+        assert!(dashboard_json.contains("pulsedag-v100-ops"));
         assert!(scrape_config.contains("job_name: pulsedag-v1.0.0"));
     }
 

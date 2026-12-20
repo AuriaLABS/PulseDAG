@@ -84,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3_0_0_direct_peer_accounting_${{ github.run_id }}
+          name: v1_0_0_direct_peer_accounting_${{ github.run_id }}
           path: ci-evidence/v1.0.0-direct-peer-accounting
           if-no-files-found: error
           retention-days: 90

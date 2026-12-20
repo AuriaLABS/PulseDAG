@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "ops/observability/v3.0.0"
+PACKAGE = ROOT / "ops/observability/v1.0.0"
 INVENTORY = PACKAGE / "metrics-inventory.json"
 DASHBOARD = PACKAGE / "grafana-dashboard.json"
 ALERTS = PACKAGE / "alert-rules.yml"
@@ -192,7 +192,7 @@ def validate_metric_references(
 def validate_dashboard(validation: Validation, allowed_metrics: set[str]) -> None:
     dashboard = load_json(DASHBOARD)
     panels = dashboard.get("panels", [])
-    validation.require(dashboard.get("uid") == "pulsedag-v300-ops", "dashboard UID is v3.0 versioned")
+    validation.require(dashboard.get("uid") == "pulsedag-v100-ops", "dashboard UID is v1.0 versioned")
     validation.require("v1.0.0" in dashboard.get("tags", []), "dashboard carries v1.0.0 tag")
     validation.require("public-safe" in dashboard.get("tags", []), "dashboard carries public-safe tag")
     validation.require(len(panels) >= 15, "dashboard includes at least 15 panels")

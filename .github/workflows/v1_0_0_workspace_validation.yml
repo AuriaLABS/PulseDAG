@@ -419,7 +419,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3_0_0_workspace_validation_${{ github.run_id }}
+          name: v1_0_0_workspace_validation_${{ github.run_id }}
           path: ci-evidence/workspace
           if-no-files-found: error
           retention-days: 90

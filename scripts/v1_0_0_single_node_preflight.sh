@@ -177,7 +177,7 @@ if [[ -n "${OUT_DIR:-}" ]]; then
   mkdir -p "$OUT_DIR"
   cat > "$OUT_DIR/single-node-preflight.json" <<JSON
 {
-  "gate": "v3.0.0-single-node-operator-preflight",
+  "gate": "v1.0.0-single-node-operator-preflight",
   "operator_mode": "single-node",
   "role": "${role}",
   "network_profile": "${PULSEDAG_NETWORK_PROFILE:-}",

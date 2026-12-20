@@ -19,7 +19,7 @@ python3 scripts/validate_v1_0_0_observability.py
 bash scripts/tests/test_v1_0_0_observability.sh
 ```
 
-The compatibility command delegates to the active v3.0.0 validator:
+The compatibility command delegates to the active v1.0.0 validator:
 
 ```bash
 python3 scripts/validate_observability_package.py
@@ -27,13 +27,13 @@ python3 scripts/validate_observability_package.py
 
 ## Historical compatibility
 
-The v2.3.0 inventory, dashboard, alerts and validation tools are retired to Git history. The exporter rejects that inventory identity. The duplicate v2.4.0 package has also been retired; only the v3.0.0 inventory is supported. Current candidate evidence must use the v3.0.0 package.
+The v2.3.0 inventory, dashboard, alerts and validation tools are retired to Git history. The exporter rejects that inventory identity. The duplicate v2.4.0 package has also been retired; only the v1.0.0 inventory is supported. Current candidate evidence must use the v1.0.0 package.
 
-The retired v2.2 dashboard and datasource examples are available in Git history. Current release/RPC validation references the canonical v3.0.0 dashboard and Prometheus scrape configuration.
+The retired v2.2 dashboard and datasource examples are available in Git history. Current release/RPC validation references the canonical v1.0.0 dashboard and Prometheus scrape configuration.
 
-## Supported v3.0.0 operator surfaces
+## Supported v1.0.0 operator surfaces
 
-The v3.0.0 package intentionally polls only read-only routes present in the `public_safe` RPC profile:
+The v1.0.0 package intentionally polls only read-only routes present in the `public_safe` RPC profile:
 
 - `GET /metrics` for commit/state-root, snapshot-verification, mining-submit actor, P2P recovery, selected-chain convergence and RPC-liveness counters;
 - `GET /status` for node height, peers, snapshot and degraded/stale status;
