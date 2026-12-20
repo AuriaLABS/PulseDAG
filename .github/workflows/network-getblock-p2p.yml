@@ -8,7 +8,7 @@ on:
       - configs/public-testnet/node.env.template
       - crates/pulsedag-p2p/Cargo.toml
       - crates/pulsedag-p2p/src/getblock.rs
-      - crates/pulsedag-p2p/src/lib.rs
+      - 'crates/pulsedag-p2p/src/**'
       - crates/pulsedag-p2p/src/messages.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_accepted_snapshot_v1.rs
       - crates/pulsedag-p2p/src/messages/direct_getblock_codec_v1.rs
