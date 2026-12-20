@@ -213,6 +213,8 @@ def main() -> int:
                 "configs/private-testnet/node.env.example",
                 "configs/private-testnet/seed.env.example",
                 "docs/checklists/V2_3_0_PRIVATE_TESTNET_RELEASE_CLOSEOUT.md",
+                "docs/runbooks/V2_3_0_NETNS_REHEARSAL.md",
+                "docs/runbooks/V2_3_0_PRIVATE_TESTNET_REHEARSAL.md",
                 "docs/release/V2_3_0_RELEASE_APPROVAL_RECORD.md",
                 "docs/release/V2_3_0_RELEASE_DECISION.md",
                 "scripts/LEGACY_COMPATIBILITY_V2_3_0.md",
