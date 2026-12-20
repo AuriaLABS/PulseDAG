@@ -188,6 +188,22 @@ fn parent_confirmed_txids(chain: &ChainState, parents: &[String]) -> HashSet<Str
         .collect()
 }
 
+/// The block a legacy template's transaction selection is sized against:
+/// the candidate with only `coinbase_txs`, using the final 64-character state
+/// root that `refresh_block_consensus_ids_with_state` writes later, so the
+/// selected block cannot exceed the budget after finalization.
+fn legacy_template_selection_base(
+    parents: &[String],
+    height: u64,
+    difficulty: u32,
+    coinbase_txs: &[pulsedag_core::types::Transaction],
+) -> pulsedag_core::types::Block {
+    let mut base =
+        build_candidate_block(parents.to_vec(), height, difficulty, coinbase_txs.to_vec());
+    base.header.state_root = "0".repeat(64);
+    base
+}
+
 fn template_ordered_transactions(
     chain: &ChainState,
     parents: &[String],
@@ -479,6 +495,22 @@ fn load_template_from_dir(dir: &Path, template_id: &str) -> Option<StoredMiningT
     serde_json::from_slice::<StoredMiningTemplate>(&bytes).ok()
 }
 
+#[cfg(not(test))]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    action(Path::new("./data/mining_templates"))
+}
+
+// The first write may prune existing files. Keep unit tests on real disk
+// without sharing a working directory or changing the process-wide cwd.
+#[cfg(test)]
+fn with_template_dir<T>(action: impl FnOnce(&Path) -> T) -> T {
+    thread_local! {
+        static DIRECTORY: tempfile::TempDir =
+            tempfile::tempdir().expect("create isolated RPC template directory");
+    }
+    DIRECTORY.with(|dir| action(dir.path()))
+}
+
 pub(crate) fn store_template(record: &StoredMiningTemplate) {
     let _guard = template_store_lock()
         .lock()
@@ -487,20 +519,16 @@ pub(crate) fn store_template(record: &StoredMiningTemplate) {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    let _ = store_template_in_dir_at(
-        Path::new("./data/mining_templates"),
-        record,
-        MAX_STORED_MINING_TEMPLATES,
-        now_unix,
-        false,
-    );
+    with_template_dir(|dir| {
+        store_template_in_dir_at(dir, record, MAX_STORED_MINING_TEMPLATES, now_unix, false);
+    });
 }
 
 pub(crate) fn load_template(template_id: &str) -> Option<StoredMiningTemplate> {
     let _guard = template_store_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    load_template_from_dir(Path::new("./data/mining_templates"), template_id)
+    with_template_dir(|dir| load_template_from_dir(dir, template_id))
 }
 
 fn sanitize(s: &str) -> String {
@@ -525,7 +553,11 @@ async fn mining_template_unavailable_reason<S: RpcStateLike>(state: &S) -> Optio
         ) || runtime.pending_missing_parents > 0
             || runtime.orphan_backlog_waiting_missing_parent > 0
         {
-            return Some(format!("mining template unavailable while sync_state={} missing_parent/orphan recovery is active", runtime.sync_state));
+            return Some(format!(
+                "mining template unavailable while sync_state={} missing_parent/orphan recovery is active ({})",
+                runtime.sync_state,
+                crate::api::recovery_readiness_detail(&runtime)
+            ));
         }
         if runtime.sync_state == "degraded" || runtime.sync_pipeline.last_error.is_some() {
             return Some(format!(
@@ -574,8 +606,21 @@ pub async fn post_mining_template<S: RpcStateLike>(
         height,
     )];
     let (ordered_txs, duplicate_tx_filtered) = template_ordered_transactions(&chain, &parents);
-    txs.extend(ordered_txs);
     let header_difficulty = lifecycle.difficulty;
+    // Select the dependency-ordered transactions that fit the block-size
+    // budget (#1683); the rest stays in the mempool. On the legacy v1 path
+    // the budget is local mining policy, not a consensus rule: it keeps
+    // locally built blocks within the gossip transport limit. Size the
+    // base with the final 64-character state root, which
+    // refresh_block_consensus_ids_with_state writes later.
+    let base = legacy_template_selection_base(&parents, height, header_difficulty, &txs);
+    if let Err(e) = pulsedag_core::block_size::validate_block_size_budget(&base) {
+        return Json(ApiResponse::err("INVALID_TEMPLATE_BASE", e.to_string()));
+    }
+    txs.extend(pulsedag_core::block_size::select_within_block_budget(
+        &base,
+        &ordered_txs,
+    ));
     let mut block = build_candidate_block(parents.clone(), height, header_difficulty, txs);
     let merge_classification = pulsedag_core::classify_merge_set(&block, &chain);
     block.header.blue_score = merge_classification.blue_score;
@@ -685,8 +730,9 @@ pub async fn post_mining_template<S: RpcStateLike>(
         ),
     );
 
+    let engine = pulsedag_core::canonical_pow_engine();
     let metrics_hint = PowMetricsData {
-        algorithm: pulsedag_core::selected_pow_name().to_string(),
+        algorithm: engine.algorithm_name().to_string(),
         best_height: chain.dag.best_height,
         window_size: snapshot.policy.window_size,
         observed_block_count: snapshot.observed_block_count,
@@ -703,8 +749,8 @@ pub async fn post_mining_template<S: RpcStateLike>(
     Json(ApiResponse::ok(MiningTemplateData {
         protocol_version: MINING_PROTOCOL_VERSION,
         mode: "external-miner-template".to_string(),
-        algorithm: "kHeavyHash".to_string(),
-        pow_engine: "kaspa-kheavyhash".to_string(),
+        algorithm: engine.algorithm_name().to_string(),
+        pow_engine: engine.engine_name().to_string(),
         miner_address: req.miner_address,
         template_id,
         selected_tip,
@@ -751,11 +797,11 @@ pub async fn post_mining_template<S: RpcStateLike>(
 #[cfg(test)]
 mod tests {
     use super::{
-        current_template_state, load_template, load_template_from_dir,
-        mining_template_unavailable_reason, post_mining_template, store_template_in_dir_at,
-        template_freshness_window, template_id_for_state, template_id_for_work,
-        template_ordered_transactions, StoredMiningTemplate, TEMPLATE_FRESHNESS_GRACE_SECS,
-        TEMPLATE_TTL_SECS,
+        current_template_state, legacy_template_selection_base, load_template,
+        load_template_from_dir, mining_template_unavailable_reason, post_mining_template,
+        store_template_in_dir_at, template_freshness_window, template_id_for_state,
+        template_id_for_work, template_ordered_transactions, StoredMiningTemplate,
+        TEMPLATE_FRESHNESS_GRACE_SECS, TEMPLATE_TTL_SECS,
     };
     use crate::api::{GetBlockTemplateRequest, NodeRuntimeStats, RpcStateLike};
     use axum::{extract::State, Json};
@@ -1023,6 +1069,24 @@ mod tests {
     }
 
     #[test]
+    fn unit_test_template_stores_are_isolated_across_threads() {
+        let id = "shared-work-id";
+        let record = stored_template_fixture(id, 1, u64::MAX);
+        super::store_template(&record);
+        assert_eq!(load_template(id).unwrap().height, 1);
+        std::thread::spawn(move || {
+            assert!(load_template(id).is_none());
+            let mut other = record;
+            other.height = 2;
+            super::store_template(&other);
+            assert_eq!(load_template(id).unwrap().height, 2);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(load_template(id).unwrap().height, 1);
+    }
+
+    #[test]
     fn task29_template_store_retention_is_bounded_and_prunes_expired() {
         let dir = temp_db_path("task29-template-retention");
         let expired = stored_template_fixture("expired", 1, 2);
@@ -1048,6 +1112,108 @@ mod tests {
             .count();
         assert_eq!(json_count, 4);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_template_keeps_the_ordered_prefix_within_the_block_budget() {
+        let path = temp_db_path("block-budget-template");
+        let mut chain = init_chain_state("block-budget-template".to_string());
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let owner = pulsedag_core::tx::address_from_public_key(&public_key);
+        for i in 0..3_000u64 {
+            let funding = pulsedag_core::types::OutPoint {
+                txid: format!("{:064x}", i + 10_000),
+                index: 0,
+            };
+            // Fund the spent outpoint so the template's state root applies.
+            chain.utxo.utxos.insert(
+                funding.clone(),
+                pulsedag_core::types::Utxo {
+                    outpoint: funding.clone(),
+                    address: owner.clone(),
+                    amount: 1_001,
+                    coinbase: false,
+                    height: 0,
+                },
+            );
+            chain
+                .utxo
+                .address_index
+                .entry(owner.clone())
+                .or_default()
+                .push(funding.clone());
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: 1,
+                inputs: vec![pulsedag_core::types::TxInput {
+                    previous_output: funding,
+                    public_key: public_key.clone(),
+                    signature: String::new(),
+                }],
+                outputs: vec![pulsedag_core::types::TxOutput {
+                    address: "pulse1".to_string() + &"cd".repeat(20),
+                    amount: 1_000,
+                }],
+                fee: 1,
+                nonce: i,
+            };
+            use ed25519_dalek::Signer;
+            let signature = key.sign(&pulsedag_core::tx::signing_message(&tx));
+            tx.inputs[0].signature = hex::encode(signature.to_bytes());
+            tx.txid = pulsedag_core::tx::compute_txid(&tx);
+            chain.mempool.first_seen.insert(tx.txid.clone(), i);
+            chain.mempool.transactions.insert(tx.txid.clone(), tx);
+        }
+        let (ordered, _) = template_ordered_transactions(&chain, &[]);
+        let state = TestState {
+            chain: Arc::new(RwLock::new(chain)),
+            storage: Arc::new(Storage::open(path.to_str().unwrap()).unwrap()),
+            runtime: Arc::new(RwLock::new(NodeRuntimeStats::default())),
+            p2p: None,
+        };
+        let Json(response) = post_mining_template(
+            State(state),
+            Json(GetBlockTemplateRequest {
+                miner_address: "kaspa:qpbudgetminer".to_string(),
+            }),
+        )
+        .await;
+        let template = response
+            .data
+            .unwrap_or_else(|| panic!("template expected: {:?}", response.error));
+        let engine = pulsedag_core::canonical_pow_engine();
+        assert_eq!(template.algorithm, engine.algorithm_name());
+        assert_eq!(template.pow_engine, engine.engine_name());
+        assert_eq!(template.metrics_hint.algorithm, template.algorithm);
+        let included = template.block.transactions.len() - 1;
+        assert!(included > 0 && included < ordered.len());
+        pulsedag_core::block_size::validate_block_size_budget(&template.block)
+            .expect("template block within budget");
+        // The kept transactions are exactly the dependency-ordered prefix.
+        let kept: Vec<_> = template.block.transactions[1..]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        let prefix: Vec<_> = ordered[..included]
+            .iter()
+            .map(|tx| tx.txid.clone())
+            .collect();
+        assert_eq!(kept, prefix);
+        // Selection sized the base exactly as the finalized block: same
+        // header string lengths (64-character state root), hash and coinbase.
+        let mut finalized_base = template.block.clone();
+        finalized_base.transactions.truncate(1);
+        let selection_base = legacy_template_selection_base(
+            &template.block.header.parents,
+            template.block.header.height,
+            template.block.header.difficulty,
+            &template.block.transactions[..1],
+        );
+        assert_eq!(
+            pulsedag_core::block_size::block_consensus_size(&finalized_base),
+            pulsedag_core::block_size::block_consensus_size(&selection_base)
+        );
     }
 
     #[tokio::test]

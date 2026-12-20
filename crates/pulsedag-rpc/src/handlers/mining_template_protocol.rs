@@ -143,7 +143,7 @@ fn template_protocol_path(
 ) -> Result<PowValidationPath, PulseError> {
     match local_identity {
         Some(identity) => pulsedag_core::resolve_pow_validation_path(identity, chain),
-        None => Ok(PowValidationPath::LegacyV1),
+        None => pulsedag_core::pow_protocol::resolve_legacy_pow_fallback(chain),
     }
 }
 
@@ -295,8 +295,9 @@ async fn mining_template_unavailable_reason<S: RpcStateLike>(state: &S) -> Optio
             || runtime.orphan_backlog_waiting_missing_parent > 0
         {
             return Some(format!(
-                "mining template unavailable while sync_state={} missing_parent/orphan recovery is active",
-                runtime.sync_state
+                "mining template unavailable while sync_state={} missing_parent/orphan recovery is active ({})",
+                runtime.sync_state,
+                crate::api::recovery_readiness_detail(&runtime)
             ));
         }
         if runtime.sync_state == "degraded" || runtime.sync_pipeline.last_error.is_some() {
@@ -926,6 +927,21 @@ mod tests {
         ProtocolMonetaryActivationRecordV2, BLOCK_HEADER_VERSION_V1, BLOCK_HEADER_VERSION_V2,
         GHOSTDAG_V1_ORDERING_VERSION,
     };
+
+    #[test]
+    fn pulsehash_reservations_reject_templates_even_without_identity() {
+        let state = init_chain_state(pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.to_owned());
+        let legacy = ProtocolActivationIdentity::legacy_from_state(&state);
+        let v2 = ProtocolActivationIdentity::activated_v2(
+            &state.chain_id,
+            &state.dag.genesis_hash,
+            GHOSTDAG_V1_ORDERING_VERSION,
+        );
+        for identity in [None, Some(&legacy), Some(&v2)] {
+            let err = template_protocol_path(&state, identity).unwrap_err();
+            assert!(err.to_string().contains("PulseHash"));
+        }
+    }
 
     #[test]
     fn malformed_monetary_sidecar_is_terminal_not_retryable() {

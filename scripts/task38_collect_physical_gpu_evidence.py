@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -32,6 +33,10 @@ EXPECTED_PACKAGE_TAG = "v3-task38-phase24"
 CUDA_MODULE_NAME = "pulsedag-kheavyhash-launch.ptx"
 CUDA_MODULE_METADATA_NAME = "pulsedag-kheavyhash-launch.ptx.json"
 CUDA_MODULE_SOURCE = "apps/pulsedag-miner/cuda/kheavyhash_launch.cu"
+CUDA_SOURCE_FILES = {
+    "source_sha256": CUDA_MODULE_SOURCE,
+    "kernel_source_sha256": "apps/pulsedag-miner/cuda/kheavyhash.cu",
+}
 CUDA_MODULE_ARCH = "sm_60"
 CUDA_MODULE_CONTAINER = "nvidia/cuda:12.9.2-devel-ubuntu24.04"
 PROBE_NAMES = (
@@ -212,13 +217,15 @@ def expected_native_target() -> str:
     )
 
 
+def require_candidate_sha(candidate_sha: str) -> None:
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", candidate_sha):
+        raise RuntimeError("candidate SHA must be an exact 40-character hexadecimal commit")
+
+
 def validate_package_binding(
     archive: Path, manifest_path: Path, candidate_sha: str
 ) -> dict:
-    if len(candidate_sha) != 40 or any(
-        char not in "0123456789abcdefABCDEF" for char in candidate_sha
-    ):
-        raise RuntimeError("candidate SHA must be an exact 40-character hexadecimal commit")
+    require_candidate_sha(candidate_sha)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("tag") != EXPECTED_PACKAGE_TAG:
         raise RuntimeError(
@@ -273,20 +280,26 @@ def validate_package_binding(
     return manifest
 
 
-def locate_packaged_payload(
-    archive: Path,
-    destination: Path,
-    manifest: dict,
-    candidate_sha: str,
-) -> tuple[Path, Path, dict]:
-    unpack_archive(archive, destination)
-    top = destination / archive_base_name(archive)
-    if not top.is_dir():
-        raise RuntimeError(f"archive missing top-level directory {top.name}/")
+def candidate_source_digests(candidate_sha: str) -> dict[str, str]:
+    """Hash Git blobs so Windows checkout line endings cannot change the result."""
+    require_candidate_sha(candidate_sha)
+    digests = {}
+    for key, path in CUDA_SOURCE_FILES.items():
+        try:
+            data = subprocess.check_output(
+                ["git", "--no-replace-objects", "cat-file", "blob", f"{candidate_sha}:{path}"],
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"cannot read candidate CUDA source {path}") from exc
+        digests[key] = hashlib.sha256(data).hexdigest()
+    return digests
 
-    probe = top / manifest["binary"]
-    if not probe.is_file():
-        raise RuntimeError(f"archive missing packaged probe {manifest['binary']}")
+
+def validate_cuda_module(
+    top: Path, candidate_sha: str, expected_sources: dict[str, str] | None = None
+) -> dict:
+    require_candidate_sha(candidate_sha)
 
     cuda_module = top / CUDA_MODULE_NAME
     cuda_metadata_path = top / CUDA_MODULE_METADATA_NAME
@@ -298,6 +311,8 @@ def locate_packaged_payload(
         )
 
     cuda_metadata = json.loads(cuda_metadata_path.read_text(encoding="utf-8"))
+    if not isinstance(cuda_metadata, dict):
+        raise RuntimeError("CUDA module metadata must be a JSON object")
     if cuda_metadata.get("schema") != "pulsedag-task38-cuda-module-v1":
         raise RuntimeError("packaged CUDA module metadata schema is invalid")
     if cuda_metadata.get("candidate_sha") != candidate_sha:
@@ -308,6 +323,19 @@ def locate_packaged_payload(
         raise RuntimeError("packaged CUDA module repository provenance is invalid")
     if cuda_metadata.get("source") != CUDA_MODULE_SOURCE:
         raise RuntimeError("packaged CUDA module source provenance is invalid")
+    for key, path in CUDA_SOURCE_FILES.items():
+        # Older v1 packages only recorded the launch source. CI requires both.
+        if (
+            expected_sources is None
+            and key == "kernel_source_sha256"
+            and key not in cuda_metadata
+        ):
+            continue
+        digest = cuda_metadata.get(key)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise RuntimeError(f"invalid or missing CUDA source digest for {path}")
+        if expected_sources is not None and digest != expected_sources.get(key):
+            raise RuntimeError(f"CUDA source digest does not match candidate for {path}")
     if cuda_metadata.get("ptx_arch") != CUDA_MODULE_ARCH:
         raise RuntimeError("packaged CUDA module PTX architecture is invalid")
     if cuda_metadata.get("compiler_container") != CUDA_MODULE_CONTAINER:
@@ -316,7 +344,27 @@ def locate_packaged_payload(
     if cuda_metadata.get("sha256") != actual_cuda_sha:
         raise RuntimeError("packaged CUDA module SHA256 does not match metadata")
 
-    return probe, cuda_module, cuda_metadata
+    return cuda_metadata
+
+
+def locate_packaged_payload(
+    archive: Path,
+    destination: Path,
+    manifest: dict,
+    candidate_sha: str,
+    expected_sources: dict[str, str] | None = None,
+) -> tuple[Path, Path, dict]:
+    unpack_archive(archive, destination)
+    top = destination / archive_base_name(archive)
+    if not top.is_dir():
+        raise RuntimeError(f"archive missing top-level directory {top.name}/")
+
+    probe = top / manifest["binary"]
+    if not probe.is_file():
+        raise RuntimeError(f"archive missing packaged probe {manifest['binary']}")
+
+    metadata = validate_cuda_module(top, candidate_sha, expected_sources)
+    return probe, top / CUDA_MODULE_NAME, metadata
 
 
 def command_display(command: list[str]) -> str:
@@ -407,7 +455,8 @@ def run_self_test() -> None:
             "candidate_sha": "0123456789abcdef0123456789abcdef01234567",
             "repository": EXPECTED_REPOSITORY,
             "source": CUDA_MODULE_SOURCE,
-            "source_sha256": "selftest-source-sha",
+            "source_sha256": hashlib.sha256(b"launch").hexdigest(),
+            "kernel_source_sha256": hashlib.sha256(b"kernel").hexdigest(),
             "sha256": sha256_file(fake_cuda_module),
             "ptx_arch": CUDA_MODULE_ARCH,
             "compiler_container": CUDA_MODULE_CONTAINER,
@@ -448,11 +497,13 @@ def run_self_test() -> None:
         )
         extract = root / "extract"
         extract.mkdir()
+        expected_sources = {key: fake_cuda_metadata[key] for key in CUDA_SOURCE_FILES}
         probe, cuda_module, cuda_metadata = locate_packaged_payload(
             archive,
             extract,
             loaded,
             "0123456789abcdef0123456789abcdef01234567",
+            expected_sources,
         )
         if probe.read_bytes() != b"fake-probe-bytes":
             raise RuntimeError("self-test failed: packaged probe bytes changed")
@@ -460,6 +511,28 @@ def run_self_test() -> None:
             raise RuntimeError("self-test failed: packaged CUDA module bytes changed")
         if cuda_metadata.get("sha256") != sha256_file(cuda_module):
             raise RuntimeError("self-test failed: packaged CUDA module digest changed")
+        candidate = loaded["provenance"]["commit"]
+        for key in expected_sources:
+            for value in (None, "invalid", "0" * 64):
+                altered = dict(fake_cuda_metadata)
+                if value is None:
+                    del altered[key]
+                else:
+                    altered[key] = value
+                (stage / CUDA_MODULE_METADATA_NAME).write_text(
+                    json.dumps(altered), encoding="utf-8"
+                )
+                try:
+                    validate_cuda_module(stage, candidate, expected_sources)
+                except RuntimeError as exc:
+                    if "CUDA source digest" not in str(exc):
+                        raise
+                else:
+                    raise RuntimeError(f"self-test accepted incorrect {key}")
+        legacy = dict(fake_cuda_metadata)
+        del legacy["kernel_source_sha256"]
+        (stage / CUDA_MODULE_METADATA_NAME).write_text(json.dumps(legacy), encoding="utf-8")
+        validate_cuda_module(stage, candidate)
 
     print("task38_physical_packaged_evidence_collector_self_test=PASS")
 
@@ -476,6 +549,11 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=Path("task38-physical-gpu-evidence.json"))
     parser.add_argument("--timeout-secs", type=int, default=180)
     parser.add_argument("--inspect-package", action="store_true")
+    parser.add_argument(
+        "--verify-candidate-source",
+        action="store_true",
+        help="Require both CUDA input digests to match the candidate in the local Git repository",
+    )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 
@@ -516,6 +594,9 @@ def main() -> int:
             Path(temp_dir),
             manifest,
             args.candidate_sha,
+            candidate_source_digests(args.candidate_sha)
+            if args.verify_candidate_source
+            else None,
         )
         run_package_help(probe, min(args.timeout_secs, 30))
 

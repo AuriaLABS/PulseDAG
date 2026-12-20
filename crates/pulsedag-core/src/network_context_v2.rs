@@ -4,7 +4,6 @@ use crate::{
     acceptance_v2::commit_ghostdag_v1_metadata_for_activated_v2,
     apply::apply_transaction,
     errors::PulseError,
-    genesis::init_chain_state,
     ghostdag_v1::{classify_merge_set_v1, GHOSTDAG_V1_MAX_ANCESTOR_VISITS},
     header_v2::{compute_block_hash_v2, validate_block_header_v2_shape},
     mining::{current_ts, is_coinbase},
@@ -311,7 +310,11 @@ pub(crate) fn replay_pre_candidate_state_v2(
         )));
     }
 
-    let mut replay = init_chain_state(context.chain_id.clone());
+    // Replay from the genesis this chain was started from. Replaying from the
+    // legacy genesis on an activated-v2 or v3 chain starts from a different
+    // UTXO set and fails the protocol identity check of every transaction.
+    let mut replay = crate::state_replay_v2::replay_base_state_for_genesis(context)
+        .map_err(|error| invalid_context_block(format!("candidate context genesis: {error}")))?;
     replay.dag.consensus_mode = context.dag.consensus_mode;
     replay.dag.selected_parent_policy = context.dag.selected_parent_policy;
     for hash in ordered.blocks.iter() {
@@ -547,6 +550,83 @@ mod tests {
             }
         }
         panic!("expected the PoW-limit fixture to find a valid nonce");
+    }
+
+    /// Regression: the candidate pre-state used to be replayed from the
+    /// legacy genesis even for a chain started from the activated-v2 genesis,
+    /// so every relayed block with a non-coinbase transaction failed the
+    /// protocol identity check ("genesis hash does not match chain state").
+    #[test]
+    fn spend_on_an_activated_v2_genesis_chain_validates_in_its_context() {
+        use ed25519_dalek::Signer;
+        let base = crate::genesis_v2::init_chain_state_v2(CHAIN_ID.to_string()).unwrap();
+        assert_ne!(
+            base.dag.genesis_hash,
+            init_chain_state(CHAIN_ID.to_string()).dag.genesis_hash
+        );
+        let expected_identity = identity(&base);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[21u8; 32]);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let owner = crate::tx::address_from_public_key(&public_key);
+        let mine = |state: &ChainState, miner: &str, transactions: Vec<crate::Transaction>| {
+            let mut block = build_activated_v2_mining_template(
+                state,
+                &expected_identity,
+                ActivatedV2MiningTemplateSpec {
+                    miner_address: miner.to_string(),
+                    timestamp: current_ts(),
+                    coinbase_nonce: state.dag.best_height + 1,
+                    transactions,
+                },
+            )
+            .unwrap()
+            .block;
+            for nonce in 0..=200_000_u64 {
+                block.header.nonce = nonce;
+                block.hash =
+                    compute_block_hash_v2(&block.header, &expected_identity.chain_id).unwrap();
+                if validate_pow_for_protocol(&block.header, state, &expected_identity).is_ok() {
+                    return block;
+                }
+            }
+            panic!("no nonce");
+        };
+
+        let funding = mine(&base, &owner, Vec::new());
+        let funded =
+            prepare_activated_v2_p2p_block_state(&funding, &base, &expected_identity).unwrap();
+        let coinbase = &funding.transactions[0];
+        let mut spend = crate::Transaction {
+            txid: String::new(),
+            version: crate::TRANSACTION_VERSION_V2,
+            inputs: vec![crate::types::TxInput {
+                previous_output: crate::types::OutPoint {
+                    txid: coinbase.txid.clone(),
+                    index: 0,
+                },
+                public_key,
+                signature: String::new(),
+            }],
+            outputs: vec![crate::types::TxOutput {
+                address: owner.clone(),
+                amount: coinbase.outputs[0].amount - 1,
+            }],
+            fee: 1,
+            nonce: 1,
+        };
+        let message = crate::tx::signing_message_v2(&spend, CHAIN_ID).unwrap();
+        spend.inputs[0].signature = hex::encode(key.sign(&message).to_bytes());
+        spend.txid = crate::tx::compute_txid_v2(&spend, CHAIN_ID).unwrap();
+        let block = mine(&funded, "pulse1task28contextminer", vec![spend]);
+        assert_eq!(block.transactions.len(), 2);
+
+        let validated =
+            validate_activated_v2_p2p_block_context(&block, &funded, &expected_identity).unwrap();
+        assert_eq!(
+            validated.disposition,
+            ActivatedV2P2pContextDisposition::ImmediatelyFinalizable
+        );
+        assert_eq!(validated.state_root, block.header.state_root);
     }
 
     #[test]

@@ -6,6 +6,9 @@ edition = "2021"
 [lib]
 path = "src/root.rs"
 
+[features]
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
+
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
 rocksdb = "0.22"

@@ -1,10 +1,15 @@
 mod bootnodes;
 mod getblock;
+mod gossip_relay;
+mod inbound_admission;
+mod inbound_bounds;
 mod live_compact_relay_v1;
 mod live_fast_sync_v1;
 mod live_protocol_sync_v1;
 pub mod messages;
+mod outbound_relay_gate;
 mod sync_state;
+mod tip_inventory;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -47,6 +52,13 @@ use crate::getblock::{
     summarize_unapproved_direct_getblock_event_v1, DirectGetBlockSwarmBehaviourV1,
     OutstandingGetBlockRequest, DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED,
 };
+use crate::inbound_admission::*;
+pub use crate::inbound_bounds::{
+    inbound_channel, inbound_event_weight, inbound_message_byte_limit,
+    inbound_message_size_allowed, peek_network_message_variant, InboundQueueAccount,
+    InboundQueueStatus, InboundReceiver, InboundSendError, InboundSender,
+    MAX_INBOUND_QUEUED_EVENTS, MAX_INBOUND_QUEUED_WEIGHT, MAX_NON_BLOCK_MESSAGE_BYTES,
+};
 use crate::live_compact_relay_v1::{
     authorized_compact_relay_from_tip, dispatch_reconstructed_compact_block_v1,
     encode_compact_relay_for_transport, validate_compact_relay_send,
@@ -73,10 +85,12 @@ use crate::messages::{
     topic_names, BlockHeaderAnnouncement, HeaderInventory, NetworkMessage, ProtocolCapabilitiesV1,
     ProtocolSyncWireV1, TipInventoryStatus,
 };
+use crate::outbound_relay_gate::*;
 pub use crate::sync_state::{
     evaluate_sync_state_machine, zero_peer_recovery_active, SyncStage, SyncStageStatus,
     SyncStateMachineInputs,
 };
+use crate::tip_inventory::*;
 
 pub const P2P_MODE_MEMORY_SIMULATED: &str = "memory-simulated";
 pub const P2P_MODE_LIBP2P_DEV_LOOPBACK_SKELETON: &str = "libp2p-dev-loopback-skeleton";
@@ -423,6 +437,11 @@ impl Default for CompactRelayTransportTelemetryV1 {
 
 #[derive(Debug, Clone, Default)]
 pub struct P2pStatus {
+    /// Bounded inbound event queue accounting (see `inbound_bounds`).
+    pub inbound_queue: InboundQueueStatus,
+    /// Inbound messages refused before decoding for exceeding the size limit
+    /// of their message kind.
+    pub inbound_oversized_rejected_total: u64,
     pub chain_id: String,
     pub mode: String,
     pub peer_id: String,
@@ -640,6 +659,11 @@ pub struct P2pStatus {
     /// New inbound blocks dropped because the network-wide unique-block
     /// budget for the current window was exhausted.
     pub inbound_unique_block_budget_shed_total: u64,
+    /// Gossip messages this node dropped and therefore did not forward (#1757).
+    pub gossip_relay_withheld_total: u64,
+    /// Dropped answers to GetBlock requests seen in transit, forwarded anyway
+    /// so multi-hop recovery keeps working (#1757).
+    pub gossip_relay_transit_answers_forwarded_total: u64,
     /// Dependency GetBlock registrations committed: the GetBlock was queued
     /// and the registration kept (refreshes included). A failed send counts
     /// nothing, although it still consumes a registration id.
@@ -1019,11 +1043,16 @@ enum OutboundMessage {
 
 pub struct P2pStack {
     pub handle: Arc<dyn P2pHandle>,
-    pub inbound_rx: Option<mpsc::UnboundedReceiver<InboundEvent>>,
+    pub inbound_rx: Option<InboundReceiver>,
 }
 
 #[derive(Default)]
 struct InnerState {
+    /// Accounting of the bounded inbound event queue, when this handle owns one.
+    inbound_queue_account: Option<Arc<InboundQueueAccount>>,
+    /// Inbound messages refused before decoding for exceeding the size limit
+    /// of their message kind.
+    inbound_oversized_rejected_total: u64,
     broadcasted_messages: usize,
     publish_attempts: usize,
     inbound_messages: usize,
@@ -1088,6 +1117,12 @@ struct InnerState {
     inbound_unique_block_window_started_unix: u64,
     inbound_unique_block_window_count: usize,
     inbound_unique_block_budget_shed_total: u64,
+    /// GetBlock requests seen in transit, answerable once each (#1757).
+    transit_getblocks: gossip_relay::TransitGetBlocks,
+    /// Set by dispatch when it dropped an answer to a transit request.
+    gossip_relay_transit_answer: bool,
+    gossip_relay_withheld_total: u64,
+    gossip_relay_transit_answers_forwarded_total: u64,
     blocks_requested: u64,
     blocks_received: u64,
     invalid_blocks_received: u64,
@@ -1309,11 +1344,8 @@ pub struct MemoryP2pHandle {
 }
 
 impl MemoryP2pHandle {
-    pub fn new(
-        chain_id: String,
-        peers: Vec<String>,
-    ) -> (Self, mpsc::UnboundedReceiver<InboundEvent>) {
-        let (_inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+    pub fn new(chain_id: String, peers: Vec<String>) -> (Self, InboundReceiver) {
+        let (_inbound_tx, inbound_rx) = inbound_channel();
         let mut state = InnerState::default();
         state.chain_id = chain_id.clone();
         state.mode = P2P_MODE_MEMORY_SIMULATED.into();
@@ -1489,11 +1521,11 @@ impl P2pHandle for MemoryP2pHandle {
             .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
         let tx_id = message_id_for_tx(tx);
         if !should_relay_outbound_tx(&mut inner, &tx_id, now_unix()) {
-            inner.last_drop_reason = Some("duplicate_tx_outbound".into());
+            note_drop_reason(&mut inner, "duplicate_tx_outbound".into());
             return Ok(());
         }
         if !admit_tx_relay_under_budget(&mut inner, &tx_id, tx.fee, now_unix()) {
-            inner.last_drop_reason = Some("tx_budget_suppressed".into());
+            note_drop_reason(&mut inner, "tx_budget_suppressed".into());
             return Ok(());
         }
         record_outbound_tx_relay(&mut inner, &tx_id, now_unix());
@@ -1516,7 +1548,7 @@ impl P2pHandle for MemoryP2pHandle {
             .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
         let block_id = message_id_for_block(block);
         if !should_relay_outbound_block(&mut inner, &block_id, now_unix()) {
-            inner.last_drop_reason = Some("duplicate_block_outbound".into());
+            note_drop_reason(&mut inner, "duplicate_block_outbound".into());
             return Ok(());
         }
         inner.known_block_hashes.insert(block.hash.clone());
@@ -1791,6 +1823,12 @@ impl P2pHandle for MemoryP2pHandle {
             bootnode_inbound_peers_counted,
         ) = connectivity_accounting_diagnostics(&mut inner);
         Ok(P2pStatus {
+            inbound_queue: inner
+                .inbound_queue_account
+                .as_ref()
+                .map(|account| account.status())
+                .unwrap_or_default(),
+            inbound_oversized_rejected_total: inner.inbound_oversized_rejected_total,
             chain_id: inner.chain_id.clone(),
             mode: inner.mode.clone(),
             peer_id: inner.peer_id.clone(),
@@ -2041,6 +2079,9 @@ impl P2pHandle for MemoryP2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -2060,9 +2101,7 @@ pub struct Libp2pHandle {
 }
 
 impl Libp2pHandle {
-    pub fn new(
-        cfg: Libp2pConfig,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<InboundEvent>), PulseError> {
+    pub fn new(cfg: Libp2pConfig) -> Result<(Self, InboundReceiver), PulseError> {
         let identity = load_or_create_identity(cfg.identity_path.as_deref())?;
         let local_key = identity.keypair.clone();
         let peer_id = local_key.public().to_peer_id();
@@ -2073,7 +2112,7 @@ impl Libp2pHandle {
             .collect::<Vec<_>>();
 
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<OutboundMessage>();
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel::<InboundEvent>();
+        let (inbound_tx, inbound_rx) = inbound_channel();
 
         let real_network_connectivity = matches!(cfg.runtime, Libp2pRuntimeMode::RealSwarm);
         let (mode, runtime_mode_detail) = match cfg.runtime {
@@ -2148,6 +2187,7 @@ impl Libp2pHandle {
             peer_state_path: peer_state_path(),
             connection_slot_budget: cfg.connection_slot_budget.max(1),
             sync_selection_stickiness_secs: cfg.sync_selection_stickiness_secs,
+            inbound_queue_account: Some(Arc::clone(inbound_tx.account())),
             ..InnerState::default()
         };
         if let Some(path) = state.peer_state_path.as_ref() {
@@ -2202,193 +2242,11 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-fn next_local_tip_inventory(state: &mut InnerState, mut inventory: TipInventoryStatus) {
-    state.local_tip_inventory_generation = state.local_tip_inventory_generation.saturating_add(1);
-    inventory.inventory_generation = state.local_tip_inventory_generation;
-    if inventory.observed_at_unix == 0 {
-        inventory.observed_at_unix = now_unix();
-    }
-    state.local_tip_inventory = Some(inventory);
-}
-
-fn current_tip_inventory(state: &InnerState, chain_id: &str) -> Option<TipInventoryStatus> {
-    state.local_tip_inventory.as_ref().map(|inventory| {
-        let mut inventory = inventory.clone();
-        inventory.chain_id = chain_id.to_string();
-        inventory
-    })
-}
-
-fn current_tip_inventory_for_send(
-    state: &mut InnerState,
-    chain_id: &str,
-    message_kind: &str,
-) -> Option<TipInventoryStatus> {
-    let inventory = current_tip_inventory(state, chain_id);
-    if inventory.is_some() {
-        *state
-            .local_tip_inventory_sent_total
-            .entry(message_kind.to_string())
-            .or_insert(0) += 1;
-    }
-    inventory
-}
-
 // A bounded periodic GetTips request must not reuse byte-identical gossip
 // payloads for minutes after a real peer reconnects. Only re-observe the
 // *existing* local selected tip with a fresh timestamp; never fabricate a
 // different tip/height/work or rewrite the persisted inventory generation.
 // This helper is diagnostic P2P discovery, NOT native-v3 block admission.
-fn periodic_authenticated_get_tips_inventory(
-    state: &mut InnerState,
-    chain_id: &str,
-    now: u64,
-) -> Option<TipInventoryStatus> {
-    let mut inventory = current_tip_inventory(state, chain_id)?;
-    // Do not publish an empty/malformed inventory as fresh recovery evidence.
-    // No canonical selected tip/height exists in an uninitialized node.
-    if inventory.selected_tip.as_deref().is_none_or(str::is_empty)
-        || inventory.selected_height.is_none()
-        || !valid_tip_inventory_shape(&inventory)
-        || now <= inventory.observed_at_unix
-    {
-        return None;
-    }
-    inventory.observed_at_unix = now;
-    *state
-        .local_tip_inventory_sent_total
-        .entry("GetTips".to_string())
-        .or_insert(0) += 1;
-    Some(inventory)
-}
-
-fn valid_tip_inventory_shape(inventory: &TipInventoryStatus) -> bool {
-    match (&inventory.selected_tip, inventory.selected_height) {
-        (Some(tip), Some(_)) if !tip.is_empty() => true,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn prune_remote_tip_inventory(state: &mut InnerState, now: u64) {
-    let connected = state.active_connections.clone();
-    let chain_id = state.chain_id.clone();
-    let mut pruned_reasons = Vec::new();
-    state.remote_selected_tip_inventory.retain(|peer, entry| {
-        let keep = now.saturating_sub(entry.last_seen_unix) <= TIP_INVENTORY_TTL_SECS
-            && entry.status.chain_id == chain_id;
-        if !keep {
-            let reason = if entry.status.chain_id != chain_id {
-                "chain_mismatch"
-            } else {
-                "stale"
-            };
-            pruned_reasons.push(reason.to_string());
-            return false;
-        }
-        let generation = connected.get(peer).copied().unwrap_or(0) as u64;
-        entry.status.connected = generation > 0;
-        entry.status.direct_request_capable = generation > 0;
-        if generation > 0 {
-            entry.status.connection_generation = generation;
-        }
-        true
-    });
-    for reason in pruned_reasons {
-        *state
-            .remote_tip_inventory_pruned_total
-            .entry(reason)
-            .or_insert(0) += 1;
-    }
-}
-
-fn note_remote_tip_inventory(
-    state: &mut InnerState,
-    peer_id: &str,
-    inventory: TipInventoryStatus,
-    now: u64,
-    message_kind: &str,
-) -> bool {
-    *state
-        .remote_tip_inventory_received_total
-        .entry(message_kind.to_string())
-        .or_insert(0) += 1;
-    if inventory.chain_id != state.chain_id || !valid_tip_inventory_shape(&inventory) {
-        let reason = if inventory.chain_id != state.chain_id {
-            "chain_mismatch"
-        } else {
-            "invalid_shape"
-        };
-        *state
-            .remote_tip_inventory_rejected_total
-            .entry(reason.to_string())
-            .or_insert(0) += 1;
-        return false;
-    }
-    let connection_generation = state.active_connections.get(peer_id).copied().unwrap_or(0) as u64;
-    let selected_height = inventory.selected_height.unwrap_or(0);
-    let replacement_is_fresher = state
-        .remote_selected_tip_inventory
-        .get(peer_id)
-        .map(|current| {
-            inventory.inventory_generation > current.status.inventory_generation
-                || (inventory.inventory_generation == current.status.inventory_generation
-                    && inventory.observed_at_unix > current.status.observed_at_unix)
-        })
-        .unwrap_or(true);
-    if replacement_is_fresher {
-        if state.remote_selected_tip_inventory.contains_key(peer_id) {
-            state.remote_tip_inventory_replaced_total =
-                state.remote_tip_inventory_replaced_total.saturating_add(1);
-        }
-        state.remote_selected_tip_inventory.insert(
-            peer_id.to_string(),
-            RemoteTipInventoryEntry {
-                last_seen_unix: now,
-                status: RemoteSelectedTipStatus {
-                    peer_id: peer_id.to_string(),
-                    connection_generation,
-                    chain_id: inventory.chain_id,
-                    selected_tip: inventory.selected_tip,
-                    selected_height,
-                    selected_blue_score: inventory.selected_blue_score,
-                    ordered_dag_tip: inventory.ordered_dag_tip,
-                    state_root_digest: inventory.state_root_digest,
-                    observed_at_unix: inventory.observed_at_unix,
-                    received_at_unix: now,
-                    inventory_generation: inventory.inventory_generation,
-                    age_secs: now.saturating_sub(inventory.observed_at_unix),
-                    direct_request_capable: connection_generation > 0,
-                    connected: connection_generation > 0,
-                },
-            },
-        );
-        state.remote_tip_inventory_accepted_total =
-            state.remote_tip_inventory_accepted_total.saturating_add(1);
-        true
-    } else {
-        *state
-            .remote_tip_inventory_rejected_total
-            .entry("not_fresher".to_string())
-            .or_insert(0) += 1;
-        false
-    }
-}
-
-fn remote_tip_inventory_snapshot(state: &mut InnerState) -> Vec<RemoteSelectedTipStatus> {
-    prune_remote_tip_inventory(state, now_unix());
-    state
-        .remote_selected_tip_inventory
-        .values()
-        .map(|entry| {
-            let mut status = entry.status.clone();
-            status.age_secs = now_unix().saturating_sub(status.observed_at_unix);
-            status.received_at_unix = entry.last_seen_unix;
-            status
-        })
-        .collect()
-}
-
 fn peer_jitter(peer: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     peer.hash(&mut hasher);
@@ -3386,7 +3244,7 @@ fn record_prepared_block_publish_v1(
 fn queue_backpressure_reject(state: &mut InnerState, reason: &str) -> bool {
     if state.queued_messages >= OUTBOUND_QUEUE_SOFT_CAP {
         state.queue_backpressure_drops = state.queue_backpressure_drops.saturating_add(1);
-        state.last_drop_reason = Some(reason.to_string());
+        note_drop_reason(state, reason.to_string());
         return true;
     }
     false
@@ -3888,184 +3746,6 @@ fn record_publish(
     }
 }
 
-fn trim_old_entries(seen: &mut HashMap<String, u64>, now: u64, window_secs: u64) {
-    let keep_after = now.saturating_sub(window_secs);
-    seen.retain(|_, seen_at| *seen_at >= keep_after);
-    if seen.len() > MAX_DEDUP_TRACKED_IDS {
-        let mut entries = seen
-            .iter()
-            .map(|(id, seen_at)| (id.clone(), *seen_at))
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|(_, seen_at)| *seen_at);
-        let remove_count = seen.len().saturating_sub(MAX_DEDUP_TRACKED_IDS);
-        for (id, _) in entries.into_iter().take(remove_count) {
-            seen.remove(&id);
-        }
-    }
-}
-
-fn trim_inbound_seen_cache(state: &mut InnerState, now: u64, ttl_secs: u64) {
-    state
-        .inbound_seen_cache
-        .retain(|_, entry| now.saturating_sub(entry.last_seen_unix) <= ttl_secs);
-    if state.inbound_seen_cache.len() > MAX_DEDUP_TRACKED_IDS {
-        let mut entries = state
-            .inbound_seen_cache
-            .iter()
-            .map(|(id, entry)| (id.clone(), entry.last_seen_unix))
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|(_, last_seen)| *last_seen);
-        let remove_count = state
-            .inbound_seen_cache
-            .len()
-            .saturating_sub(MAX_DEDUP_TRACKED_IDS);
-        for (id, _) in entries.into_iter().take(remove_count) {
-            state.inbound_seen_cache.remove(&id);
-        }
-    }
-}
-
-fn mark_inbound_seen_with_metadata(
-    state: &mut InnerState,
-    id: String,
-    block_hash: Option<String>,
-    txid: Option<String>,
-    peer_source: Option<&str>,
-    ttl_secs: u64,
-    now: u64,
-) -> bool {
-    trim_old_entries(&mut state.inbound_seen_at_unix, now, ttl_secs);
-    trim_inbound_seen_cache(state, now, ttl_secs);
-    match state.inbound_seen_cache.get_mut(&id) {
-        Some(entry) if now.saturating_sub(entry.last_seen_unix) <= ttl_secs => {
-            entry.last_seen_unix = now;
-            if entry.peer_source.is_none() {
-                entry.peer_source = peer_source.map(str::to_string);
-            }
-            state.inbound_seen_at_unix.insert(id, now);
-            false
-        }
-        _ => {
-            state.inbound_seen_at_unix.insert(id.clone(), now);
-            state.seen_message_ids.insert(id.clone());
-            if let Some(hash) = block_hash.as_ref() {
-                state.known_block_hashes.insert(hash.clone());
-            }
-            if let Some(tx) = txid.as_ref() {
-                state.known_txids.insert(tx.clone());
-            }
-            state.inbound_seen_cache.insert(
-                id.clone(),
-                SeenCacheEntry {
-                    message_id: id,
-                    block_hash,
-                    txid,
-                    first_seen_unix: now,
-                    last_seen_unix: now,
-                    peer_source: peer_source.map(str::to_string),
-                },
-            );
-            true
-        }
-    }
-}
-
-fn mark_inbound_id_seen(state: &mut InnerState, id: String, now: u64) -> bool {
-    mark_inbound_seen_with_metadata(state, id, None, None, None, MESSAGE_DEDUP_WINDOW_SECS, now)
-}
-
-fn mark_inbound_block_seen(
-    state: &mut InnerState,
-    id: String,
-    block_hash: String,
-    peer_source: Option<&str>,
-    now: u64,
-) -> bool {
-    mark_inbound_seen_with_metadata(
-        state,
-        id,
-        Some(block_hash),
-        None,
-        peer_source,
-        MESSAGE_DEDUP_WINDOW_SECS,
-        now,
-    )
-}
-
-fn mark_inbound_tx_seen(
-    state: &mut InnerState,
-    id: String,
-    txid: String,
-    peer_source: Option<&str>,
-    now: u64,
-) -> bool {
-    mark_inbound_seen_with_metadata(
-        state,
-        id,
-        None,
-        Some(txid),
-        peer_source,
-        TX_INBOUND_DEDUP_WINDOW_SECS,
-        now,
-    )
-}
-
-fn admit_inbound_tx_rate(state: &mut InnerState, now: u64) -> bool {
-    if now.saturating_sub(state.tx_inbound_rate_window_started_unix) >= TX_INBOUND_RATE_WINDOW_SECS
-    {
-        state.tx_inbound_rate_window_started_unix = now;
-        state.tx_inbound_rate_window_count = 0;
-    }
-    if state.tx_inbound_rate_window_count < TX_INBOUND_SOFT_MAX_PER_WINDOW {
-        state.tx_inbound_rate_window_count = state.tx_inbound_rate_window_count.saturating_add(1);
-        return true;
-    }
-    false
-}
-
-/// Same freshness rule `mark_inbound_seen_with_metadata` uses to report a
-/// duplicate, without touching the cache.
-fn inbound_block_recently_seen(state: &InnerState, id: &str, now: u64) -> bool {
-    state
-        .inbound_seen_cache
-        .get(id)
-        .is_some_and(|entry| now.saturating_sub(entry.last_seen_unix) <= MESSAGE_DEDUP_WINDOW_SECS)
-}
-
-/// Whether the current unique-block budget window is exhausted, without
-/// touching it. A window that has already elapsed is not exhausted: the next
-/// admission would reset it.
-fn unique_block_budget_window_exhausted(state: &InnerState, now: u64) -> bool {
-    now.saturating_sub(state.inbound_unique_block_window_started_unix)
-        < INBOUND_UNIQUE_BLOCK_WINDOW_SECS
-        && state.inbound_unique_block_window_count >= INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW
-}
-
-/// Admit one new inbound block against the network-wide unique-block budget.
-///
-/// Duplicates never reach this (the caller checks first), so blocks re-gossiped
-/// by many peers count once. A refused block is not marked seen: a later
-/// delivery or the sync path can still bring it in. The sending peer is not
-/// penalised, because exhaustion is a global condition, not that peer's fault.
-fn admit_inbound_unique_block(state: &mut InnerState, now: u64) -> bool {
-    if now.saturating_sub(state.inbound_unique_block_window_started_unix)
-        >= INBOUND_UNIQUE_BLOCK_WINDOW_SECS
-    {
-        state.inbound_unique_block_window_started_unix = now;
-        state.inbound_unique_block_window_count = 0;
-    }
-    if state.inbound_unique_block_window_count < INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW {
-        state.inbound_unique_block_window_count =
-            state.inbound_unique_block_window_count.saturating_add(1);
-        return true;
-    }
-    state.inbound_unique_block_budget_shed_total = state
-        .inbound_unique_block_budget_shed_total
-        .saturating_add(1);
-    state.last_drop_reason = Some("inbound_unique_block_budget_exhausted".into());
-    false
-}
-
 /// 64 lowercase-or-uppercase hex characters: the shape of a SHA-256 block
 /// hash or merkle root. Only such values are bound to content by
 /// `validate_inbound_block_shape`.
@@ -4178,174 +3858,6 @@ fn generic_getblock_recently_requested(state: &InnerState, hash: &str, now: u64)
         .is_some_and(|registration| {
             now.saturating_sub(registration.requested_at_unix) <= GENERIC_GETBLOCK_REQUEST_TTL_SECS
         })
-}
-
-fn should_relay_outbound_tx(state: &mut InnerState, id: &str, now: u64) -> bool {
-    trim_old_entries(
-        &mut state.outbound_tx_seen_at_unix,
-        now,
-        TX_OUTBOUND_DEDUP_WINDOW_SECS,
-    );
-    match state.outbound_tx_seen_at_unix.get(id) {
-        Some(last_seen) if now.saturating_sub(*last_seen) <= TX_OUTBOUND_DEDUP_WINDOW_SECS => {
-            let mut recovery_relays =
-                std::mem::take(&mut state.outbound_tx_recovery_relay_generation);
-            let allow = should_allow_recovery_rebroadcast(
-                state,
-                &mut recovery_relays,
-                state.recovery_rebroadcast_generation,
-                state.recovery_rebroadcast_until_unix,
-                id,
-                now,
-            );
-            state.outbound_tx_recovery_relay_generation = recovery_relays;
-            if allow {
-                return true;
-            }
-            state.tx_outbound_duplicates_suppressed =
-                state.tx_outbound_duplicates_suppressed.saturating_add(1);
-            state.outbound_duplicates_suppressed =
-                state.outbound_duplicates_suppressed.saturating_add(1);
-            state.relay_loop_prevented = state.relay_loop_prevented.saturating_add(1);
-            false
-        }
-        _ => true,
-    }
-}
-
-fn admit_tx_relay_under_budget(state: &mut InnerState, tx_id: &str, fee: u64, now: u64) -> bool {
-    if fee >= TX_PRIORITY_FEE_THRESHOLD {
-        state.tx_outbound_priority_relayed = state.tx_outbound_priority_relayed.saturating_add(1);
-        return true;
-    }
-    let under_load = state.queued_messages >= TX_BUDGET_LOAD_SHED_QUEUE_DEPTH_THRESHOLD;
-    if !under_load {
-        return true;
-    }
-    if now.saturating_sub(state.tx_budget_window_started_unix) >= TX_RELAY_BUDGET_WINDOW_SECS {
-        state.tx_budget_window_started_unix = now;
-        state.tx_budget_window_relays = 0;
-    }
-    if state.tx_budget_window_relays < TX_RELAY_BUDGET_PER_WINDOW {
-        state.tx_budget_window_relays = state.tx_budget_window_relays.saturating_add(1);
-        return true;
-    }
-    if message_id_hash(tx_id).is_multiple_of(TX_RELAY_BUDGET_OVERFLOW_SAMPLE_EVERY) {
-        return true;
-    }
-    state.tx_outbound_budget_suppressed = state.tx_outbound_budget_suppressed.saturating_add(1);
-    false
-}
-
-fn record_outbound_tx_relay(state: &mut InnerState, id: &str, now: u64) {
-    let within_window = state
-        .outbound_tx_seen_at_unix
-        .get(id)
-        .is_some_and(|last_seen| now.saturating_sub(*last_seen) <= TX_OUTBOUND_DEDUP_WINDOW_SECS);
-    if within_window {
-        if now <= state.recovery_rebroadcast_until_unix
-            && state.recovery_rebroadcast_generation > 0
-            && matches!(
-                state.outbound_tx_recovery_relay_generation.get(id),
-                Some(generation) if *generation == state.recovery_rebroadcast_generation
-            )
-        {
-            state.tx_outbound_recovery_relayed =
-                state.tx_outbound_recovery_relayed.saturating_add(1);
-        }
-    } else {
-        state.tx_outbound_first_seen_relayed =
-            state.tx_outbound_first_seen_relayed.saturating_add(1);
-    }
-    state.outbound_tx_seen_at_unix.insert(id.to_string(), now);
-}
-
-fn should_relay_outbound_block(state: &mut InnerState, id: &str, now: u64) -> bool {
-    trim_old_entries(
-        &mut state.outbound_block_seen_at_unix,
-        now,
-        BLOCK_OUTBOUND_DEDUP_WINDOW_SECS,
-    );
-    match state.outbound_block_seen_at_unix.get(id) {
-        Some(last_seen) if now.saturating_sub(*last_seen) <= BLOCK_OUTBOUND_DEDUP_WINDOW_SECS => {
-            let mut recovery_relays =
-                std::mem::take(&mut state.outbound_block_recovery_relay_generation);
-            if should_allow_recovery_rebroadcast(
-                state,
-                &mut recovery_relays,
-                state.recovery_rebroadcast_generation,
-                state.recovery_rebroadcast_until_unix,
-                id,
-                now,
-            ) {
-                state
-                    .outbound_block_seen_at_unix
-                    .insert(id.to_string(), now);
-                state.block_outbound_recovery_relayed =
-                    state.block_outbound_recovery_relayed.saturating_add(1);
-                state.outbound_block_recovery_relay_generation = recovery_relays;
-                return true;
-            }
-            state.outbound_block_recovery_relay_generation = recovery_relays;
-            state.block_outbound_duplicates_suppressed =
-                state.block_outbound_duplicates_suppressed.saturating_add(1);
-            state.outbound_duplicates_suppressed =
-                state.outbound_duplicates_suppressed.saturating_add(1);
-            state.relay_loop_prevented = state.relay_loop_prevented.saturating_add(1);
-            false
-        }
-        _ => {
-            state
-                .outbound_block_seen_at_unix
-                .insert(id.to_string(), now);
-            state.block_outbound_first_seen_relayed =
-                state.block_outbound_first_seen_relayed.saturating_add(1);
-            true
-        }
-    }
-}
-
-fn should_allow_recovery_rebroadcast(
-    state: &mut InnerState,
-    recovery_relays: &mut HashMap<String, u64>,
-    current_generation: u64,
-    recovery_until_unix: u64,
-    id: &str,
-    now: u64,
-) -> bool {
-    if current_generation == 0 || now > recovery_until_unix {
-        return false;
-    }
-    if now.saturating_sub(state.recovery_rebroadcast_budget_window_started_unix)
-        >= RECOVERY_REBROADCAST_BUDGET_WINDOW_SECS
-    {
-        state.recovery_rebroadcast_budget_window_started_unix = now;
-        state.recovery_rebroadcast_budget_used = 0;
-    }
-    if state.recovery_rebroadcast_budget_used >= RECOVERY_REBROADCAST_BUDGET_PER_WINDOW {
-        state.tx_outbound_recovery_budget_suppressed = state
-            .tx_outbound_recovery_budget_suppressed
-            .saturating_add(1);
-        return false;
-    }
-    if recovery_relays.len() > MAX_DEDUP_TRACKED_IDS {
-        recovery_relays.retain(|_, generation| *generation == current_generation);
-    }
-    match recovery_relays.get(id) {
-        Some(previous_generation) if *previous_generation == current_generation => false,
-        _ => {
-            recovery_relays.insert(id.to_string(), current_generation);
-            state.recovery_rebroadcast_budget_used =
-                state.recovery_rebroadcast_budget_used.saturating_add(1);
-            true
-        }
-    }
-}
-
-fn message_id_hash(id: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish()
 }
 
 fn note_swarm_event(inner: &Arc<Mutex<InnerState>>, label: impl Into<String>) {
@@ -4699,131 +4211,6 @@ fn enforce_connectivity_aware_cooldown_floor(state: &mut InnerState, now: u64) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MessageClass {
-    Control,
-    Gossip,
-    RecoveryRequest,
-    RecoveryResponse,
-    Transactions,
-}
-
-impl MessageClass {
-    fn as_str(self) -> &'static str {
-        match self {
-            MessageClass::Control => "control",
-            MessageClass::Gossip => "gossip",
-            MessageClass::RecoveryRequest => "recovery_request",
-            MessageClass::RecoveryResponse => "recovery_response",
-            MessageClass::Transactions => "transactions",
-        }
-    }
-}
-
-fn classify_network_message(msg: &NetworkMessage) -> MessageClass {
-    match msg {
-        NetworkMessage::GetTips { .. }
-        | NetworkMessage::Tips { .. }
-        | NetworkMessage::Reject { .. }
-        | NetworkMessage::Error { .. } => MessageClass::Control,
-        NetworkMessage::InvBlock { .. }
-        | NetworkMessage::NewBlock { .. }
-        | NetworkMessage::Block { .. }
-        | NetworkMessage::BlockAnnounce { .. }
-        | NetworkMessage::NewBlockHash { .. } => MessageClass::Gossip,
-        NetworkMessage::GetHeaders { .. }
-        | NetworkMessage::GetBlock { .. }
-        | NetworkMessage::GetBlockHeaders { .. } => MessageClass::RecoveryRequest,
-        NetworkMessage::Headers { .. }
-        | NetworkMessage::BlockData { .. }
-        | NetworkMessage::BlockHeaders { .. } => MessageClass::RecoveryResponse,
-        NetworkMessage::NewTransaction { .. } => MessageClass::Transactions,
-    }
-}
-
-fn note_message_rate_limited(
-    state: &mut InnerState,
-    class: MessageClass,
-    kind: &str,
-    requested_blockdata: Option<bool>,
-) {
-    state.peer_message_rate_limited_count = state.peer_message_rate_limited_count.saturating_add(1);
-    *state
-        .peer_rate_limit_by_kind_total
-        .entry(kind.to_string())
-        .or_insert(0) += 1;
-    *state
-        .message_rate_limited_total
-        .entry(format!("class={},kind={}", class.as_str(), kind))
-        .or_insert(0) += 1;
-    if matches!(
-        class,
-        MessageClass::RecoveryRequest | MessageClass::RecoveryResponse
-    ) {
-        state.recovery_queue_delayed_total = state.recovery_queue_delayed_total.saturating_add(1);
-    }
-    match requested_blockdata {
-        Some(true) => {
-            state.requested_blockdata_rate_limited_total = state
-                .requested_blockdata_rate_limited_total
-                .saturating_add(1);
-        }
-        Some(false) => {
-            state.unsolicited_blockdata_rate_limited_total = state
-                .unsolicited_blockdata_rate_limited_total
-                .saturating_add(1);
-        }
-        None => {}
-    }
-}
-
-fn admit_peer_inbound_message(
-    state: &mut InnerState,
-    peer: Option<&str>,
-    now: u64,
-    class: MessageClass,
-    kind: &str,
-    requested_blockdata: Option<bool>,
-) -> bool {
-    let Some(peer) = peer else {
-        return true;
-    };
-    let health = state.peer_book.entry(peer.to_string()).or_default();
-    if now.saturating_sub(health.inbound_window_started_unix) >= PEER_INBOUND_RATE_WINDOW_SECS {
-        health.inbound_window_started_unix = now;
-        health.inbound_window_count = 0;
-        health.inbound_class_window_count.clear();
-    }
-    let class_count = health
-        .inbound_class_window_count
-        .entry(class.as_str().to_string())
-        .or_insert(0);
-    *class_count = class_count.saturating_add(1);
-    let class_limit = match class {
-        MessageClass::Control => PEER_MAX_INBOUND_MESSAGES_PER_WINDOW,
-        MessageClass::RecoveryRequest | MessageClass::RecoveryResponse => {
-            PEER_MAX_INBOUND_MESSAGES_PER_WINDOW.saturating_mul(3)
-        }
-        MessageClass::Gossip | MessageClass::Transactions => PEER_MAX_INBOUND_MESSAGES_PER_WINDOW,
-    };
-    if *class_count <= class_limit {
-        return true;
-    }
-    note_message_rate_limited(state, class, kind, requested_blockdata);
-    if state.active_connections.len() <= private_rehearsal_min_useful_peer_target(state) {
-        state.peer_rate_limit_recovery_suppressed_total = state
-            .peer_rate_limit_recovery_suppressed_total
-            .saturating_add(1);
-    }
-    if !matches!(
-        class,
-        MessageClass::RecoveryRequest | MessageClass::RecoveryResponse
-    ) {
-        score_peer_message_outcome(state, peer, PeerMessageOutcome::RateLimited, now);
-    }
-    false
-}
-
 fn protocol_block_hash(header: &BlockHeader, chain_id: &str) -> Option<String> {
     match header.version {
         BLOCK_HEADER_VERSION_V1 => Some(compute_block_hash(header)),
@@ -4866,6 +4253,76 @@ fn classify_block_data_correlation(
     }
 }
 
+/// Record why this node dropped something. On the swarm task this also marks
+/// the gossip message being dispatched as dropped, so it is not forwarded
+/// (#1757); the mark is thread-local, so a drop another task records at the
+/// same time (an outbound broadcast) cannot affect this message's verdict.
+fn note_drop_reason(state: &mut InnerState, reason: String) {
+    state.last_drop_reason = Some(reason);
+    gossip_relay::note_dispatch_drop();
+}
+
+/// A dropped BlockData that answers a GetBlock seen in transit is still
+/// forwarded, once per request (#1757).
+fn note_transit_answer(state: &mut InnerState, key: Option<&gossip_relay::TransitGetBlock>) {
+    if key.is_some_and(|key| state.transit_getblocks.take(key, now_unix())) {
+        state.gossip_relay_transit_answer = true;
+    }
+}
+
+/// What dispatch did with one gossip message, used to decide whether
+/// gossipsub may forward it (#1757). Dispatch runs synchronously on the swarm
+/// task; every drop it records sets a thread-local mark, which other tasks
+/// (outbound broadcasts) cannot touch. The shed and rate-limit counters are
+/// only ever advanced by inbound dispatch.
+struct GossipDispatchMarks {
+    shed_total: u64,
+    rate_limited_total: u64,
+}
+
+impl GossipDispatchMarks {
+    fn take(inner: &Arc<Mutex<InnerState>>) -> Self {
+        gossip_relay::reset_dispatch_drop();
+        let Ok(mut guard) = inner.lock() else {
+            return Self {
+                shed_total: u64::MAX,
+                rate_limited_total: u64::MAX,
+            };
+        };
+        guard.gossip_relay_transit_answer = false;
+        Self {
+            shed_total: guard.inbound_unique_block_budget_shed_total,
+            rate_limited_total: guard.peer_message_rate_limited_count,
+        }
+    }
+
+    /// Forward what this node kept, and answers to transit requests even
+    /// when it dropped them. Anything else it shed, rate-limited, refused at
+    /// a full inbound queue or dropped is ignored: not forwarded, and the
+    /// sender is not penalised by gossipsub, since shedding is local.
+    fn relay_verdict(self, inner: &Arc<Mutex<InnerState>>) -> gossipsub::MessageAcceptance {
+        let marked = gossip_relay::take_dispatch_drop();
+        let Ok(mut guard) = inner.lock() else {
+            return gossipsub::MessageAcceptance::Ignore;
+        };
+        let dropped = marked
+            || guard.inbound_unique_block_budget_shed_total != self.shed_total
+            || guard.peer_message_rate_limited_count != self.rate_limited_total;
+        let transit_answer = std::mem::take(&mut guard.gossip_relay_transit_answer);
+        if !dropped {
+            gossipsub::MessageAcceptance::Accept
+        } else if transit_answer {
+            guard.gossip_relay_transit_answers_forwarded_total = guard
+                .gossip_relay_transit_answers_forwarded_total
+                .saturating_add(1);
+            gossipsub::MessageAcceptance::Accept
+        } else {
+            guard.gossip_relay_withheld_total = guard.gossip_relay_withheld_total.saturating_add(1);
+            gossipsub::MessageAcceptance::Ignore
+        }
+    }
+}
+
 /// Count a response that cannot complete its request and record the drop.
 fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCorrelation) {
     match correlation {
@@ -4885,7 +4342,7 @@ fn note_uncorrelated_block_data(state: &mut InnerState, correlation: BlockDataCo
                 state.unknown_request_response_total.saturating_add(1);
         }
     }
-    state.last_drop_reason = Some("uncorrelated_block_data_response".into());
+    note_drop_reason(state, "uncorrelated_block_data_response".into());
 }
 
 /// Record an inbound block rejected before queueing and penalise its sender.
@@ -4899,7 +4356,7 @@ fn record_invalid_inbound_block(
     };
     guard.blocks_received = guard.blocks_received.saturating_add(1);
     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
-    guard.last_drop_reason = Some(drop_reason);
+    note_drop_reason(&mut guard, drop_reason);
     if let Some(peer) = source_peer {
         score_peer_message_outcome(
             &mut guard,
@@ -5100,12 +4557,261 @@ fn decode_network_message_for_transport(
     Ok(legacy_message)
 }
 
+/// Whether the bounded inbound queue has room for this block's event. Checked
+/// before the block is recorded as seen or charged to the unique-block
+/// budget, so a refused block can still be delivered by a later copy or a
+/// GetBlock response.
+fn inbound_queue_admits_block(guard: &mut InnerState, block: &Block) -> bool {
+    let Some(account) = guard.inbound_queue_account.as_ref() else {
+        return true;
+    };
+    let weight = inbound_bounds::inbound_block_event_weight(block);
+    if account.has_room_for(weight) {
+        return true;
+    }
+    account.note_shed(weight);
+    note_drop_reason(guard, "inbound_queue_full".into());
+    false
+}
+
+/// Access to the real inbound dispatch path for fuzzing (ENG-02, #1622).
+///
+/// Compiled only for tests and with `--cfg fuzzing` (set by cargo-fuzz), so
+/// it is never part of a production build. It drives
+/// `dispatch_network_message_with_transport_peer` against a fresh
+/// `InnerState` and reports what the call changed.
+#[cfg(any(test, fuzzing))]
+pub mod fuzz_dispatch {
+    use super::*;
+
+    /// Observable effect of dispatching one wire message.
+    ///
+    /// Identity state (known block hashes, seen message ids) is compared as
+    /// exact sets, so replacing entries without changing the count is
+    /// visible. Telemetry counters and peer scores are deliberately not part
+    /// of it: they legitimately move on rejected messages.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DispatchObservation {
+        /// The bytes failed to decode for this transport.
+        pub decode_failed: bool,
+        /// The message decoded but was dropped for its chain id.
+        pub chain_rejected: bool,
+        /// Inbound events emitted to the daemon.
+        pub events: usize,
+        /// Bounded inbound queue right after dispatch, before draining.
+        pub queued_events_after: usize,
+        pub queued_weight_after: usize,
+        /// Queue accounting once every emitted event was received.
+        pub queued_events_drained: usize,
+        pub queued_weight_drained: usize,
+        pub known_blocks_before: HashSet<String>,
+        pub known_blocks_after: HashSet<String>,
+        pub seen_ids_before: HashSet<String>,
+        pub seen_ids_after: HashSet<String>,
+    }
+
+    /// A fresh inbound state plus the daemon-side event receiver.
+    pub struct DispatchHarness {
+        inner: Arc<Mutex<InnerState>>,
+        inbound_tx: InboundSender,
+        inbound_rx: InboundReceiver,
+    }
+
+    impl Default for DispatchHarness {
+        fn default() -> Self {
+            // The bounded inbound queue, wired to the state as the swarm
+            // runtime wires it, so dispatch sees the same admission checks.
+            let (inbound_tx, inbound_rx) = crate::inbound_channel();
+            let inner = InnerState {
+                inbound_queue_account: Some(Arc::clone(inbound_tx.account())),
+                ..InnerState::default()
+            };
+            Self {
+                inner: Arc::new(Mutex::new(inner)),
+                inbound_tx,
+                inbound_rx,
+            }
+        }
+    }
+
+    struct Snapshot {
+        decode_failed: usize,
+        chain_mismatch: usize,
+        known_blocks: HashSet<String>,
+        seen_ids: HashSet<String>,
+    }
+
+    impl DispatchHarness {
+        /// Dispatch `bytes` as received from `source` via `transport`.
+        pub fn dispatch(
+            &mut self,
+            expected_chain_id: &str,
+            bytes: &[u8],
+            source: Option<&str>,
+            transport: Option<&str>,
+        ) -> DispatchObservation {
+            let before = self.snapshot();
+            dispatch_network_message_with_transport_peer(
+                expected_chain_id,
+                bytes,
+                source,
+                transport,
+                &self.inner,
+                &self.inbound_tx,
+            );
+            let after = self.snapshot();
+            let queued = self.inbound_tx.account().status();
+            let mut events = 0;
+            while self.inbound_rx.try_recv().is_ok() {
+                events += 1;
+            }
+            let drained = self.inbound_tx.account().status();
+            DispatchObservation {
+                decode_failed: after.decode_failed > before.decode_failed,
+                chain_rejected: after.chain_mismatch > before.chain_mismatch,
+                events,
+                queued_events_after: queued.queued_events,
+                queued_weight_after: queued.queued_weight,
+                queued_events_drained: drained.queued_events,
+                queued_weight_drained: drained.queued_weight,
+                known_blocks_before: before.known_blocks,
+                known_blocks_after: after.known_blocks,
+                seen_ids_before: before.seen_ids,
+                seen_ids_after: after.seen_ids,
+            }
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            let guard = self.inner.lock().expect("dispatch harness state");
+            Snapshot {
+                decode_failed: guard.inbound_decode_failed,
+                chain_mismatch: guard.inbound_chain_mismatch_dropped,
+                known_blocks: guard.known_block_hashes.clone(),
+                seen_ids: guard.seen_message_ids.clone(),
+            }
+        }
+    }
+
+    /// Structurally valid wire messages for `chain_id`, one per inbound
+    /// kind, used as mutation seeds.
+    pub fn seed_messages(chain_id: &str) -> Vec<Vec<u8>> {
+        let genesis = pulsedag_core::genesis::init_chain_state(chain_id.to_string());
+        let block = genesis
+            .dag
+            .blocks
+            .get(&genesis.dag.genesis_hash)
+            .cloned()
+            .expect("genesis block");
+        let hash = "ab".repeat(32);
+        let transaction = pulsedag_core::types::Transaction {
+            txid: "cd".repeat(32),
+            version: 1,
+            inputs: Vec::new(),
+            outputs: vec![pulsedag_core::types::TxOutput {
+                address: "pulsedag-fuzz-address".into(),
+                amount: 1,
+            }],
+            fee: 0,
+            nonce: 0,
+        };
+        let messages = [
+            serde_json::json!({"type": "NewBlock", "chain_id": chain_id, "block": block}),
+            serde_json::json!({"type": "Block", "chain_id": chain_id, "block": block}),
+            serde_json::json!({"type": "BlockAnnounce", "chain_id": chain_id, "hash": hash}),
+            serde_json::json!({"type": "NewBlockHash", "chain_id": chain_id, "hash": hash}),
+            serde_json::json!({"type": "InvBlock", "chain_id": chain_id, "hashes": [hash, "cd".repeat(32)]}),
+            serde_json::json!({"type": "GetTips", "chain_id": chain_id, "inventory": null}),
+            serde_json::json!({"type": "Tips", "chain_id": chain_id, "tips": [hash], "inventory": null}),
+            serde_json::json!({"type": "GetBlockHeaders", "chain_id": chain_id, "hashes": [hash]}),
+            serde_json::json!({"type": "GetHeaders", "chain_id": chain_id, "locator": [hash], "stop_hash": null, "limit": 16}),
+            serde_json::json!({"type": "GetBlock", "chain_id": chain_id, "hash": hash, "request_id": "r1",
+                "requesting_peer_id": "peerA", "requested_peer_id": null, "request_kind": "generic"}),
+            serde_json::json!({"type": "BlockData", "chain_id": chain_id, "block": block, "request_id": "r1",
+                "request_hash": block.hash}),
+            serde_json::json!({"type": "BlockData", "chain_id": chain_id, "block": null, "request_id": "r2",
+                "request_hash": hash}),
+            serde_json::json!({"type": "Headers", "chain_id": chain_id,
+                "headers": [{"hash": block.hash, "header": block.header}]}),
+            serde_json::json!({"type": "BlockHeaders", "chain_id": chain_id,
+                "headers": [{"hash": block.hash, "header": block.header}]}),
+            serde_json::json!({"type": "NewTransaction", "chain_id": chain_id,
+                "transaction": block.transactions.first().cloned().unwrap_or_else(|| transaction.clone())}),
+            serde_json::json!({"type": "Reject", "chain_id": chain_id, "reason": "x"}),
+            serde_json::json!({"type": "Error", "chain_id": chain_id, "message": "x"}),
+        ];
+        messages
+            .iter()
+            .map(|message| serde_json::to_vec(message).expect("seed json"))
+            .collect()
+    }
+
+    /// Invariants that must hold for every dispatched message.
+    pub fn check_invariants(observation: &DispatchObservation) {
+        assert!(
+            observation.events <= 1,
+            "one wire message emitted {} inbound events",
+            observation.events
+        );
+        // Bounded inbound queue (#1689): within its caps after dispatch, and
+        // the accounting is released exactly once the events are received.
+        assert!(
+            observation.queued_events_after <= crate::inbound_bounds::MAX_INBOUND_QUEUED_EVENTS
+        );
+        assert!(
+            observation.queued_weight_after <= crate::inbound_bounds::MAX_INBOUND_QUEUED_WEIGHT
+        );
+        assert_eq!(
+            observation.queued_events_after, observation.events,
+            "queued event count disagrees with the events emitted"
+        );
+        assert_eq!(
+            (
+                observation.queued_events_drained,
+                observation.queued_weight_drained
+            ),
+            (0, 0),
+            "queue accounting not released after draining"
+        );
+        assert!(
+            observation
+                .known_blocks_before
+                .is_subset(&observation.known_blocks_after),
+            "dispatch removed or replaced known blocks"
+        );
+        if observation.decode_failed || observation.chain_rejected {
+            assert_eq!(observation.events, 0, "a rejected message emitted an event");
+            assert!(
+                observation.known_blocks_after == observation.known_blocks_before,
+                "a rejected message changed known blocks"
+            );
+            assert!(
+                observation.seen_ids_after == observation.seen_ids_before,
+                "a rejected message changed seen message ids"
+            );
+        }
+    }
+
+    /// A well-formed message bound to another chain must decode, then be
+    /// rejected for its chain without touching identity state.
+    pub fn check_foreign_chain(observation: &DispatchObservation) {
+        assert!(
+            !observation.decode_failed,
+            "foreign-chain seed failed to decode instead of being rejected for its chain"
+        );
+        assert!(
+            observation.chain_rejected,
+            "foreign-chain message was not rejected for its chain"
+        );
+        check_invariants(observation);
+    }
+}
+
 fn dispatch_network_message(
     expected_chain_id: &str,
     bytes: &[u8],
     source_peer: Option<&str>,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     dispatch_network_message_with_transport_peer(
         expected_chain_id,
@@ -5123,7 +4829,7 @@ fn dispatch_network_message_with_transport_peer(
     source_peer: Option<&str>,
     transport_peer: Option<&str>,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     // Capability negotiation must never be inherited from a forwarded gossipsub
     // author. Only a directly authored carrier (signed author == transport peer),
@@ -5135,6 +4841,27 @@ fn dispatch_network_message_with_transport_peer(
         (Some(source), None) => Some(source),
         _ => None,
     };
+    // Refuse a message above the size limit of its kind before decoding it
+    // (#1683 follow-up): only block-carrying variants may use the raised
+    // transport ceiling.
+    if !inbound_message_size_allowed(bytes) {
+        if let Ok(mut guard) = inner.lock() {
+            guard.inbound_oversized_rejected_total =
+                guard.inbound_oversized_rejected_total.saturating_add(1);
+            note_drop_reason(&mut guard, "oversized_for_message_kind".into());
+            if let Some(peer) = source_peer.or(transport_peer) {
+                score_peer_message_outcome(
+                    &mut guard,
+                    peer,
+                    PeerMessageOutcome::Malformed,
+                    now_unix(),
+                );
+                refresh_connected_peers_from_health(&mut guard);
+                persist_peer_state_if_configured(&guard);
+            }
+        }
+        return;
+    }
     let parsed =
         decode_network_message_for_transport(bytes, capability_peer, expected_chain_id, inner);
     // Gossipsub can forward a message authored by one peer through a different
@@ -5148,7 +4875,7 @@ fn dispatch_network_message_with_transport_peer(
         Err(_) => {
             if let Ok(mut guard) = inner.lock() {
                 guard.inbound_decode_failed += 1;
-                guard.last_drop_reason = Some("decode_failed".into());
+                note_drop_reason(&mut guard, "decode_failed".into());
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
                         &mut guard,
@@ -5181,7 +4908,7 @@ fn dispatch_network_message_with_transport_peer(
             msg_kind,
             requested_blockdata,
         ) {
-            guard.last_drop_reason = Some("peer_inbound_rate_limited".into());
+            note_drop_reason(&mut guard, "peer_inbound_rate_limited".into());
             refresh_connected_peers_from_health(&mut guard);
             persist_peer_state_if_configured(&guard);
             return;
@@ -5197,7 +4924,7 @@ fn dispatch_network_message_with_transport_peer(
             msg_kind,
             requested_blockdata,
         ) {
-            guard.last_drop_reason = Some("transport_peer_inbound_rate_limited".into());
+            note_drop_reason(&mut guard, "transport_peer_inbound_rate_limited".into());
             refresh_connected_peers_from_health(&mut guard);
             persist_peer_state_if_configured(&guard);
             return;
@@ -5212,7 +4939,10 @@ fn dispatch_network_message_with_transport_peer(
         &msg,
     ) {
         if let Ok(mut guard) = inner.lock() {
-            guard.last_drop_reason = Some("direct_getblock_legacy_gossip_ingress_rejected".into());
+            note_drop_reason(
+                &mut guard,
+                "direct_getblock_legacy_gossip_ingress_rejected".into(),
+            );
         }
         return;
     }
@@ -5225,7 +4955,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_tx".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_tx".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5243,7 +4973,7 @@ fn dispatch_network_message_with_transport_peer(
                 if let Ok(mut guard) = inner.lock() {
                     guard.tx_inbound_received = guard.tx_inbound_received.saturating_add(1);
                     guard.tx_inbound_invalid = guard.tx_inbound_invalid.saturating_add(1);
-                    guard.last_drop_reason = Some("tx_message_too_large".into());
+                    note_drop_reason(&mut guard, "tx_message_too_large".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5262,7 +4992,7 @@ fn dispatch_network_message_with_transport_peer(
                 guard.tx_inbound_received = guard.tx_inbound_received.saturating_add(1);
                 if !admit_inbound_tx_rate(&mut guard, now_unix()) {
                     guard.tx_inbound_invalid = guard.tx_inbound_invalid.saturating_add(1);
-                    guard.last_drop_reason = Some("tx_inbound_rate_limited".into());
+                    note_drop_reason(&mut guard, "tx_inbound_rate_limited".into());
                     return;
                 }
                 if !mark_inbound_tx_seen(
@@ -5274,7 +5004,7 @@ fn dispatch_network_message_with_transport_peer(
                 ) {
                     guard.inbound_duplicates_suppressed += 1;
                     guard.tx_inbound_duplicate = guard.tx_inbound_duplicate.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_tx".into());
+                    note_drop_reason(&mut guard, "duplicate_tx".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5296,7 +5026,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5319,6 +5049,11 @@ fn dispatch_network_message_with_transport_peer(
                 guard.blocks_received = guard.blocks_received.saturating_add(1);
                 let now = now_unix();
                 if !inbound_block_recently_seen(&guard, &id, now)
+                    && !inbound_queue_admits_block(&mut guard, &block)
+                {
+                    return;
+                }
+                if !inbound_block_recently_seen(&guard, &id, now)
                     && !admit_inbound_unique_block(&mut guard, now)
                 {
                     return;
@@ -5333,7 +5068,7 @@ fn dispatch_network_message_with_transport_peer(
                     guard.inbound_duplicates_suppressed += 1;
                     guard.duplicate_blocks_received =
                         guard.duplicate_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_block".into());
+                    note_drop_reason(&mut guard, "duplicate_block".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5358,7 +5093,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_announce".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_announce".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5375,7 +5110,7 @@ fn dispatch_network_message_with_transport_peer(
             if !validate_block_announcement_hash(&hash) {
                 if let Ok(mut guard) = inner.lock() {
                     guard.invalid_blocks_received = guard.invalid_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("invalid_block_announce_hash".into());
+                    note_drop_reason(&mut guard, "invalid_block_announce_hash".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5395,7 +5130,7 @@ fn dispatch_network_message_with_transport_peer(
                     guard.inbound_duplicates_suppressed += 1;
                     guard.duplicate_blocks_received =
                         guard.duplicate_blocks_received.saturating_add(1);
-                    guard.last_drop_reason = Some("duplicate_block_announce".into());
+                    note_drop_reason(&mut guard, "duplicate_block_announce".into());
                     return;
                 }
                 guard.inbound_messages += 1;
@@ -5415,7 +5150,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_inv_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_inv_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5440,7 +5175,7 @@ fn dispatch_network_message_with_transport_peer(
                 guard.inbound_messages += 1;
                 guard.last_message_kind = Some("inv-block".into());
                 if oversized {
-                    guard.last_drop_reason = Some("inv_block_oversized_capped".into());
+                    note_drop_reason(&mut guard, "inv_block_oversized_capped".into());
                 }
                 for hash in capped_hashes {
                     let id = format!("block-inv:{}", hash);
@@ -5457,7 +5192,7 @@ fn dispatch_network_message_with_transport_peer(
                         continue;
                     }
                     if requested.len() >= MAX_INV_BLOCK_REQUEST_FANOUT {
-                        guard.last_drop_reason = Some("inv_block_request_fanout_capped".into());
+                        note_drop_reason(&mut guard, "inv_block_request_fanout_capped".into());
                         continue;
                     }
                     if mark_inbound_block_seen(
@@ -5483,9 +5218,19 @@ fn dispatch_network_message_with_transport_peer(
                         now_unix(),
                     );
                 }
-            }
-            if !requested.is_empty() {
-                let _ = inbound_tx.send(InboundEvent::BlockInventory { hashes: requested });
+                // Queue while still holding the lock, and undo the seen marks
+                // if the queue refuses the event: otherwise these hashes would
+                // stay known although the daemon never got the chance to
+                // request them.
+                if !requested.is_empty() {
+                    if let Err(InboundSendError::QueueFull) =
+                        inbound_tx.send(InboundEvent::BlockInventory {
+                            hashes: requested.clone(),
+                        })
+                    {
+                        unmark_refused_inventory(&mut guard, &requested);
+                    }
+                }
             }
         }
         NetworkMessage::GetHeaders {
@@ -5499,7 +5244,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5554,7 +5299,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5592,7 +5337,7 @@ fn dispatch_network_message_with_transport_peer(
                     {
                         guard.invalid_blocks_received =
                             guard.invalid_blocks_received.saturating_add(1);
-                        guard.last_drop_reason = Some("invalid_header_hash".into());
+                        note_drop_reason(&mut guard, "invalid_header_hash".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5635,7 +5380,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_tips".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_tips".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5685,7 +5430,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_tips".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_tips".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5732,7 +5477,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("protocol_sync_decode_failed".into());
+                        note_drop_reason(&mut guard, "protocol_sync_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5765,7 +5510,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("fast_sync_decode_failed".into());
+                        note_drop_reason(&mut guard, "fast_sync_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5798,7 +5543,7 @@ fn dispatch_network_message_with_transport_peer(
                 Err(error) => {
                     if let Ok(mut guard) = inner.lock() {
                         guard.inbound_decode_failed = guard.inbound_decode_failed.saturating_add(1);
-                        guard.last_drop_reason = Some("compact_relay_decode_failed".into());
+                        note_drop_reason(&mut guard, "compact_relay_decode_failed".into());
                         if let Some(peer) = source_peer {
                             score_peer_message_outcome(
                                 &mut guard,
@@ -5825,7 +5570,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_block_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_block_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5852,7 +5597,7 @@ fn dispatch_network_message_with_transport_peer(
                     .saturating_add(hashes.len() as u64);
                 guard.last_message_kind = Some("get-block-headers".into());
                 if oversized {
-                    guard.last_drop_reason = Some("get_block_headers_oversized_capped".into());
+                    note_drop_reason(&mut guard, "get_block_headers_oversized_capped".into());
                 }
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
@@ -5869,7 +5614,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_headers".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_headers".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5899,7 +5644,7 @@ fn dispatch_network_message_with_transport_peer(
                     .saturating_add(headers.len() as u64);
                 guard.last_message_kind = Some("block-headers".into());
                 if oversized {
-                    guard.last_drop_reason = Some("block_headers_oversized_capped".into());
+                    note_drop_reason(&mut guard, "block_headers_oversized_capped".into());
                 }
                 if let Some(peer) = source_peer {
                     score_peer_message_outcome(
@@ -5923,7 +5668,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_get_block".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_get_block".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -5946,6 +5691,16 @@ fn dispatch_network_message_with_transport_peer(
                         &mut guard,
                         peer,
                         PeerMessageOutcome::ValidRelay,
+                        now_unix(),
+                    );
+                }
+            }
+            if requested_peer_id.is_none() && validate_block_announcement_hash(&hash) {
+                // A broadcast request: any node may answer, and the answer can
+                // cross this node on its way back (#1757).
+                if let Ok(mut guard) = inner.lock() {
+                    guard.transit_getblocks.record(
+                        gossip_relay::TransitGetBlock::Hash(hash.clone()),
                         now_unix(),
                     );
                 }
@@ -5973,6 +5728,19 @@ fn dispatch_network_message_with_transport_peer(
                         .or_default() += 1;
                 }
                 let _ = inbound_tx.send(InboundEvent::GetBlock { hash, request_id });
+            } else if let (Some(request_id), Some(responder), Ok(mut guard)) =
+                (request_id, requested_peer_id, inner.lock())
+            {
+                // Addressed to another peer: its answer may come back through
+                // this node, which must then forward it (#1757).
+                guard.transit_getblocks.record(
+                    gossip_relay::TransitGetBlock::RequestId {
+                        request_id,
+                        hash,
+                        responder,
+                    },
+                    now_unix(),
+                );
             }
         }
         NetworkMessage::BlockData {
@@ -5984,7 +5752,7 @@ fn dispatch_network_message_with_transport_peer(
             if chain_id != expected_chain_id {
                 if let Ok(mut guard) = inner.lock() {
                     guard.inbound_chain_mismatch_dropped += 1;
-                    guard.last_drop_reason = Some("chain_mismatch_block_data".into());
+                    note_drop_reason(&mut guard, "chain_mismatch_block_data".into());
                     if let Some(peer) = source_peer {
                         score_peer_message_outcome(
                             &mut guard,
@@ -6008,11 +5776,42 @@ fn dispatch_network_message_with_transport_peer(
                     return;
                 }
                 let id = message_id_for_block(&block);
+                // The transit request this answer may belong to (#1757).
+                // A peer-addressed answer must be one the requester accepts:
+                // from the requested responder, with the requested hash.
+                let transit_key = match (&request_id, &request_hash) {
+                    (Some(request_id), Some(hash)) if hash == &block.hash => {
+                        source_peer.map(|responder| gossip_relay::TransitGetBlock::RequestId {
+                            request_id: request_id.clone(),
+                            hash: hash.clone(),
+                            responder: responder.to_string(),
+                        })
+                    }
+                    (Some(_), _) => None,
+                    (None, Some(hash)) if hash == &block.hash => {
+                        Some(gossip_relay::TransitGetBlock::Hash(hash.clone()))
+                    }
+                    _ => None,
+                }
+                // Only content bound to its hash may consume a transit
+                // request: a forged body would use up the single answer and
+                // block the genuine one.
+                .filter(|_| inbound_block_content_is_bound(&block, &chain_id));
                 // Set when this answer is delivered only because of a generic
                 // registration while the ordinary budget was exhausted.
                 let mut exempt_saturated_delivery = false;
                 if let Ok(mut guard) = inner.lock() {
                     guard.blocks_received = guard.blocks_received.saturating_add(1);
+                    // The queue bound applies to every block, solicited or
+                    // not, and is checked before a matching request is
+                    // marked completed, so a refused response leaves its
+                    // request open for a later copy.
+                    if !inbound_block_recently_seen(&guard, &id, now_unix())
+                        && !inbound_queue_admits_block(&mut guard, &block)
+                    {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
+                        return;
+                    }
                     let mut correlated_request = false;
                     if let Some(request_id) = request_id.as_ref() {
                         let correlation = classify_block_data_correlation(
@@ -6024,6 +5823,9 @@ fn dispatch_network_message_with_transport_peer(
                         );
                         if correlation != BlockDataCorrelation::Matches {
                             note_uncorrelated_block_data(&mut guard, correlation);
+                            if correlation == BlockDataCorrelation::UnknownRequest {
+                                note_transit_answer(&mut guard, transit_key.as_ref());
+                            }
                             return;
                         }
                         if let Some(outstanding) =
@@ -6061,6 +5863,7 @@ fn dispatch_network_message_with_transport_peer(
                         && !inbound_block_recently_seen(&guard, &id, now)
                         && !admit_inbound_unique_block(&mut guard, now)
                     {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
                         return;
                     }
                     if requested_generic {
@@ -6083,7 +5886,10 @@ fn dispatch_network_message_with_transport_peer(
                             guard.duplicate_blocks_received.saturating_add(1);
                         if !correlated_request {
                             guard.inbound_duplicates_suppressed += 1;
-                            guard.last_drop_reason = Some("duplicate_block_data".into());
+                            note_drop_reason(&mut guard, "duplicate_block_data".into());
+                            // Having the block ourselves does not mean the
+                            // requester downstream got it.
+                            note_transit_answer(&mut guard, transit_key.as_ref());
                             return;
                         }
                     }
@@ -6112,6 +5918,12 @@ fn dispatch_network_message_with_transport_peer(
                         block,
                     })
                     .is_ok();
+                if !delivered {
+                    // The admission check above raced with other senders.
+                    if let Ok(mut guard) = inner.lock() {
+                        note_transit_answer(&mut guard, transit_key.as_ref());
+                    }
+                }
                 if delivered && exempt_saturated_delivery {
                     if let Ok(mut guard) = inner.lock() {
                         guard.generic_getblock_exempt_saturated_deliveries_total = guard
@@ -6164,10 +5976,14 @@ fn dispatch_network_message_with_transport_peer(
             }
         }
         NetworkMessage::Reject { chain_id, .. } | NetworkMessage::Error { chain_id, .. } => {
-            if chain_id == expected_chain_id {
-                if let Ok(mut guard) = inner.lock() {
+            if let Ok(mut guard) = inner.lock() {
+                if chain_id == expected_chain_id {
                     guard.inbound_messages += 1;
                     guard.last_message_kind = Some("peer-reject-or-error".into());
+                } else {
+                    // Still ignored, but counted like every other kind's
+                    // chain mismatch (no peer scoring change).
+                    guard.inbound_chain_mismatch_dropped += 1;
                 }
             }
         }
@@ -6178,7 +5994,7 @@ fn fake_swarm_bootstrap_events(
     local_peer_id: PeerId,
     cfg: &Libp2pConfig,
     inner: &Arc<Mutex<InnerState>>,
-    inbound_tx: &mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: &InboundSender,
 ) {
     note_swarm_event(inner, format!("swarm-created:{}", local_peer_id));
     let _ = inbound_tx.send(InboundEvent::PeerConnected(format!(
@@ -6203,7 +6019,7 @@ async fn run_libp2p_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     mut outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     fake_swarm_bootstrap_events(local_peer_id, &cfg, &inner, &inbound_tx);
     let mut outbound_queue = OutboundPriorityQueue::default();
@@ -6903,10 +6719,27 @@ fn observe_sole_bootstrap_sync_failure(
 /// P2P accounting falls back to the forwarding neighbour, so rate limits and
 /// penalties for an injected message landed on honest forwarders instead of
 /// its origin.
-fn pulsedag_gossipsub_config() -> gossipsub::Config {
+/// Largest gossipsub message the node sends or accepts. It must hold the
+/// wire form of any consensus-valid block (`MAX_BLOCK_WIRE_JSON_BYTES`, #1683)
+/// inside a `NewBlock` or `BlockData` envelope, plus gossipsub framing (source,
+/// sequence number, signature, key, topic). The libp2p default of 64 KiB
+/// could not carry blocks above roughly 105 typical transactions.
+pub const MAX_GOSSIP_MESSAGE_BYTES: usize =
+    pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES + 64 * 1024;
+const _: () =
+    assert!(MAX_GOSSIP_MESSAGE_BYTES > pulsedag_core::block_size::MAX_BLOCK_WIRE_JSON_BYTES);
+
+/// The production gossipsub configuration (also used by integration tests).
+pub fn pulsedag_gossipsub_config() -> gossipsub::Config {
     let mut builder = gossipsub::ConfigBuilder::default();
     builder.validation_mode(ValidationMode::Strict);
-    builder.build().unwrap_or_default()
+    // Hold every message until this node has dispatched it, so a message it
+    // sheds or drops is not forwarded to its other peers (#1757).
+    builder.validate_messages();
+    builder.max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES);
+    builder
+        .build()
+        .expect("PulseDAG gossipsub configuration is valid")
 }
 
 async fn run_libp2p_real_runtime(
@@ -6915,7 +6748,7 @@ async fn run_libp2p_real_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     mut outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     let gossip = match gossipsub::Behaviour::new(
         MessageAuthenticity::Signed(local_key.clone()),
@@ -7654,12 +7487,13 @@ async fn run_libp2p_real_runtime(
                             );
                         }
                     }
-                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) => {
+                    SwarmEvent::Behaviour(PulseBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })) => {
                         // Keep two identities distinct: message.source is the original author used
                         // for anti-spam/reputation accounting, while propagation_source is the
                         // authenticated direct neighbour used for Protocol-v2 session authorization.
                         let source_peer = message.source.as_ref().map(|peer| peer.to_string());
                         let transport_peer = propagation_source.to_string();
+                        let marks = GossipDispatchMarks::take(&inner);
                         dispatch_network_message_with_transport_peer(
                             &cfg.chain_id,
                             &message.data,
@@ -7667,6 +7501,13 @@ async fn run_libp2p_real_runtime(
                             Some(transport_peer.as_str()),
                             &inner,
                             &inbound_tx,
+                        );
+                        // Every held message must be reported, or gossipsub keeps it.
+                        let acceptance = marks.relay_verdict(&inner);
+                        let _ = swarm.behaviour_mut().gossipsub.report_message_validation_result(
+                            &message_id,
+                            &propagation_source,
+                            acceptance,
                         );
                     }
                     SwarmEvent::Behaviour(PulseBehaviourEvent::Ping(event)) => {
@@ -8117,7 +7958,7 @@ async fn run_libp2p_skeleton_runtime(
     topics: Vec<gossipsub::IdentTopic>,
     inner: Arc<Mutex<InnerState>>,
     outbound_rx: mpsc::UnboundedReceiver<OutboundMessage>,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: InboundSender,
 ) {
     run_libp2p_runtime(cfg, local_peer_id, topics, inner, outbound_rx, inbound_tx).await;
 }
@@ -8453,11 +8294,11 @@ impl P2pHandle for Libp2pHandle {
                 .map_err(|_| PulseError::Internal("p2p lock poisoned".into()))?;
             let tx_id = message_id_for_tx(tx);
             if !should_relay_outbound_tx(&mut inner, &tx_id, now_unix()) {
-                inner.last_drop_reason = Some("duplicate_tx_outbound".into());
+                note_drop_reason(&mut inner, "duplicate_tx_outbound".into());
                 return Ok(());
             }
             if !admit_tx_relay_under_budget(&mut inner, &tx_id, tx.fee, now_unix()) {
-                inner.last_drop_reason = Some("tx_budget_suppressed".into());
+                note_drop_reason(&mut inner, "tx_budget_suppressed".into());
                 return Ok(());
             }
             if queue_backpressure_reject(&mut inner, "outbound_queue_backpressure_tx") {
@@ -8491,7 +8332,7 @@ impl P2pHandle for Libp2pHandle {
                 relay_now.saturating_sub(last_seen) <= BLOCK_OUTBOUND_DEDUP_WINDOW_SECS
             });
             if !should_relay_outbound_block(&mut inner, &block_id, relay_now) {
-                inner.last_drop_reason = Some("duplicate_block_outbound".into());
+                note_drop_reason(&mut inner, "duplicate_block_outbound".into());
                 return Ok(());
             }
 
@@ -8876,6 +8717,12 @@ impl P2pHandle for Libp2pHandle {
             bootnode_inbound_peers_counted,
         ) = connectivity_accounting_diagnostics(&mut inner);
         Ok(P2pStatus {
+            inbound_queue: inner
+                .inbound_queue_account
+                .as_ref()
+                .map(|account| account.status())
+                .unwrap_or_default(),
+            inbound_oversized_rejected_total: inner.inbound_oversized_rejected_total,
             chain_id: inner.chain_id.clone(),
             mode: inner.mode.clone(),
             peer_id: inner.peer_id.clone(),
@@ -9125,6 +8972,9 @@ impl P2pHandle for Libp2pHandle {
             duplicate_correlated_response_total: inner.duplicate_correlated_response_total,
             unknown_request_response_total: inner.unknown_request_response_total,
             inbound_unique_block_budget_shed_total: inner.inbound_unique_block_budget_shed_total,
+            gossip_relay_withheld_total: inner.gossip_relay_withheld_total,
+            gossip_relay_transit_answers_forwarded_total: inner
+                .gossip_relay_transit_answers_forwarded_total,
             generic_getblock_registrations_committed_total: inner
                 .generic_getblock_registrations_committed_total,
             generic_getblock_registrations_consumed_total: inner
@@ -9161,6 +9011,238 @@ mod tests {
     #![allow(clippy::field_reassign_with_default)]
 
     use super::*;
+
+    fn rejected_observation() -> crate::fuzz_dispatch::DispatchObservation {
+        let known: HashSet<String> = ["a".repeat(64), "b".repeat(64)].into_iter().collect();
+        let seen: HashSet<String> = ["block:x".to_string()].into_iter().collect();
+        crate::fuzz_dispatch::DispatchObservation {
+            decode_failed: false,
+            chain_rejected: true,
+            events: 0,
+            queued_events_after: 0,
+            queued_weight_after: 0,
+            queued_events_drained: 0,
+            queued_weight_drained: 0,
+            known_blocks_before: known.clone(),
+            known_blocks_after: known,
+            seen_ids_before: seen.clone(),
+            seen_ids_after: seen,
+        }
+    }
+
+    #[test]
+    fn dispatch_positive_controls_reach_their_handlers_on_a_fresh_state() {
+        use crate::fuzz_dispatch::{check_invariants, seed_messages, DispatchHarness};
+        const CHAIN: &str = "pulsedag-dispatch-test";
+        let seeds = seed_messages(CHAIN);
+        let kind = |seed: &Vec<u8>| -> String {
+            serde_json::from_slice::<serde_json::Value>(seed).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // Accepted same-chain messages must reach the daemon (one event) and
+        // record their identity, each on a fresh state. An all-drop
+        // regression in dispatch fails here.
+        // (kind, known blocks added, seen ids added) as dispatched today.
+        let expected: [(&str, usize, usize); 13] = [
+            ("NewBlock", 1, 1),
+            ("Block", 1, 1),
+            ("BlockAnnounce", 0, 1),
+            ("NewBlockHash", 0, 1),
+            ("InvBlock", 2, 2),
+            ("GetTips", 0, 0),
+            ("Tips", 0, 0),
+            ("GetBlockHeaders", 0, 0),
+            ("GetHeaders", 0, 0),
+            ("GetBlock", 0, 0),
+            ("Headers", 1, 0),
+            ("BlockHeaders", 0, 0),
+            ("NewTransaction", 0, 1),
+        ];
+        let mut checked = 0;
+        for seed in &seeds {
+            let name = kind(seed);
+            let Some(&(_, known_added, seen_added)) =
+                expected.iter().find(|(kind, _, _)| *kind == name)
+            else {
+                continue;
+            };
+            let observation =
+                DispatchHarness::default().dispatch(CHAIN, seed, Some("peerA"), Some("peerA"));
+            check_invariants(&observation);
+            assert!(
+                !observation.decode_failed && !observation.chain_rejected,
+                "{name}"
+            );
+            assert_eq!(observation.events, 1, "{name} did not reach the daemon");
+            assert_eq!(
+                observation.known_blocks_after.len() - observation.known_blocks_before.len(),
+                known_added,
+                "{name} known blocks"
+            );
+            assert_eq!(
+                observation.seen_ids_after.len() - observation.seen_ids_before.len(),
+                seen_added,
+                "{name} seen ids"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 13);
+    }
+
+    #[test]
+    fn dispatch_checks_accept_an_untouched_rejection() {
+        crate::fuzz_dispatch::check_foreign_chain(&rejected_observation());
+    }
+
+    #[test]
+    #[should_panic(expected = "a rejected message changed known blocks")]
+    fn dispatch_checks_catch_an_added_known_block_on_rejection() {
+        let mut observation = rejected_observation();
+        // A superset passes the subset rule, so only the exact-set rule for
+        // rejected messages catches it.
+        observation.known_blocks_after.insert("c".repeat(64));
+        crate::fuzz_dispatch::check_invariants(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "dispatch removed or replaced known blocks")]
+    fn dispatch_checks_catch_a_known_block_swap_with_equal_count() {
+        let mut observation = rejected_observation();
+        observation.chain_rejected = false;
+        observation.known_blocks_after = ["a".repeat(64), "z".repeat(64)].into_iter().collect();
+        assert_eq!(
+            observation.known_blocks_after.len(),
+            observation.known_blocks_before.len()
+        );
+        crate::fuzz_dispatch::check_invariants(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "a rejected message changed seen message ids")]
+    fn dispatch_checks_catch_a_same_size_seen_id_replacement_on_foreign_chain() {
+        let mut observation = rejected_observation();
+        observation.seen_ids_after = ["block:y".to_string()].into_iter().collect();
+        crate::fuzz_dispatch::check_foreign_chain(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "queue accounting not released after draining")]
+    fn dispatch_checks_catch_unreleased_queue_accounting() {
+        let mut observation = rejected_observation();
+        observation.queued_weight_drained = 1;
+        crate::fuzz_dispatch::check_invariants(&observation);
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to decode instead of being rejected for its chain")]
+    fn dispatch_checks_distinguish_decode_failure_from_chain_rejection() {
+        let mut observation = rejected_observation();
+        observation.decode_failed = true;
+        observation.chain_rejected = false;
+        crate::fuzz_dispatch::check_foreign_chain(&observation);
+    }
+
+    #[test]
+    fn dispatch_invariants_hold_for_mutated_and_random_wire_messages() {
+        use crate::fuzz_dispatch::{
+            check_foreign_chain, check_invariants, seed_messages, DispatchHarness,
+        };
+        const CHAIN: &str = "pulsedag-dispatch-test";
+        let peers = [Some("peerA"), Some("peerB"), None];
+        let seeds = seed_messages(CHAIN);
+        assert_eq!(
+            seeds.len(),
+            17,
+            "one seed per inbound kind plus BlockData variants"
+        );
+        let mut rng: u64 = 0x1622_d15b_a7c4_0001;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut harness = DispatchHarness::default();
+        let (mut decoded, mut failed) = (0usize, 0usize);
+        // Every seed must decode and pass the invariants as is.
+        let (mut seeds_with_events, mut seeds_adding_identity) = (0, 0);
+        for seed in &seeds {
+            let observation = harness.dispatch(CHAIN, seed, Some("peerA"), Some("peerA"));
+            check_invariants(&observation);
+            assert!(!observation.decode_failed, "seed failed to decode");
+            assert!(
+                !observation.chain_rejected,
+                "own-chain seed rejected for its chain"
+            );
+            seeds_with_events += observation.events;
+            if observation.known_blocks_after != observation.known_blocks_before
+                || observation.seen_ids_after != observation.seen_ids_before
+            {
+                seeds_adding_identity += 1;
+            }
+            // The same message for another chain is ignored entirely.
+            let foreign = String::from_utf8(seed.clone())
+                .unwrap()
+                .replace(CHAIN, "pulsedag-other-chain");
+            let mut fresh = DispatchHarness::default();
+            check_foreign_chain(&fresh.dispatch(
+                CHAIN,
+                foreign.as_bytes(),
+                Some("peerA"),
+                Some("peerA"),
+            ));
+        }
+        // Positive controls: accepted messages do reach the daemon and do
+        // change identity state, so the rejection checks are not vacuous.
+        assert!(
+            seeds_with_events >= 10,
+            "only {seeds_with_events} seeds emitted events"
+        );
+        assert!(
+            seeds_adding_identity >= 4,
+            "only {seeds_adding_identity} seeds changed identity state"
+        );
+        for round in 0..6000u64 {
+            let mut bytes = if round % 5 == 0 {
+                (0..(next() % 512) as usize)
+                    .map(|_| next() as u8)
+                    .collect::<Vec<u8>>()
+            } else {
+                seeds[(next() % seeds.len() as u64) as usize].clone()
+            };
+            match next() % 4 {
+                0 if !bytes.is_empty() => {
+                    let cut = (next() % bytes.len() as u64) as usize;
+                    bytes.truncate(cut);
+                }
+                1 => {
+                    for _ in 0..(1 + next() % 8) {
+                        if !bytes.is_empty() {
+                            let at = (next() % bytes.len() as u64) as usize;
+                            bytes[at] = next() as u8;
+                        }
+                    }
+                }
+                2 => bytes.extend((0..(next() % 64)).map(|_| next() as u8)),
+                _ => {}
+            }
+            let source = peers[(next() % 3) as usize];
+            let transport = peers[(next() % 3) as usize];
+            let observation = harness.dispatch(CHAIN, &bytes, source, transport);
+            check_invariants(&observation);
+            if observation.decode_failed {
+                failed += 1;
+            } else {
+                decoded += 1;
+            }
+        }
+        assert!(
+            decoded > 100 && failed > 100,
+            "decoded={decoded} failed={failed}"
+        );
+    }
 
     fn peers_for_bucket(bucket: usize, count: usize) -> Vec<String> {
         let mut peers = Vec::new();
@@ -9593,7 +9675,7 @@ mod tests {
     #[test]
     fn chain_id_mismatch_drops_inbound_tx() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "wrongnet".into(),
             transaction: sample_tx("tx-wrong-chain"),
@@ -9611,7 +9693,7 @@ mod tests {
     #[test]
     fn oversized_inbound_tx_message_is_rejected() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let mut tx = sample_tx("tx-too-large");
         tx.outputs.push(pulsedag_core::types::TxOutput {
             address: "a".repeat(MAX_TX_MESSAGE_BYTES),
@@ -9627,11 +9709,14 @@ mod tests {
 
         assert!(inbound_rx.try_recv().is_err());
         let guard = inner.lock().unwrap();
-        assert_eq!(guard.tx_inbound_received, 1);
-        assert_eq!(guard.tx_inbound_invalid, 1);
+        // Refused before decoding: a transaction message may not exceed the
+        // non-block limit, which equals MAX_TX_MESSAGE_BYTES.
+        assert_eq!(MAX_TX_MESSAGE_BYTES, MAX_NON_BLOCK_MESSAGE_BYTES);
+        assert_eq!(guard.inbound_oversized_rejected_total, 1);
+        assert_eq!(guard.tx_inbound_received, 0);
         assert_eq!(
             guard.last_drop_reason.as_deref(),
-            Some("tx_message_too_large")
+            Some("oversized_for_message_kind")
         );
     }
 
@@ -9653,7 +9738,7 @@ mod tests {
     #[test]
     fn duplicate_tx_announcements_are_suppressed() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("tx-dup-announcement");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -11503,7 +11588,7 @@ mod inventory_tests {
             peer_id: "target-peer".into(),
             ..InnerState::default()
         }));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let request = NetworkMessage::GetHeaders {
             chain_id: "testnet".into(),
             locator: vec!["common".into()],
@@ -11557,7 +11642,7 @@ mod inventory_tests {
             peer_id: "requesting-peer".into(),
             ..InnerState::default()
         }));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("unused-hash");
         let hash = protocol_block_hash(&block.header, "testnet").expect("header hash");
         let response = NetworkMessage::Headers {
@@ -11629,7 +11714,7 @@ mod inventory_tests {
     #[test]
     fn same_block_from_two_peers_is_accepted_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("dedupe-block");
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: "testnet".into(),
@@ -11655,6 +11740,72 @@ mod inventory_tests {
         assert_eq!(entry.peer_source.as_deref(), Some("peer-a"));
     }
 
+    #[test]
+    fn block_refused_by_a_full_inbound_queue_is_not_recorded_as_seen() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let block = sample_block("queue-full-block");
+        let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
+            chain_id: "testnet".into(),
+            block: block.clone(),
+        })
+        .unwrap();
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(
+                guard.last_drop_reason.as_deref(),
+                Some("inbound_queue_full")
+            );
+            assert!(!guard
+                .inbound_seen_cache
+                .contains_key("block:queue-full-block"));
+            assert_eq!(guard.inbound_unique_block_window_count, 0);
+            assert_eq!(inbound_tx.account().status().shed_events_total, 1);
+        }
+
+        // Once the node drains the queue, a later copy is delivered.
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-b"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { block: received, .. }) if received.hash == block.hash
+        ));
+        let status = inbound_tx.account().status();
+        assert_eq!((status.queued_events, status.queued_weight), (0, 0));
+    }
+
+    #[test]
+    fn oversized_non_block_message_is_refused_before_decoding_and_scored() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        // Not valid JSON past the tag: it would fail to decode, so a
+        // decode-failure count of 0 shows the bytes were never decoded.
+        let mut wire = br#"{"type":"GetTips""#.to_vec();
+        wire.resize(MAX_NON_BLOCK_MESSAGE_BYTES + 1, b'x');
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+
+        assert!(inbound_rx.try_recv().is_err());
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.inbound_oversized_rejected_total, 1);
+        assert_eq!(guard.inbound_decode_failed, 0);
+        assert_eq!(
+            guard.last_drop_reason.as_deref(),
+            Some("oversized_for_message_kind")
+        );
+        assert!(guard.peer_book.contains_key("peer-a"));
+    }
+
     /// Pin the budget window so a wall-clock second boundary during the test
     /// cannot reset it: `now - u64::MAX` saturates to 0.
     fn pin_unique_block_window(inner: &Arc<Mutex<InnerState>>, used: usize) {
@@ -11671,11 +11822,412 @@ mod inventory_tests {
         .expect("serialize block")
     }
 
+    fn relay_verdict_for(
+        inner: &Arc<Mutex<InnerState>>,
+        inbound_tx: &InboundSender,
+        wire: &[u8],
+        peer: &str,
+    ) -> gossipsub::MessageAcceptance {
+        let marks = GossipDispatchMarks::take(inner);
+        dispatch_network_message("testnet", wire, Some(peer), inner, inbound_tx);
+        marks.relay_verdict(inner)
+    }
+
+    fn accepted(verdict: gossipsub::MessageAcceptance) -> bool {
+        matches!(verdict, gossipsub::MessageAcceptance::Accept)
+    }
+
+    fn get_block_wire(hash: &str, request_id: Option<&str>, to: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::GetBlock {
+            chain_id: "testnet".into(),
+            hash: hash.into(),
+            request_id: request_id.map(str::to_string),
+            requesting_peer_id: None,
+            requested_peer_id: to.map(str::to_string),
+            request_kind: Some("generic".into()),
+        })
+        .expect("serialize get block")
+    }
+
+    /// A block whose hash and transaction bodies are bound to its content.
+    fn bound_block(tag: u64, transactions: Vec<Transaction>) -> Block {
+        let header = pulsedag_core::types::BlockHeader {
+            version: 1,
+            parents: vec!["11".repeat(32)],
+            timestamp: 1_700_000_000 + tag,
+            difficulty: 1,
+            nonce: tag,
+            merkle_root: compute_merkle_root(&transactions),
+            state_root: "22".repeat(32),
+            blue_score: 1,
+            height: 1,
+        };
+        Block {
+            hash: protocol_block_hash(&header, "testnet").expect("protocol hash"),
+            header,
+            transactions,
+        }
+    }
+
+    fn bound_tx(fee: u64) -> Transaction {
+        let mut tx = sample_tx("");
+        tx.fee = fee;
+        tx.txid = compute_txid(&tx);
+        tx
+    }
+
+    fn block_data_wire(block: &Block, request_id: Option<&str>) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(block.clone()),
+            request_id: request_id.map(str::to_string),
+            request_hash: Some(block.hash.clone()),
+        })
+        .expect("serialize block data")
+    }
+
+    #[test]
+    fn gossipsub_holds_messages_until_dispatch_reports_them() {
+        assert!(pulsedag_gossipsub_config().validate_messages());
+    }
+
+    #[test]
+    fn gossip_relay_forwards_kept_blocks_and_withholds_shed_ones() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().last_drop_reason = Some("older".into());
+
+        let kept = new_block_wire(&sample_block("relay-kept"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &kept,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_ok());
+        // Telemetry keeps the last real drop reason across a kept message.
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("older")
+        );
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let shed = new_block_wire(&sample_block("relay-shed"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &shed,
+            "peer-a"
+        )));
+        assert!(inbound_rx.try_recv().is_err());
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // Undecodable input is dropped and never forwarded either.
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            b"not json",
+            "peer-a"
+        )));
+        assert_eq!(inner.lock().unwrap().gossip_relay_withheld_total, 2);
+    }
+
+    fn plain_tx(txid: &str) -> Transaction {
+        Transaction {
+            txid: txid.into(),
+            version: 1,
+            inputs: vec![],
+            outputs: vec![],
+            fee: 10,
+            nonce: 1,
+        }
+    }
+
+    fn new_tx_wire(txid: &str) -> Vec<u8> {
+        serde_json::to_vec(&NetworkMessage::NewTransaction {
+            chain_id: "testnet".into(),
+            transaction: plain_tx(txid),
+        })
+        .expect("serialize tx")
+    }
+
+    #[test]
+    fn a_drop_recorded_by_another_task_does_not_withhold_a_kept_message() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let marks = GossipDispatchMarks::take(&inner);
+        dispatch_network_message(
+            "testnet",
+            &new_block_wire(&sample_block("kept-while-broadcasting")),
+            Some("peer-a"),
+            &inner,
+            &inbound_tx,
+        );
+        // An outbound broadcast on another thread records its own drop while
+        // this message is between dispatch and verdict (Codex review).
+        let other = Arc::clone(&inner);
+        std::thread::spawn(move || {
+            note_drop_reason(
+                &mut other.lock().unwrap(),
+                "duplicate_block_outbound".into(),
+            );
+        })
+        .join()
+        .unwrap();
+        assert!(accepted(marks.relay_verdict(&inner)));
+    }
+
+    #[test]
+    fn a_message_refused_at_a_full_inbound_queue_is_not_forwarded() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let kept = new_tx_wire("tx-kept");
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &kept,
+            "peer-a"
+        )));
+        let mut filled = 0;
+        while inbound_tx
+            .send(InboundEvent::Transaction(plain_tx(&format!(
+                "fill-{filled}"
+            ))))
+            .is_ok()
+        {
+            filled += 1;
+            assert!(filled < 1_000_000, "inbound queue never filled");
+        }
+        let shed = new_tx_wire("tx-shed");
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &shed,
+            "peer-a"
+        )));
+    }
+
+    #[test]
+    fn a_dropped_answer_to_a_transit_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        // n1 asks the holder for P; the request crosses this node.
+        let parent = bound_block(1, vec![bound_tx(3)]);
+        let request = get_block_wire(&parent.hash, Some("req-1"), Some("holder"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        // Saturated: this node sheds blocks, and the answer is not its own.
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        // A forged body with genuine transaction IDs passes the shape check
+        // but must not use up the single answer.
+        let mut forged = parent.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "holder"
+        )));
+        // Another genuine block for the same request ID cannot use it either.
+        let other = block_data_wire(&bound_block(2, vec![]), Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &other,
+            "holder"
+        )));
+        // Nor can answers the requester would reject: from another responder,
+        // or without the requested hash in the envelope.
+        let wrong_responder = block_data_wire(&parent, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &wrong_responder,
+            "intruder"
+        )));
+        let no_request_hash = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(parent.clone()),
+            request_id: Some("req-1".into()),
+            request_hash: None,
+        })
+        .expect("serialize block data");
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &no_request_hash,
+            "holder"
+        )));
+
+        let answer = block_data_wire(&parent, Some("req-1"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("uncorrelated_block_data_response")
+        );
+        // One answer per request: a later copy is withheld.
+        let copy = block_data_wire(&parent, Some("req-1"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+        // An answer to a request nobody sent through here is withheld.
+        let stray = block_data_wire(&bound_block(3, vec![]), Some("never-seen"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &stray,
+            "holder"
+        )));
+        let guard = inner.lock().unwrap();
+        assert_eq!(guard.gossip_relay_transit_answers_forwarded_total, 1);
+        assert_eq!(guard.gossip_relay_withheld_total, 6);
+    }
+
+    #[test]
+    fn an_answer_for_a_block_this_node_already_has_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "relay".into();
+        pin_unique_block_window(&inner, 0);
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let wanted = bound_block(6, vec![bound_tx(7)]);
+        let announced = new_block_wire(&wanted);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &announced,
+            "peer-a"
+        )));
+        let request = get_block_wire(&wanted.hash, None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("duplicate_block_data")
+        );
+        let copy = block_data_wire(&wanted, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+    }
+
+    #[test]
+    fn a_shed_answer_to_a_broadcast_request_is_forwarded_once() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+
+        let wanted = bound_block(4, vec![bound_tx(5)]);
+        let request = get_block_wire(&wanted.hash, None, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let mut forged = wanted.clone();
+        forged.transactions[0].fee += 1;
+        let forged = block_data_wire(&forged, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &forged,
+            "peer-x"
+        )));
+
+        let answer = block_data_wire(&wanted, None);
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+        assert_eq!(
+            inner.lock().unwrap().last_drop_reason.as_deref(),
+            Some("inbound_unique_block_budget_exhausted")
+        );
+        // A later copy, and unrequested generic BlockData, are withheld.
+        let copy = block_data_wire(&wanted, None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &copy,
+            "peer-b"
+        )));
+        let unrequested = block_data_wire(&bound_block(5, vec![]), None);
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &unrequested,
+            "peer-b"
+        )));
+    }
+
+    #[test]
+    fn a_request_addressed_to_this_node_opens_no_transit_answer() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().peer_id = "victim".into();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
+        let mine = bound_block(6, vec![]);
+        let request = get_block_wire(&mine.hash, Some("req-mine"), Some("victim"));
+        assert!(accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &request,
+            "n1"
+        )));
+        pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
+        let answer = block_data_wire(&mine, Some("req-mine"));
+        assert!(!accepted(relay_verdict_for(
+            &inner,
+            &inbound_tx,
+            &answer,
+            "holder"
+        )));
+    }
+
     #[test]
     fn unique_block_budget_caps_trivial_difficulty_flood_across_peers() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let extra = 5;
         for i in 0..INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW + extra {
             // Distinct blocks declaring a trivial difficulty: P2P cannot tell
@@ -11740,7 +12292,7 @@ mod inventory_tests {
             transactions: vec![],
         };
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: chain_id.into(),
             block: block.clone(),
@@ -11765,10 +12317,16 @@ mod inventory_tests {
     }
 
     #[test]
+    fn gossipsub_message_limit_holds_any_consensus_valid_block() {
+        let config = pulsedag_gossipsub_config();
+        assert_eq!(config.max_transmit_size(), MAX_GOSSIP_MESSAGE_BYTES);
+    }
+
+    #[test]
     fn unique_block_budget_does_not_spend_on_duplicates() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, 0);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = sample_block("budget-dup");
         let wire = new_block_wire(&block);
 
@@ -11790,7 +12348,7 @@ mod inventory_tests {
     fn shed_block_is_delivered_after_window_reset() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = new_block_wire(&sample_block("budget-retry"));
 
         dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
@@ -11815,6 +12373,87 @@ mod inventory_tests {
     }
 
     #[test]
+    fn correlated_response_refused_by_a_full_queue_leaves_its_request_open() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        inner.lock().unwrap().outstanding_getblock_requests.insert(
+            "req-full".into(),
+            OutstandingGetBlockRequest {
+                request_id: "req-full".into(),
+                target_peer_id: "peer-a".into(),
+                block_hash: "full-queue-block".into(),
+                completed: false,
+            },
+        );
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let wire = serde_json::to_vec(&NetworkMessage::BlockData {
+            chain_id: "testnet".into(),
+            block: Some(sample_block("full-queue-block")),
+            request_id: Some("req-full".into()),
+            request_hash: Some("full-queue-block".into()),
+        })
+        .expect("serialize block data");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(!inner.lock().unwrap().outstanding_getblock_requests["req-full"].completed);
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        assert!(matches!(
+            inbound_rx.try_recv(),
+            Ok(InboundEvent::Block { .. })
+        ));
+        let guard = inner.lock().unwrap();
+        assert!(guard.outstanding_getblock_requests["req-full"].completed);
+        assert_eq!(guard.getblock_responses_correlated_total, 1);
+        assert_eq!(guard.duplicate_correlated_response_total, 0);
+    }
+
+    #[test]
+    fn inventory_refused_by_a_full_queue_stays_requestable() {
+        let inner = Arc::new(Mutex::new(InnerState::default()));
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
+        inner.lock().unwrap().inbound_queue_account = Some(Arc::clone(inbound_tx.account()));
+        for i in 0..MAX_INBOUND_QUEUED_EVENTS {
+            inbound_tx
+                .send(InboundEvent::BlockAnnouncement {
+                    hash: format!("filler-{i}"),
+                })
+                .unwrap();
+        }
+        let hash = "ab".repeat(32);
+        let wire = serde_json::to_vec(&NetworkMessage::InvBlock {
+            chain_id: "testnet".into(),
+            hashes: vec![hash.clone()],
+        })
+        .expect("serialize inv");
+
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        {
+            let guard = inner.lock().unwrap();
+            assert!(!guard.known_block_hashes.contains(&hash));
+            assert_eq!(guard.inv_hashes_requested, 0);
+        }
+
+        while inbound_rx.try_recv().is_ok() {}
+        dispatch_network_message("testnet", &wire, Some("peer-a"), &inner, &inbound_tx);
+        match inbound_rx.try_recv() {
+            Ok(InboundEvent::BlockInventory { hashes }) => assert_eq!(hashes, vec![hash.clone()]),
+            other => panic!("expected the inventory once the queue drained, got {other:?}"),
+        }
+        let guard = inner.lock().unwrap();
+        assert!(guard.known_block_hashes.contains(&hash));
+        assert_eq!(guard.inv_hashes_requested, 1);
+    }
+
+    #[test]
     fn correlated_recovery_response_is_delivered_under_saturation_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
@@ -11827,7 +12466,7 @@ mod inventory_tests {
                 completed: false,
             },
         );
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::BlockData {
             chain_id: "testnet".into(),
             block: Some(sample_block("recover-block")),
@@ -11888,7 +12527,7 @@ mod inventory_tests {
             let inner = Arc::new(Mutex::new(InnerState::default()));
             pin_unique_block_window(&inner, 0);
             insert_outstanding_request(&inner, "req-race", "race-response");
-            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
             let barrier = std::sync::Barrier::new(THREADS);
 
             std::thread::scope(|scope| {
@@ -11971,7 +12610,7 @@ mod inventory_tests {
     }
 
     fn dispatch_generic(inner: &Arc<Mutex<InnerState>>, block: &Block) -> Option<Block> {
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             &generic_block_data_wire(block),
@@ -12244,7 +12883,7 @@ mod inventory_tests {
         handle
             .request_block_for_dependency(&block.hash)
             .expect("send");
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = crate::inbound_channel();
         drop(inbound_rx);
         dispatch_network_message(
             "testnet",
@@ -12835,7 +13474,7 @@ mod inventory_tests {
         for request_hash in [None, Some("budget-blockdata".to_string())] {
             let inner = Arc::new(Mutex::new(InnerState::default()));
             pin_unique_block_window(&inner, INBOUND_UNIQUE_BLOCK_MAX_PER_WINDOW);
-            let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+            let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
             let wire = serde_json::to_vec(&NetworkMessage::BlockData {
                 chain_id: "testnet".into(),
                 block: Some(sample_block("budget-blockdata")),
@@ -12858,7 +13497,7 @@ mod inventory_tests {
     #[test]
     fn forwarded_block_event_uses_authenticated_transport_peer_for_recovery() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let mut block = sample_block("forwarded-block");
         block.hash = protocol_block_hash(&block.header, "testnet").expect("block hash");
         let wire = serde_json::to_vec(&NetworkMessage::NewBlock {
@@ -12894,7 +13533,7 @@ mod inventory_tests {
     #[test]
     fn same_tx_from_two_peers_is_accepted_once() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("dedupe-tx");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -12937,7 +13576,7 @@ mod inventory_tests {
     #[test]
     fn inventory_requests_only_unknown_hashes() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         {
             let mut guard = inner.lock().unwrap();
             guard.known_block_hashes.insert("known-block".into());
@@ -12968,7 +13607,7 @@ mod inventory_tests {
     #[test]
     fn inventory_request_fanout_is_capped() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let hashes = (0..MAX_INV_BLOCK_REQUEST_FANOUT + 10)
             .map(|idx| format!("inv-{idx}"))
             .collect::<Vec<_>>();
@@ -12996,7 +13635,7 @@ mod inventory_tests {
     #[test]
     fn peer_score_decreases_on_invalid_message() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(
             "testnet",
@@ -13016,7 +13655,7 @@ mod inventory_tests {
     #[test]
     fn peer_score_recovers_after_good_behavior() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             b"not-json",
@@ -13055,7 +13694,7 @@ mod inventory_tests {
     #[test]
     fn repeated_chain_id_mismatch_suppresses_peer() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "wrongnet".into(),
             transaction: Transaction {
@@ -13191,7 +13830,7 @@ mod inventory_tests {
     #[test]
     fn per_peer_inbound_message_budget_rate_limits_noisy_peer() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::GetTips {
@@ -13217,7 +13856,7 @@ mod inventory_tests {
     #[test]
     fn duplicate_block_announcement_is_ignored() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::NewBlockHash {
             chain_id: "testnet".into(),
             hash: "block-x".into(),
@@ -13237,7 +13876,7 @@ mod inventory_tests {
     #[test]
     fn unknown_block_announcement_can_be_observed_for_get_block_flow() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::BlockAnnounce {
             chain_id: "testnet".into(),
             hash: "unknown-block".into(),
@@ -13271,7 +13910,7 @@ mod inventory_tests {
         };
 
         let new_block_inner = Arc::new(Mutex::new(InnerState::default()));
-        let (new_block_tx, mut new_block_rx) = mpsc::unbounded_channel();
+        let (new_block_tx, mut new_block_rx) = crate::inbound_channel();
         let new_block_wire = serde_json::to_vec(&NetworkMessage::NewBlock {
             chain_id: "testnet".into(),
             block: invalid.clone(),
@@ -13286,7 +13925,7 @@ mod inventory_tests {
         );
 
         let fallback_inner = Arc::new(Mutex::new(InnerState::default()));
-        let (fallback_tx, mut fallback_rx) = mpsc::unbounded_channel();
+        let (fallback_tx, mut fallback_rx) = crate::inbound_channel();
         let fallback_wire = serde_json::to_vec(&NetworkMessage::BlockData {
             chain_id: "testnet".into(),
             block: Some(invalid.clone()),
@@ -13322,7 +13961,7 @@ mod inventory_tests {
     #[test]
     fn block_data_message_delivers_full_block_to_acceptance_path() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "block-data-1".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13357,7 +13996,7 @@ mod inventory_tests {
     #[test]
     fn block_data_chain_id_mismatch_is_dropped_before_node_acceptance() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "wrong-chain-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13395,7 +14034,7 @@ mod inventory_tests {
     #[test]
     fn v2_2_12_block_chain_id_mismatches_are_dropped_and_counted() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "foreign-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13448,7 +14087,7 @@ mod inventory_tests {
     #[test]
     fn v2_2_12_duplicate_blockdata_is_delivered_once_and_counted() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "duplicate-blockdata".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13492,7 +14131,7 @@ mod inventory_tests {
     #[test]
     fn correlated_blockdata_reenters_acceptance_after_prior_generic_relay() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "correlated-recovery-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13571,7 +14210,7 @@ mod inventory_tests {
     #[test]
     fn peer_addressed_blockdata_requires_exact_request_peer_and_hash() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let block = Block {
             hash: "correlated-exact-block".into(),
             header: pulsedag_core::types::BlockHeader {
@@ -13688,7 +14327,7 @@ mod inventory_tests {
     #[test]
     fn peer_addressed_missing_blockdata_requires_exact_request_peer_and_hash() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let request_id = "missing-recovery-request".to_string();
         let block_hash = "missing-recovery-block".to_string();
         inner.lock().unwrap().outstanding_getblock_requests.insert(
@@ -13752,7 +14391,7 @@ mod inventory_tests {
     #[test]
     fn tips_message_delivers_remote_tips_for_catchup_requests() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::Tips {
@@ -13774,7 +14413,7 @@ mod inventory_tests {
     #[test]
     fn getblock_message_delivers_missing_block_request() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = serde_json::to_vec(&NetworkMessage::GetBlock {
             chain_id: "testnet".into(),
             hash: "missing-block".into(),
@@ -13897,7 +14536,7 @@ mod deterministic_p2p_sync_coverage_tests {
         let known = sample_block("known-block-data", "genesis", 1);
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-b".into()]);
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         for requested_hash in [&known.hash, "missing-block-data"] {
             let wire = serde_json::to_vec(&NetworkMessage::GetBlock {
@@ -13939,7 +14578,7 @@ mod deterministic_p2p_sync_coverage_tests {
         }
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-sync".into()]);
         handle.request_tips().expect("gettips broadcast");
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let wire = encode_network_message_for_transport(
             &inner,
             &NetworkMessage::Tips {
@@ -13973,7 +14612,7 @@ mod deterministic_p2p_sync_coverage_tests {
     fn inbound_transaction_is_relayed_once_after_acceptance_and_duplicates_are_suppressed() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
         let (handle, _rx) = MemoryP2pHandle::new("testnet".into(), vec!["peer-a".into()]);
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         let tx = sample_tx("relay-once-tx");
         let wire = serde_json::to_vec(&NetworkMessage::NewTransaction {
             chain_id: "testnet".into(),
@@ -14006,7 +14645,7 @@ mod deterministic_p2p_sync_coverage_tests {
     #[test]
     fn malformed_and_wrong_chain_messages_are_rejected_before_flow_events() {
         let inner = Arc::new(Mutex::new(InnerState::default()));
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
         dispatch_network_message(
             "testnet",
             b"not-json",
@@ -15516,7 +16155,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &wire, Some("peer-v2"), &inner, &inbound_tx);
 
@@ -15547,7 +16186,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, _inbound_rx) = crate::inbound_channel();
 
         // Each authenticated author remains below its own budget, while their aggregate
         // exceeds the budget of the one directly connected propagation peer.
@@ -15660,7 +16299,7 @@ mod task27_live_capability_io_tests {
             },
         )
         .unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message_with_transport_peer(
             CHAIN_ID,
@@ -15697,7 +16336,7 @@ mod task27_live_capability_io_tests {
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
         let wire = remote.encode_tip_message(&get_tips()).unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(CHAIN_ID, &wire, None, &inner, &inbound_tx);
 
@@ -15725,7 +16364,7 @@ mod task27_live_capability_io_tests {
             inventory: None,
         })
         .unwrap();
-        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, mut inbound_rx) = crate::inbound_channel();
 
         dispatch_network_message(
             CHAIN_ID,

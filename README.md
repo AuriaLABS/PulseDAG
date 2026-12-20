@@ -10,23 +10,32 @@ The exact release/mainnet candidate is not frozen. A version bump or partial CI 
 - Cargo workspace version: `3.0.0`.
 - Candidate decision: `PENDING_EXACT_CANDIDATE_EVIDENCE`.
 - Active CI/readiness target: v3.0.0 only.
-- Core protocol target: native-v3 GHOSTDAG, KHeavyHash PoW and deterministic UTXO monetary admission; production integration is still under validation.
+- Core protocol target: native-v3 GHOSTDAG, PulseHash matrix v1.1 with Q64 work and D=8 retarget damping, and deterministic hybrid-authorized UTXO monetary admission.
+- The owner selected PulseHash on 2026-12-16 and [approved its activation](docs/POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. Runtime activation is pending. The CPU verifier, hybrid frames and signed RocksDB replay have offline coverage. The live consensus and monetary writer still require integration. Public v3 permits a single proof with no KHeavyHash fallback.
+- Public testnet target: 2027-03-31, conditional on exact-candidate evidence and explicit GO in [#781](https://github.com/AuriaLABS/PulseDAG/issues/781). Mainnet requires a separate GO.
 - Fresh v3 chain/genesis identity is required before launch; the final identity is not frozen.
 - External standalone miner remains separate from `pulsedagd`.
 - `v3.0.0` tag: not created.
 - GitHub Release publication: not authorized.
 - `public_testnet_ready=false`.
 - `thirty_day_public_testnet_clock_started=false`.
+- The owner [approved and authorized the GD-08 monetary authority](docs/MONETARY_POLICY_V3_0_0.md#gd-08-monetary-authority) on 2026-12-19. The production writer remains pending and monetary mining is off.
 - Default high cadence remains disabled until its v3 evidence gate passes.
 - `contracts_enabled=false`.
 - Applicable prototype regression fixtures may be retained temporarily, but cannot establish native monetary acceptance.
 
 ## Start here
 
-- [v3.0.0 roadmap](docs/ROADMAP_V3_0_0.md)
+- [v3.0.0 roadmap and current engineering status](docs/ROADMAP_V3_0_0.md)
+- [PulseHash selection and integration status](docs/POW_PULSEHASH_SELECTION_REVIEW.md)
+- [Native PoW replacement plan](docs/NATIVE_POW_REPLACEMENT_PLAN.md)
 - [Version matrix](docs/VERSION_MATRIX.md)
 - [Documentation index](docs/README.md)
-- [Operator runbook](docs/RUNBOOK.md)
+- [Technical whitepaper draft](docs/WHITEPAPER_DRAFT.md)
+- [Developer guide](docs/DEVELOPER_GUIDE_V3.md)
+- [Native operator quickstart](docs/runbooks/V3_OPERATOR_QUICKSTART.md)
+- [Native wallet guide](docs/WALLET_GUIDE_V3.md)
+- [Release preparation packet](docs/release/PUBLIC_TESTNET_RELEASE_PACKET.md)
 - [Release evidence policy](docs/RELEASE_EVIDENCE.md)
 - [Public-testnet burn-in gate](docs/BURN_IN_GATE.md)
 - [First-network policy](docs/runbooks/V3_FIRST_NETWORK_NATIVE_ONLY.md)

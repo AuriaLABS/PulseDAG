@@ -1,6 +1,17 @@
 # PulseDAG v3.0.0 monetary policy
 
-Status: **SMOOTH FAIR-EMISSION POLICY IMPLEMENTED / EXACT-CANDIDATE EVIDENCE PENDING**
+**GD-08 monetary authority approved and authorized by the protocol owner on 19 December 2026.** The smooth issuance policy is implemented. The production writer and network-bound activation remain pending.
+
+## GD-08 monetary authority
+
+The decision covers the native v3 monetary rules in [revision 1 of #1791](https://github.com/AuriaLABS/PulseDAG/blob/d50d000c2c6ad664d4b2d87c1a2a2615f28dba03/docs/NATIVE_V3_DECISIONS_20261218.md#gd-08-order-ownership-and-recovery). It authorizes the node to use that transition as its monetary authority once integrated and verified. The [order and recovery rules](NATIVE_V3_DECISIONS_20261218.md#gd-08-order-ownership-and-recovery) apply with the existing smooth emission curve, cadence and hybrid authorization from genesis. The policy and cadence fingerprints below are unchanged.
+
+- Derive the canonical order from authenticated ancestry. Validate every body, including red blocks and losing transactions. Only Selected and MergeBlue positions advance economic time, settle transactions and earn rewards. MergeRed positions receive no subsidy or fees and create no spendable outputs.
+- The first eligible spend of a live input wins. Reserve the scheduled increment and 100% of actually accepted fees for the eligible claim. Fees transfer existing value. Spendable balance plus pending reserves must equal cumulative issuance.
+- At 500 ms per eligible interval, release a surviving reward after 7,200 intervals, after processing spends at that position. A claim at position 1 is released at the end of 7,201 and first spendable at 7,202. Recompute the affected suffix on a branch switch.
+- Recheck the accepted generation and commitments under the writer lock. Commit membership, bodies, order, roots, reserves, supply and generation together before publication. Verify restart and rollback against full replay.
+
+[Implementation #1466](https://github.com/AuriaLABS/PulseDAG/issues/1466) and [settlement #1410](https://github.com/AuriaLABS/PulseDAG/issues/1410) track the remaining evidence. The [accepted-state contract](POW_PULSEHASH_SELECTION_REVIEW.md#accepted-state-boundary-implementation-contract) requires authenticated identity and the selected PulseHash proof. The public protocol freeze, including production K and genesis, is still open. [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) governs live operation. Testnet and mainnet remain **NO-GO**, monetary mining **OFF** and contracts **INACTIVE**.
 
 Authority: #781, #794, #1045. The prior 500M year-one / annual-halving curve, the superseded #1016 tail-emission proposal, and the temporary non-normalized smooth fingerprint are not launch authority.
 
@@ -24,7 +35,7 @@ Authority: #781, #794, #1045. The prior 500M year-one / annual-halving curve, th
 - ordinary transaction fees: **100% to the eligible reward recipient**
 - consensus burn: **0%**
 - programmable resource fees: **consensus-unreachable on v3.0.0 mainnet because smart-contract deployment/execution is INACTIVE**
-- canonical monetary index: deterministic ordered-DAG ordinal, genesis = score 0
+- canonical monetary index: eligible ordinal in deterministic DAG order, genesis = score 0
 - production monetary cadence: **500 ms / 2 target score transitions per economic second**, from monetary score 0 **on each separately authorized native-v3 network**; public testnet starts first, mainnet only after its independent GO
 - production cadence fingerprint: `6c571a95c57b7987e6a65d744d2abc9ed83c2a064ddb53b42e50cf1d6d03277f`
 - raw block height / raw BPS / header blue score are not monetary authority
@@ -113,7 +124,7 @@ Canonical cadence fingerprint:
 
 `6c571a95c57b7987e6a65d744d2abc9ed83c2a064ddb53b42e50cf1d6d03277f`
 
-The identical cadence table does **not** make the networks compatible or simultaneously launchable. Public testnet is the **first live native-v3 monetary-mining network** once #781 records `GO_PUBLIC_TESTNET` following minimum offline/CI and security gates; there is **no mandatory separate private live mining network**. Mainnet comes later, after >=30 days of meaningful public-testnet evidence and all production gates, and requires its own explicit `GO_V3_MAINNET` on #781. Mainnet and testnet must have independent chain IDs, deterministic genesis identities, protocol/config fingerprints, persistent P2P identities, signing/application domains, bootnodes and public endpoints under #1049. Monetary policy and cadence are shared specification inputs, **not a substitute for native GD-01..08 authority, authenticated monetary state or identity-bound runtime activation**. Until those are implemented and authorized, both public networks are NO-GO; monetary mining v3 OFF and smart-contract deployment/execution INACTIVE on v3.0.
+The identical cadence table does **not** make the networks compatible or simultaneously launchable. Public testnet is the **first live native-v3 monetary-mining network** once #781 records `GO_PUBLIC_TESTNET` following minimum offline/CI and security gates; there is **no mandatory separate private live mining network**. Mainnet comes later, after >=30 days of meaningful public-testnet evidence and all production gates, and requires its own explicit `GO_V3_MAINNET` on #781. Mainnet and testnet must have independent chain IDs, deterministic genesis identities, protocol/config fingerprints, persistent P2P identities, signing/application domains, bootnodes and public endpoints under #1049. Monetary policy and cadence are shared specification inputs, **not a substitute for native GD-01..08 authority, authenticated monetary state or identity-bound runtime activation**. The owner authorization above covers the GD-08 rules. Both networks remain NO-GO pending implementation, verification and their respective launch decisions. Monetary mining is OFF and smart contracts remain INACTIVE on v3.0.
 
 ### Selection evidence
 

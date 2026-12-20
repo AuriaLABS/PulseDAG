@@ -1,0 +1,68 @@
+name: "Wallet hybrid derivation vs independent oracle (#1601 audit)"
+
+# Reproduces the pinned hybrid wallet vectors (BIP-39, SLIP-0010 Ed25519, the
+# independent ML-DSA-65 seed chain, ML-DSA.KeyGen_internal and the pulseq1
+# address) without PulseDAG code: RFC 8032 and bech32m in Python, ML-DSA-65 from
+# the hash-pinned third-party dilithium-py, not the fips204 crate.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-wallet/src/hybrid.rs"
+      - "crates/pulsedag-wallet/src/deterministic.rs"
+      - "crates/pulsedag-core/src/pqc.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "Cargo.lock"
+      - "scripts/wallet_hybrid_derivation_oracle.py"
+      - "scripts/requirements/wallet_hybrid_derivation_oracle.txt"
+      - ".github/workflows/wallet-hybrid-derivation-oracle.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/pulsedag-wallet/src/hybrid.rs"
+      - "crates/pulsedag-wallet/src/deterministic.rs"
+      - "crates/pulsedag-core/src/pqc.rs"
+      - "crates/pulsedag-core/src/ml_dsa_65.rs"
+      - "Cargo.lock"
+      - "scripts/wallet_hybrid_derivation_oracle.py"
+      - "scripts/requirements/wallet_hybrid_derivation_oracle.txt"
+      - ".github/workflows/wallet-hybrid-derivation-oracle.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-supersession-v2-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust pins the vectors
+        run: |
+          set -euo pipefail
+          out=$(cargo test --locked -p pulsedag-wallet --lib hybrid::tests::golden_hybrid 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "test result: ok. 2 passed; 0 failed" \
+            || { echo "::error::expected both pinned hybrid vector tests to pass"; exit 1; }
+      - name: Independent Python oracle reproduces them
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          "$RUNNER_TEMP/oracle/bin/pip" install --quiet --require-hashes --no-deps \
+            -r scripts/requirements/wallet_hybrid_derivation_oracle.txt
+          "$RUNNER_TEMP/oracle/bin/python" -I scripts/wallet_hybrid_derivation_oracle.py --json

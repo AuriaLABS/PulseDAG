@@ -895,6 +895,34 @@ mod tests {
     }
 
     #[test]
+    fn v3_tag_is_rejected_before_opencl_launch() {
+        let h = header(pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3, 1);
+        let launcher = FakeLauncher::failing("unexpected OpenCL call");
+        let backend = test_backend(0, 1, 64);
+        let expected = build_protocol_pow_work(&h, 1, None).unwrap_err();
+        let err = mine_canonical_with_launcher(&backend, h, 1, 1, None, &launcher).unwrap_err();
+        assert_eq!(err.to_string(), expected.to_string());
+        assert!(launcher.calls().is_empty());
+    }
+
+    #[test]
+    fn pulsehash_reservations_stop_opencl_before_launch() {
+        let mut identity = activated_identity();
+        identity.chain_id = pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.into();
+        let launcher = FakeLauncher::failing("unexpected OpenCL call");
+        let result = mine_canonical_with_launcher(
+            &test_backend(0, 1, 64),
+            header(BLOCK_HEADER_VERSION_V2, 1),
+            1,
+            1,
+            Some(&identity),
+            &launcher,
+        );
+        assert!(launcher.calls().is_empty());
+        assert!(result.unwrap_err().to_string().contains("PulseHash"));
+    }
+
+    #[test]
     fn activated_v2_uses_canonical_protocol_pow_work() {
         let target_bits = 1;
         let header = header(BLOCK_HEADER_VERSION_V2, target_bits);

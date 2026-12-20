@@ -1,4 +1,6 @@
-# PulseDAG v2.4.0 operator runbook
+# PulseDAG v2.4.0 operator runbook (historical)
+
+**Do not use the historical startup or mining commands below to launch a v3 public network.** As of 2026-12-17, the selected PulseHash profile is not active in native monetary consensus and public testnet/mainnet are NO-GO. Use the [v3 testnet-first launch procedure](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and #781 for the required exact identity, safe deployment, operator ownership and separate GO. The older commands and metrics are retained for prototype regression/audit only.
 
 > Task31 candidate status: `PENDING_EXACT_CANDIDATE_EVIDENCE`. The final activated-v2 startup/storage/P2P path and packaged recovery procedure are still being validated. Do not treat this runbook as release or public-testnet authorization.
 

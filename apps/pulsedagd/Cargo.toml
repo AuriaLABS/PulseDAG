@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 default = []
+pulsehash-study = ["dep:hex", "dep:serde", "pulsedag-core/pulsehash-study", "pulsedag-rpc/pulsehash-study"]
 executable-contracts = ["pulsedag-core/executable-contracts"]
 
 [dependencies]
@@ -15,9 +16,15 @@ pulsedag-core = { path = "../../crates/pulsedag-core" }
 pulsedag-storage = { path = "../../crates/pulsedag-storage" }
 pulsedag-p2p = { path = "../../crates/pulsedag-p2p" }
 pulsedag-rpc = { path = "../../crates/pulsedag-rpc" }
+hex = { version = "0.4", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 bincode = "1"
 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower-http = { version = "0.6", features = ["cors"] }
+
+[dev-dependencies]
+pulsedag-crypto = { path = "../../crates/pulsedag-crypto" }
+rocksdb = "0.22"

@@ -3,6 +3,9 @@ name = "pulsedag-rpc"
 version.workspace = true
 edition = "2021"
 
+[features]
+pulsehash-study = ["pulsedag-core/pulsehash-study", "pulsedag-miner/pulsehash-study", "pulsedag-storage/pulsehash-study"]
+
 [dependencies]
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
@@ -28,5 +31,6 @@ pulsedag-api = { path = "../pulsedag-api" }
 ed25519-dalek = "=3.0.0"
 proptest = "1"
 pulsedag-miner = { path = "../../apps/pulsedag-miner" }
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors"] }

@@ -1,0 +1,20 @@
+PulseDAG/PulseHash/fork-work-study/v2
+INACTIVE. One fixed proof identifier and one precision per offline identity.
+Positive canonical compact target T. Accept unsigned big-endian digest <= T.
+Genesis has zero work. Each other blue block credits floor(2^(256+p)/(T+1)).
+p is the configuration byte 0 or 64. Use checked unsigned 512-bit addition.
+Priority is greater blue work, greater blue score, greater height, smaller block ID.
+Use priority for parent selection and for ready members of the merge set.
+Include a ready member iff every blue would have at most K incomparable blues.
+Red members require valid proof, ancestry and exact difficulty. They add no credit.
+Score is selected score + 1 + number of newly included merge blues.
+Height is 1 + maximum parent height. Time is strictly above every parent time.
+Retarget uses at most 20 selected ancestors, newest first. Mean interval rounds down.
+One sample uses 500000000 ns. Ratio = floor(500000000*10000/mean).
+Use 10000 in [9200,10800], else clamp(10000+trunc((ratio-10000)/2),8000,12500).
+Take 100000000 divided by that multiplier, nearest integer with half rounded up.
+Multiply selected target by this reciprocal and divide by 10000, rounding up
+when easing and down otherwise. Clamp to configured bounds then compact encode.
+Retain zero-allocation genesis. External spend-only opening root is test data.
+Hybrid bin1 D8 witness commitments, D9 Ed25519 AND ML-DSA-65 spend signatures.
+No issuance, reward settlement, network selection, restoration or activation.

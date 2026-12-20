@@ -2,6 +2,8 @@
 
 Status: implementation contract for #1061. This document does not authorize a wallet release, public-testnet/mainnet launch, or any #781/#794 GO decision.
 
+**Native-v3 migration boundary (2026-12-17):** the existing reconciliation flow is prototype evidence. Preserve conservative pending-input reservation, exact applied occurrence confirmation and restart safety when migrating to the hybrid bin1 txid/wtxid and authenticated first-network state. This document does not establish a native hybrid spend/broadcast path or mainnet custody approval. See [native wallet guide](WALLET_GUIDE_V3.md).
+
 ## Safety model
 
 The wallet pending journal is local, versioned, secret-free, and bound to the exact `network_profile` plus `chain_id`. Each pending record is keyed by the final signed transaction txid and stores the sender, exact selected outpoints, conservative state, and relay rejection observation metadata where applicable.

@@ -1,12 +1,14 @@
-# pulsedag-miner v2.4.0
+# pulsedag-miner — v3.0.0 development candidate
+
+**First-network status:** selected PulseHash matrix v1.1/Q64/D=8, offline CPU study integrated; canonical native monetary mining not active. The v2.4.0 commands and archive examples below are historical development references only. Do not use them against a public network, and do not assume any legacy backend can mine PulseHash.
 
 `pulsedag-miner` is the official external standalone miner for PulseDAG.
 
 Canonical references:
 
-- [`docs/POW_SPEC_FINAL.md`](../../docs/POW_SPEC_FINAL.md)
-- [`docs/POW_CURRENT_PATH.md`](../../docs/POW_CURRENT_PATH.md)
-- [`docs/DIFFICULTY_RETARGET_V2_4_0.md`](../../docs/DIFFICULTY_RETARGET_V2_4_0.md)
+- [Selected PulseHash profile](../../docs/POW_PULSEHASH_SELECTION_REVIEW.md)
+- [Native migration plan](../../docs/NATIVE_POW_REPLACEMENT_PLAN.md)
+- [Historical v2.2.10 proof spec](../../docs/POW_SPEC_FINAL.md) and [v2.4.0 retarget](../../docs/DIFFICULTY_RETARGET_V2_4_0.md)
 
 The final v2.4.0 packaged-binary installation guide and artifact digests are frozen only after Task31 exact-candidate validation.
 
@@ -97,4 +99,4 @@ This validates packaged standalone artifacts and a short node-plus-external-mine
 
 ## Release boundary
 
-The repository version is `v2.4.0`, but Task31 remains `PENDING_EXACT_CANDIDATE_EVIDENCE`. Tag creation and GitHub Release publication are not authorized, and this guide does not authorize a public-testnet launch, Day 0, default high cadence or smart contracts.
+The active repository target is `v3.0.0`, with decision `PENDING_EXACT_CANDIDATE_EVIDENCE`. The v2.4.0 examples do not describe approved native public mining. Testnet-only deployment is contingent on #781. Tag creation and GitHub Release publication are not authorized, and this guide does not authorize a public-testnet launch, Day 0, default high cadence or smart contracts.

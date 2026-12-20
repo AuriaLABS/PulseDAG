@@ -14,8 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    errors::PulseError, header_v3::BlockHeaderV3,
-    native_ghostdag_policy_candidate_v3::derive_dormant_native_v3_ghostdag_trial,
+    errors::PulseError,
+    header_v3::BlockHeaderV3,
+    native_ghostdag_policy_candidate_v3::{
+        derive_dormant_native_v3_ghostdag_trial, CandidateGhostdagEvaluation,
+    },
     native_topological_evaluation_v3::derive_dormant_native_v3_topological_evaluation,
     types::BlockId,
 };
@@ -103,7 +106,26 @@ pub fn derive_dormant_native_gd08_order(
         std::slice::from_ref(tip),
         headers,
     )?;
-    let reachable: BTreeSet<BlockId> = verified.ordered_reachable_headers.iter().cloned().collect();
+    let reachable = verified.ordered_reachable_headers.into_iter().collect();
+    order_reachable(
+        chain_id,
+        frozen_genesis_hash,
+        selected_spine,
+        headers,
+        assignments,
+        reachable,
+    )
+}
+
+// The non-test entry always verifies full ancestry above before ordering.
+fn order_reachable(
+    chain_id: &str,
+    frozen_genesis_hash: &str,
+    selected_spine: &[BlockId],
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    assignments: &BTreeMap<BlockId, DormantGd08AnchorSlot>,
+    reachable: BTreeSet<BlockId>,
+) -> Result<DormantGd08OrderPreview, PulseError> {
     let selected: BTreeSet<BlockId> = selected_spine.iter().cloned().collect();
     if selected.len() != selected_spine.len() {
         return Err(reject("duplicate selected-spine header"));
@@ -180,22 +202,17 @@ pub fn derive_dormant_native_gd08_order(
         ordered.push(chosen);
     }
     if ordered.first().map(String::as_str) != Some(frozen_genesis_hash)
-        || ordered.last().map(String::as_str) != Some(tip.as_str())
+        || ordered.last() != selected_spine.last()
     {
         return Err(reject("selected genesis/tip order mismatch"));
     }
-    let mut hasher = Sha256::new();
-    hasher.update(DIGEST_DOMAIN);
-    hasher.update((chain_id.len() as u64).to_le_bytes());
-    hasher.update(chain_id.as_bytes());
-    hasher.update((selected_spine.len() as u64).to_le_bytes());
-    for hash in &ordered {
-        let slot = assignments[hash];
-        hasher.update((hash.len() as u64).to_le_bytes());
-        hasher.update(hash.as_bytes());
-        hasher.update((slot.anchor as u64).to_le_bytes());
-        hasher.update([slot.role as u8]);
-    }
+    let digest = authenticated_order_digest(
+        chain_id,
+        selected_spine.len(),
+        ordered
+            .iter()
+            .map(|hash| (hash.as_str(), assignments[hash])),
+    );
     Ok(DormantGd08OrderPreview {
         blue_count: assignments
             .values()
@@ -208,8 +225,29 @@ pub fn derive_dormant_native_gd08_order(
         ordered,
         slots: assignments.clone(),
         selected_spine: selected_spine.to_vec(),
-        digest: hex::encode(hasher.finalize()),
+        digest,
     })
+}
+
+// Shared encoding for the authenticated fork and its verified continuation.
+// The length precedes all entries, so extending a digest requires the order.
+pub(crate) fn authenticated_order_digest<'a>(
+    chain_id: &str,
+    spine_len: usize,
+    ordered: impl IntoIterator<Item = (&'a str, DormantGd08AnchorSlot)>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(DIGEST_DOMAIN);
+    hasher.update((chain_id.len() as u64).to_le_bytes());
+    hasher.update(chain_id.as_bytes());
+    hasher.update((spine_len as u64).to_le_bytes());
+    for (hash, slot) in ordered {
+        hasher.update((hash.len() as u64).to_le_bytes());
+        hasher.update(hash.as_bytes());
+        hasher.update((slot.anchor as u64).to_le_bytes());
+        hasher.update([slot.role as u8]);
+    }
+    hex::encode(hasher.finalize())
 }
 
 /// Reconstruct the GD-08 diagnostic roles from authenticated GHOSTDAG trial
@@ -238,6 +276,24 @@ pub fn derive_dormant_native_gd08_order_from_ghostdag_trial(
         trial_k,
     )?;
 
+    let (spine, slots) = trial_slots(frozen_genesis_hash, tip, &trial)?;
+    derive_dormant_native_gd08_order(
+        chain_id,
+        frozen_genesis_timestamp_ns,
+        frozen_genesis_hash,
+        &spine,
+        headers,
+        &slots,
+    )
+}
+
+type TrialSlots = (Vec<BlockId>, BTreeMap<BlockId, DormantGd08AnchorSlot>);
+
+fn trial_slots(
+    frozen_genesis_hash: &str,
+    tip: &BlockId,
+    trial: &CandidateGhostdagEvaluation,
+) -> Result<TrialSlots, PulseError> {
     let mut reversed_spine = Vec::new();
     let mut seen = BTreeSet::new();
     let mut next = tip.clone();
@@ -304,14 +360,25 @@ pub fn derive_dormant_native_gd08_order_from_ghostdag_trial(
     if assignments.len() != trial.blocks.len() {
         return Err(reject("incomplete derived GHOSTDAG side-role coverage"));
     }
-    derive_dormant_native_gd08_order(
-        chain_id,
-        frozen_genesis_timestamp_ns,
-        frozen_genesis_hash,
-        &reversed_spine,
-        headers,
-        &assignments,
-    )
+    Ok((reversed_spine, assignments))
+}
+
+// Only the bounded PulseHash study supplies its own proof-checked graph.
+// The public trial entry still derives its own GHOSTDAG metadata.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub(crate) fn order_replayed_study(
+    chain_id: &str,
+    genesis: &str,
+    tip: &BlockId,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    trial: &CandidateGhostdagEvaluation,
+) -> Result<DormantGd08OrderPreview, PulseError> {
+    if headers.keys().ne(trial.blocks.keys()) {
+        return Err(reject("study header and metadata coverage differ"));
+    }
+    let (spine, slots) = trial_slots(genesis, tip, trial)?;
+    let reachable = headers.keys().cloned().collect();
+    order_reachable(chain_id, genesis, &spine, headers, &slots, reachable)
 }
 
 #[cfg(test)]

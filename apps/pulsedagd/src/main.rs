@@ -4,10 +4,14 @@ mod block_protocol;
 mod block_request;
 mod compact_relay;
 mod config;
+mod dependency_evidence;
 mod direct_getblock_authority;
 mod fast_sync_bootstrap;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
+#[cfg(feature = "pulsehash-study")]
+mod pulsehash_startup_check;
+mod reconstructed_resubmit;
 mod startup_protocol;
 
 use std::{
@@ -2388,6 +2392,10 @@ fn usage() -> &'static str {
 
 fn print_help_and_exit() {
     println!("{}", usage());
+    #[cfg(feature = "pulsehash-study")]
+    println!(
+        "offline profile check: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON"
+    );
 }
 
 fn print_version_and_exit() {
@@ -2410,6 +2418,13 @@ async fn main() -> Result<()> {
     {
         print_version_and_exit();
         return Ok(());
+    }
+
+    #[cfg(feature = "pulsehash-study")]
+    if cli_args.iter().any(|arg| {
+        arg == pulsehash_startup_check::FLAG || arg == pulsehash_startup_check::ROCKSDB_FLAG
+    }) {
+        return pulsehash_startup_check::run(&cli_args);
     }
 
     let startup_begin = std::time::Instant::now();
@@ -2614,7 +2629,7 @@ async fn main() -> Result<()> {
 
     let (p2p, inbound_rx): (
         Option<Arc<dyn P2pHandle>>,
-        Option<tokio::sync::mpsc::UnboundedReceiver<InboundEvent>>,
+        Option<pulsedag_p2p::InboundReceiver>,
     ) = if cfg.p2p_enabled {
         let configured_mode = cfg.p2p_mode.clone();
         let identity_path = cfg
@@ -2935,6 +2950,10 @@ async fn main() -> Result<()> {
         let max_orphan_count = cfg.max_orphan_count;
         let p2p_protocol_identity = startup_activated_v2_identity.clone();
         tokio::spawn(async move {
+            // Bounded cache of PoW evidence for dependency GetBlocks (#1684).
+            let mut orphan_root_cursor = dependency_evidence::OrphanRootCursor::default();
+            let mut dependency_evidence_cache =
+                dependency_evidence::DependencyEvidenceCache::default();
             let mut fast_sync_daemon_runtime = fast_sync_daemon_runtime;
             let mut fast_sync_authority_was_active = fast_sync_daemon_runtime
                 .as_ref()
@@ -2977,6 +2996,17 @@ async fn main() -> Result<()> {
             > = BTreeMap::new();
             let mut selected_segment_next_session_id: u64 = 1;
             let mut recovery_tick: u64 = 0;
+            // Pending v2 blocks whose dependency evidence is still unknown
+            // (deferred by the per-query budget). While any remain, the loop
+            // keeps classifying them at least once a second, so readiness
+            // does not stay pinned on unknowns once block traffic stops.
+            let mut v2_pending_deferred = false;
+            let mut v2_pending_last_refresh_unix: u64 = 0;
+            // Reconstructed compact blocks the inbound budget may have shed;
+            // resubmitted at most once a second until delivered.
+            let mut reconstructed_resubmit =
+                reconstructed_resubmit::ReconstructedResubmitQueue::default();
+            let mut reconstructed_resubmit_last_unix: u64 = 0;
             loop {
                 let maybe_event =
                     match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
@@ -2985,6 +3015,52 @@ async fn main() -> Result<()> {
                         Err(_) => None,
                     };
                 let now = now_unix();
+                if now > reconstructed_resubmit_last_unix {
+                    reconstructed_resubmit_last_unix = now;
+                    if let Some(ref p2p_handle) = p2p {
+                        for (peer, block) in reconstructed_resubmit.take_due(now) {
+                            if let Err(error) =
+                                p2p_handle.submit_reconstructed_compact_block_v1(&peer, &block)
+                            {
+                                warn!(
+                                    peer = %peer,
+                                    block_hash = %block.hash,
+                                    error = %error,
+                                    "failed resubmitting undelivered reconstructed compact block; kept for the next second"
+                                );
+                            } else {
+                                info!(
+                                    peer = %peer,
+                                    block_hash = %block.hash,
+                                    resubmitted_total = reconstructed_resubmit.resubmitted_total(),
+                                    "resubmitted reconstructed compact block not yet delivered"
+                                );
+                            }
+                        }
+                    }
+                }
+                if v2_pending_deferred && now > v2_pending_last_refresh_unix {
+                    v2_pending_last_refresh_unix = now;
+                    let guard = chain.read().await;
+                    let v2_pending = dependency_evidence_cache.classify_pending(
+                        &guard,
+                        p2p_protocol_identity.as_ref(),
+                        now,
+                        activated_v2_p2p_runtime.pending_blocks(),
+                    );
+                    let legacy_pending_missing =
+                        pulsedag_core::pending_missing_parent_count(&guard);
+                    drop(guard);
+                    v2_pending_deferred = v2_pending.deferred > 0;
+                    let mut rt = runtime.write().await;
+                    rt.pending_missing_parents =
+                        legacy_pending_missing.saturating_add(v2_pending.possible_recovery());
+                    rt.v2_pending_missing_raw = v2_pending.raw;
+                    rt.v2_pending_missing_verified = v2_pending.verified;
+                    rt.v2_pending_missing_invalid = v2_pending.invalid;
+                    rt.v2_pending_missing_deferred = v2_pending.deferred;
+                    rt.v2_pending_missing_resolved = v2_pending.resolved;
+                }
                 if let (Some(p2p_handle), Some(fast_sync_runtime)) =
                     (p2p.as_ref(), fast_sync_daemon_runtime.as_mut())
                 {
@@ -3382,10 +3458,17 @@ async fn main() -> Result<()> {
                             final_quiescence_higher_tip_requests.remove(&hash);
                         let final_same_height_expired =
                             final_quiescence_same_height_tip_requests.remove(&hash);
-                        let missing_parent_still_needed = {
+                        let (missing_parent_still_needed, dependency_backed) = {
                             let guard = chain.read().await;
-                            guard.orphan_parent_index.contains_key(&hash)
-                                && !guard.dag.blocks.contains_key(&hash)
+                            let needed = guard.orphan_parent_index.contains_key(&hash)
+                                && !guard.dag.blocks.contains_key(&hash);
+                            let backed = needed
+                                && dependency_evidence_cache.parent_has_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &hash,
+                                );
+                            (needed, backed)
                         };
                         if missing_parent_still_needed
                             && block_requests.should_issue_getblock_for_peers(
@@ -3401,12 +3484,16 @@ async fn main() -> Result<()> {
                                     .and_then(|req| req.peer.clone());
                                 let send_result = if let Some(peer) = selected_peer.as_deref() {
                                     p2p.request_block_from(peer, &hash).map(|_| ())
-                                } else {
+                                } else if dependency_backed {
                                     p2p.request_block_for_dependency(&hash).map(|registration| {
                                         if let Some(id) = registration {
                                             block_requests.note_dependency_registration(&hash, id);
                                         }
                                     })
+                                } else {
+                                    // Needed only by orphans without PoW evidence:
+                                    // sent, but the answer stays budgeted.
+                                    p2p.request_block_broadcast(&hash)
                                 };
                                 if let Err(e) = send_result {
                                     warn!(error = %e, block_hash = %hash, requested_peer = ?selected_peer, "failed restarting expired missing-parent GetBlock request");
@@ -3960,16 +4047,32 @@ async fn main() -> Result<()> {
                         has_p2p,
                         now_unix(),
                     );
-                    for parent in root_classes
-                        .requestable
-                        .into_iter()
-                        .take(ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT)
-                    {
-                        if block_requests.should_issue_getblock_for_peers(
-                            &parent,
-                            now_unix(),
-                            active_peers.clone(),
-                        ) {
+                    // Only a parent some orphan proves with dependency PoW
+                    // evidence may take a slot in the bounded GetBlock tracker;
+                    // sync recovers the rest. The scan is bounded per tick
+                    // (roots inspected and uncached evaluations, shared) and
+                    // resumes from a cursor, so roots without evidence cannot
+                    // starve one that has it, and cannot make one tick
+                    // proportional to the whole orphan backlog.
+                    let selection = {
+                        let guard = chain.read().await;
+                        dependency_evidence_cache.select_evidence_backed_roots(
+                            &guard,
+                            p2p_protocol_identity.as_ref(),
+                            &root_classes.requestable,
+                            &mut orphan_root_cursor,
+                            ORPHAN_RECOVERY_ROOT_REQUEST_LIMIT,
+                        )
+                    };
+                    if selection.skipped_without_evidence > 0 {
+                        let mut rt = runtime.write().await;
+                        rt.missing_parent_requests_without_evidence_total = rt
+                            .missing_parent_requests_without_evidence_total
+                            .saturating_add(selection.skipped_without_evidence);
+                    }
+                    for parent in selection.selected {
+                        // Broadcast, so tracked unassigned (see the inbound path).
+                        if block_requests.should_issue_getblock(&parent, now_unix()) {
                             if let Some(ref p2p) = p2p {
                                 match p2p.request_block_for_dependency(&parent) {
                                     Ok(Some(id)) => {
@@ -5126,6 +5229,7 @@ async fn main() -> Result<()> {
                         }
                     }
                     InboundEvent::Block { peer_id, block } => {
+                        reconstructed_resubmit.note_delivered(&block.hash);
                         let local_height = {
                             let guard = chain.read().await;
                             guard.dag.best_height
@@ -5985,6 +6089,13 @@ async fn main() -> Result<()> {
                                 .cloned()
                                 .collect::<Vec<_>>();
                             let mut missing_parent_requests_issued = 0u64;
+                            let inbound_dependency_evidence = dependency_evidence_cache
+                                .header_is_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &block.header,
+                                );
+                            let mut missing_parent_requests_without_evidence = 0u64;
                             for parent in &missing_parent_candidates {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6033,12 +6144,28 @@ async fn main() -> Result<()> {
                                             peer_id,
                                         )
                                     }
-                                    ActivatedV2MissingParentFetchRoute::Generic => block_requests
-                                        .should_issue_getblock_for_peers(
-                                            parent,
-                                            now_unix(),
-                                            active_peer_ids(&p2p),
-                                        ),
+                                    // Only a block with dependency PoW evidence may
+                                    // take a slot in the bounded GetBlock tracker for
+                                    // its missing parents; sync recovers the rest.
+                                    ActivatedV2MissingParentFetchRoute::Generic
+                                        if !inbound_dependency_evidence =>
+                                    {
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
+                                        false
+                                    }
+                                    ActivatedV2MissingParentFetchRoute::Generic => {
+                                        // The sender of this block has its parents: ask it first
+                                        // if the broadcast below goes unanswered.
+                                        if let Some(source) = peer_id.as_deref() {
+                                            block_requests.note_dependency_source(source, parent);
+                                        }
+                                        // The first request is a broadcast, not addressed to any
+                                        // peer, so it is tracked unassigned; a timeout then rotates
+                                        // to peer-addressed requests, sender first.
+                                        block_requests.should_issue_getblock(parent, now_unix())
+                                    }
                                     ActivatedV2MissingParentFetchRoute::Suppressed => false,
                                 };
                                 if !admitted {
@@ -6052,14 +6179,25 @@ async fn main() -> Result<()> {
                                         ) => p2p_handle
                                             .request_block_from(peer_id, parent)
                                             .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
-                                            .request_block_for_dependency(parent)
-                                            .map(|registration| {
-                                                if let Some(id) = registration {
-                                                    block_requests
-                                                        .note_dependency_registration(parent, id);
-                                                }
-                                            }),
+                                        ActivatedV2MissingParentFetchRoute::Generic => {
+                                            if inbound_dependency_evidence
+                                                && block.header.parents.contains(parent)
+                                            {
+                                                p2p_handle.request_block_for_dependency(parent)
+                                            } else {
+                                                p2p_handle.request_block(parent).map(|()| None)
+                                            }
+                                            .map(
+                                                |registration| {
+                                                    if let Some(id) = registration {
+                                                        block_requests
+                                                            .note_dependency_registration(
+                                                                parent, id,
+                                                            );
+                                                    }
+                                                },
+                                            )
+                                        }
                                         ActivatedV2MissingParentFetchRoute::Suppressed => continue,
                                     }
                                 } else {
@@ -6089,7 +6227,19 @@ async fn main() -> Result<()> {
 
                             let legacy_pending_missing =
                                 pulsedag_core::pending_missing_parent_count(&guard);
-                            let v2_pending_missing = activated_v2_p2p_runtime.pending_len();
+                            // Pending blocks proven not to carry dependency PoW
+                            // evidence say nothing about the selected chain and
+                            // must not hold mining or sync readiness. Verified and
+                            // still-unknown (budget-deferred) blocks do: unknown is
+                            // not invalid.
+                            let v2_pending = dependency_evidence_cache.classify_pending(
+                                &guard,
+                                p2p_protocol_identity.as_ref(),
+                                now_unix(),
+                                activated_v2_p2p_runtime.pending_blocks(),
+                            );
+                            let v2_pending_missing = v2_pending.possible_recovery();
+                            v2_pending_deferred = v2_pending.deferred > 0;
                             let v2_staged = activated_v2_p2p_runtime.staging().len();
                             {
                                 let mut rt = runtime.write().await;
@@ -6099,6 +6249,11 @@ async fn main() -> Result<()> {
                                 rt.pending_block_request_hashes = block_requests.pending_hashes();
                                 rt.pending_missing_parents =
                                     legacy_pending_missing.saturating_add(v2_pending_missing);
+                                rt.v2_pending_missing_raw = v2_pending.raw;
+                                rt.v2_pending_missing_verified = v2_pending.verified;
+                                rt.v2_pending_missing_invalid = v2_pending.invalid;
+                                rt.v2_pending_missing_deferred = v2_pending.deferred;
+                                rt.v2_pending_missing_resolved = v2_pending.resolved;
 
                                 if accepted_count > 0 {
                                     rt.accepted_p2p_blocks =
@@ -6159,6 +6314,9 @@ async fn main() -> Result<()> {
                                     rt.getblock_sent = rt
                                         .getblock_sent
                                         .saturating_add(missing_parent_requests_issued);
+                                    rt.missing_parent_requests_without_evidence_total = rt
+                                        .missing_parent_requests_without_evidence_total
+                                        .saturating_add(missing_parent_requests_without_evidence);
                                 }
                                 if summary.authoritative_progress()
                                     && v2_pending_missing == 0
@@ -6521,6 +6679,13 @@ async fn main() -> Result<()> {
                                 .as_ref()
                                 .map(|session| session.peer_id.clone());
                             let mut missing_parent_requests_issued = 0usize;
+                            let inbound_dependency_evidence = dependency_evidence_cache
+                                .header_is_dependency_evidence(
+                                    &guard,
+                                    p2p_protocol_identity.as_ref(),
+                                    &block.header,
+                                );
+                            let mut missing_parent_requests_without_evidence = 0u64;
                             for parent in &missing_parents {
                                 let selected_parent_reference =
                                     selected_segment_session.as_ref().is_some_and(|session| {
@@ -6565,12 +6730,28 @@ async fn main() -> Result<()> {
                                             peer_id,
                                         )
                                     }
-                                    ActivatedV2MissingParentFetchRoute::Generic => block_requests
-                                        .should_issue_getblock_for_peers(
-                                            parent,
-                                            now_unix(),
-                                            active_peer_ids(&p2p),
-                                        ),
+                                    // Only a block with dependency PoW evidence may
+                                    // take a slot in the bounded GetBlock tracker for
+                                    // its missing parents; sync recovers the rest.
+                                    ActivatedV2MissingParentFetchRoute::Generic
+                                        if !inbound_dependency_evidence =>
+                                    {
+                                        missing_parent_requests_without_evidence =
+                                            missing_parent_requests_without_evidence
+                                                .saturating_add(1);
+                                        false
+                                    }
+                                    ActivatedV2MissingParentFetchRoute::Generic => {
+                                        // The sender of this block has its parents: ask it first
+                                        // if the broadcast below goes unanswered.
+                                        if let Some(source) = peer_id.as_deref() {
+                                            block_requests.note_dependency_source(source, parent);
+                                        }
+                                        // The first request is a broadcast, not addressed to any
+                                        // peer, so it is tracked unassigned; a timeout then rotates
+                                        // to peer-addressed requests, sender first.
+                                        block_requests.should_issue_getblock(parent, now_unix())
+                                    }
                                     ActivatedV2MissingParentFetchRoute::Suppressed => false,
                                 };
                                 if !admitted {
@@ -6584,28 +6765,36 @@ async fn main() -> Result<()> {
                                     continue;
                                 }
 
-                                let request_result = if let Some(ref p2p_handle) = p2p {
-                                    match &missing_parent_route {
-                                        ActivatedV2MissingParentFetchRoute::SelectedPeer(
-                                            peer_id,
-                                        ) => p2p_handle
-                                            .request_block_from(peer_id, parent)
-                                            .map(|_| ()),
-                                        ActivatedV2MissingParentFetchRoute::Generic => p2p_handle
-                                            .request_block_for_dependency(parent)
-                                            .map(|registration| {
-                                                if let Some(id) = registration {
-                                                    block_requests
-                                                        .note_dependency_registration(parent, id);
+                                let request_result =
+                                    if let Some(ref p2p_handle) = p2p {
+                                        match &missing_parent_route {
+                                            ActivatedV2MissingParentFetchRoute::SelectedPeer(
+                                                peer_id,
+                                            ) => p2p_handle
+                                                .request_block_from(peer_id, parent)
+                                                .map(|_| ()),
+                                            ActivatedV2MissingParentFetchRoute::Generic => {
+                                                if inbound_dependency_evidence {
+                                                    p2p_handle.request_block_for_dependency(parent)
+                                                } else {
+                                                    p2p_handle.request_block(parent).map(|()| None)
                                                 }
-                                            }),
-                                        ActivatedV2MissingParentFetchRoute::Suppressed => {
-                                            continue;
+                                                .map(|registration| {
+                                                    if let Some(id) = registration {
+                                                        block_requests
+                                                            .note_dependency_registration(
+                                                                parent, id,
+                                                            );
+                                                    }
+                                                })
+                                            }
+                                            ActivatedV2MissingParentFetchRoute::Suppressed => {
+                                                continue;
+                                            }
                                         }
-                                    }
-                                } else {
-                                    continue;
-                                };
+                                    } else {
+                                        continue;
+                                    };
 
                                 let mut request_sent = false;
                                 match request_result {
@@ -6649,6 +6838,12 @@ async fn main() -> Result<()> {
                                     request_sent,
                                     "missing parent discovered; routed GetBlock request"
                                 );
+                            }
+                            if missing_parent_requests_without_evidence > 0 {
+                                let mut rt = runtime.write().await;
+                                rt.missing_parent_requests_without_evidence_total = rt
+                                    .missing_parent_requests_without_evidence_total
+                                    .saturating_add(missing_parent_requests_without_evidence);
                             }
                             if final_same_height_reconcile_block {
                                 let mut rt = runtime.write().await;
@@ -8943,12 +9138,19 @@ async fn main() -> Result<()> {
                                         peer_id: source_peer,
                                         block,
                                     } => {
-                                        if let Err(error) = p2p_handle
+                                        let submitted = p2p_handle
                                             .submit_reconstructed_compact_block_v1(
                                                 &source_peer,
                                                 &block,
-                                            )
-                                        {
+                                            );
+                                        if submitted.is_ok() {
+                                            reconstructed_resubmit.note_submitted(
+                                                &source_peer,
+                                                &block,
+                                                now_unix(),
+                                            );
+                                        }
+                                        if let Err(error) = submitted {
                                             warn!(
                                                 peer = %source_peer,
                                                 block_hash = %block.hash,
@@ -9184,6 +9386,9 @@ async fn main() -> Result<()> {
                         );
                     }
                     InboundEvent::PeerDisconnected(peer) => {
+                        // Parents every previous peer failed may be served by
+                        // the peers that remain; let them be requested again.
+                        block_requests.note_peer_set_changed();
                         if let Some(compact_runtime) = compact_relay_daemon_runtime.as_mut() {
                             compact_runtime.peer_disconnected(&peer);
                             let telemetry = compact_runtime.telemetry();
@@ -9201,6 +9406,7 @@ async fn main() -> Result<()> {
                         );
                     }
                     InboundEvent::PeerConnected(peer) => {
+                        block_requests.note_peer_set_changed();
                         compact_relay_probe_schedule.note_peer_connected(&peer);
                         let peers_connected = p2p
                             .as_ref()

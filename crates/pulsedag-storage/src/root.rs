@@ -15,6 +15,10 @@ mod protocol_identity;
 mod protocol_restore;
 mod protocol_runtime_v2;
 mod protocol_startup_v2;
+#[cfg(feature = "pulsehash-study")]
+mod pulsehash_history_disk;
+#[cfg(test)]
+mod pulsehash_rocksdb_study;
 
 pub use fast_sync_manifest::{
     FastSyncSnapshotBundleV1, FastSyncSnapshotManifestV1, FAST_SYNC_SNAPSHOT_MANIFEST_VERSION,
@@ -31,8 +35,11 @@ pub use fast_sync_transfer::{
     MIN_FAST_SYNC_SNAPSHOT_CHUNK_BYTES,
 };
 pub use native_accepted_disk_v3::{
-    NativeV3AcceptedDiskRowV1, NativeV3AcceptedRocksDbReadOnlyV1, NativeV3IndependentJournalV1,
+    NativeV3AcceptedDiskRowV1, NativeV3AcceptedRocksDbReadOnlyV1, NativeV3AcceptedSnapshotV1,
+    NativeV3IndependentJournalV1,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use native_envelope_v3::pulsehash::PulseHashHybridEnvelopeFrame;
 pub use native_envelope_v3::{
     NativeV3EnvelopeRestoreRecordV1, MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES,
     NATIVE_V3_ENVELOPE_RESTORE_RECORD_VERSION,
@@ -60,3 +67,9 @@ pub use protocol_runtime_v2::{
     ActivatedV2P2pRuntimeRecordV1, ACTIVATED_V2_P2P_RUNTIME_RECORD_FORMAT_VERSION,
     ACTIVATED_V2_P2P_RUNTIME_STORAGE_KEY,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::maturity::{
+    PulseHashMaturityBase, PulseHashMaturityJob, PulseHashMaturityJournal, PulseHashNonceError,
+};
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};

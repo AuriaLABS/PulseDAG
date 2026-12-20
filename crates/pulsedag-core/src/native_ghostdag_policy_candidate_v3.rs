@@ -1,6 +1,6 @@
 //! Dormant native-v3 GHOSTDAG policy *candidate*, for reproducible study ONLY.
 //!
-//! Consumes a fully genesis-bound, KHeavyHash-authenticated parent-DAG and
+//! Consumes a fully genesis-bound, proof-authenticated parent DAG and
 //! derives selected-parent, greedy K-cluster blue/red, inclusive blue-work and
 //! score from immutable headers. Rules are PROPOSED (#1309), not frozen.
 //! No mining, P2P, rewards, UTXO, contract execution or activation calls this.
@@ -263,6 +263,34 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
         candidate_tips,
         headers,
     )?;
+    score_ordered(
+        frozen_genesis_hash,
+        headers,
+        topo.ordered_reachable_headers,
+        trial_k,
+        candidate_work,
+    )
+}
+
+// Private scoring step shared by dormant adapters after header authentication.
+fn score_ordered(
+    frozen_genesis_hash: &str,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    ordered: Vec<BlockId>,
+    trial_k: usize,
+    credit: impl Fn(u32) -> Result<CandidateWork512, PulseError>,
+) -> Result<CandidateGhostdagEvaluation, PulseError> {
+    score_ordered_inner(frozen_genesis_hash, headers, ordered, trial_k, credit, None)
+}
+
+fn score_ordered_inner(
+    frozen_genesis_hash: &str,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    ordered: Vec<BlockId>,
+    trial_k: usize,
+    credit: impl Fn(u32) -> Result<CandidateWork512, PulseError>,
+    unmined_tip: Option<&str>,
+) -> Result<CandidateGhostdagEvaluation, PulseError> {
     let mut past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     let mut blue_past: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
     // Exact incomparable-blue counts per authenticated blue past. Carry these
@@ -271,7 +299,7 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
     let mut blue_anticone_counts: BTreeMap<BlockId, BTreeMap<BlockId, usize>> = BTreeMap::new();
     let mut derived: BTreeMap<BlockId, CandidateBlockMetadata> = BTreeMap::new();
 
-    for block in topo.ordered_reachable_headers {
+    for block in ordered {
         let h = headers
             .get(&block)
             .ok_or_else(|| invalid("missing authenticated block"))?;
@@ -391,16 +419,18 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
             .checked_add(1)
             .and_then(|v| v.checked_add(blues.len() as u64))
             .ok_or_else(|| invalid("blue score overflow"))?;
-        if h.blue_score != score {
+        let preview = unmined_tip == Some(block.as_str());
+        if !preview && h.blue_score != score {
             return Err(invalid(format!(
                 "committed blue score differs from independently derived candidate at {block}"
             )));
         }
-        let mut work = parent
-            .blue_work
-            .checked_add(candidate_work(h.difficulty)?)?;
+        let mut work = parent.blue_work;
+        if !preview {
+            work = work.checked_add(credit(h.difficulty)?)?;
+        }
         for blue in &blues {
-            work = work.checked_add(candidate_work(headers[blue].difficulty)?)?;
+            work = work.checked_add(credit(headers[blue].difficulty)?)?;
         }
         past.insert(block.clone(), ancestors);
         // The current block descends from every accepted blue in its inclusive
@@ -429,9 +459,70 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
     })
 }
 
+/// Only compare suffixes whose common prefix, proofs and targets the
+/// maturity replay has already checked. The common work cancels out.
+#[cfg(feature = "pulsehash-study")]
+pub(crate) fn compare_d8_pair_work(
+    left: [u32; 2],
+    right: [u32; 2],
+) -> Result<Ordering, PulseError> {
+    use pulsehash_replay::scaled_work;
+    let total = |[a, b]: [u32; 2]| scaled_work(a)?.checked_add(scaled_work(b)?);
+    Ok(total(left)?.compare(&total(right)?))
+}
+
+#[cfg(test)]
+mod pow_pulsehash_v1_fork_study;
+
+#[cfg(any(test, feature = "pulsehash-study"))]
+mod pulsehash_replay;
+#[cfg(feature = "pulsehash-study")]
+pub use pulsehash_replay::{
+    derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,
+    PulseHashD8TemplateStudy,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // PQ-13 research only. Compare independent integer windows with both
+    // existing arithmetic paths. No trial header or work is admitted here.
+    #[test]
+    fn pow_pulsehash_v1_retarget_and_work_probes() {
+        use crate::retarget_v3::{
+            expected_difficulty_for_v3_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+        };
+
+        let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../docs/fixtures/pulsehash_v1_1_retarget.json"
+        ))
+        .unwrap();
+        assert_eq!(rows.len(), 13);
+        assert_eq!(PRODUCTION_V3_RETARGET_WINDOW, 20);
+        for row in rows {
+            let bits = u32::try_from(row["bits"].as_u64().unwrap()).unwrap();
+            let step = row["interval_ns"].as_u64().unwrap();
+            let samples: Vec<_> = (0..20_u64)
+                .rev()
+                .map(|i| V3RetargetSample {
+                    timestamp_ns: 1 + i * step,
+                    bits,
+                })
+                .collect();
+            let d = expected_difficulty_for_v3_window_ns(&samples).unwrap();
+            assert_eq!(d.observed_intervals, 19);
+            assert_eq!(d.average_interval_ns, step);
+            let multiplier = row["multiplier_bps"].as_u64().unwrap();
+            let expected = row["next_bits"].as_u64().unwrap();
+            assert_eq!(d.work_multiplier_bps, multiplier);
+            assert_eq!(u64::from(d.expected_bits), expected);
+            let before = candidate_work(bits).unwrap().decimal();
+            let after = candidate_work(d.expected_bits).unwrap().decimal();
+            assert_eq!(before, row["work_before"].as_str().unwrap());
+            assert_eq!(after, row["work_after"].as_str().unwrap());
+        }
+    }
 
     #[test]
     fn independent_256_bit_work_and_checked_512_bit_math() {

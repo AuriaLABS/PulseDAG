@@ -31,9 +31,30 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          # Its only other consumer is the dormant stable-txid mempool index (PQ-04 §2.1 item 3).
-          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/tx_v3.rs"
-          test "$(git grep -l apply_dormant_hybrid_utxo_spend_v3 -- '*.rs')" = "crates/pulsedag-core/src/tx_v3.rs"
+          # Its only other consumers are the dormant stable-txid mempool index (PQ-04 §2.1 item 3)
+          # and the dormant hybrid GD-08 ordinary-spend diagnostic (#1702).
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/tx_v3.rs"
+          candidate="crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
+          fork="${candidate%.rs}/pow_pulsehash_v1_fork_study"
+          mixed="$fork/mixed.rs"
+          refs="$(git grep -n -F apply_dormant_hybrid_utxo_spend_v3 -- '*.rs')"
+          if [[ -f "$mixed" ]]; then
+            python3 - "$candidate" "$fork.rs" "$mixed" <<'PY'
+          import sys
+          from pathlib import Path
+
+          assert '#[cfg(test)]\nmod pow_pulsehash_v1_fork_study;' in Path(sys.argv[1]).read_text(encoding="utf-8")
+          assert "\nmod mixed;\n" in Path(sys.argv[2]).read_text(encoding="utf-8")
+          source = Path(sys.argv[3]).read_text(encoding="utf-8")
+          assert [line.strip() for line in source.splitlines() if "apply_dormant_hybrid_utxo_spend_v3" in line] == [
+              "apply_dormant_hybrid_utxo_spend_v3, compute_txid_v3, compute_wtxid_v3, signing_message_v3,",
+              "apply_dormant_hybrid_utxo_spend_v3(tx, binding, view, &eligible, height),",
+          ]
+          PY
+            # The bounded replay uses the helper from its test-only module.
+            refs="$(grep -v -F "$mixed:" <<< "$refs")"
+          fi
+          test "$(cut -d: -f1 <<< "$refs" | sort -u)" = "crates/pulsedag-core/src/tx_v3.rs"
       - name: Exact candidate regression
         run: |
           set -euo pipefail

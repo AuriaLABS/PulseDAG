@@ -1,6 +1,6 @@
-# Public testnet readiness criteria (preparation scope)
+# Public testnet operational validation criteria (T1)
 
-These criteria define operational readiness for a later public-testnet decision.
+These retained stricter drill metrics apply on the authorized public native-v3 testnet, after T0 GO. They do not require a separate live private network. The [testnet-first launch runbook](../runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and #781 are authoritative for minimum pre-GO entry and independent mainnet decisions.
 
 Scope guardrails:
 - no consensus changes,
@@ -53,7 +53,7 @@ All staging drills require UTC timestamps, owner attribution, pass/fail result, 
 
 ## C. Decision posture
 
-- Passing this checklist means **ready for public-testnet decision review**, not launch.
+- Passing this checklist establishes only the specified T1 drill evidence, not a launch or promotion decision.
 - Any failed criterion or missing evidence keeps status at **not ready / no-go**.
 
 ## D. Drill scoring model (practical + auditable)
@@ -79,4 +79,4 @@ Status remains **NO-GO** if any are true:
 - Recovery/rejoin thresholds are not met within declared bounds.
 - External miner degradation remains unresolved at closeout.
 
-Passing all criteria indicates **ready for public-testnet decision review only** (not launch authorization).
+Passing all criteria indicates T1 operational drill acceptance only. It does not replace the >=30-day public-testnet evidence or the separate mainnet GO.

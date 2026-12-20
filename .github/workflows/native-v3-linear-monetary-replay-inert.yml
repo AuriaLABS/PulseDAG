@@ -83,6 +83,10 @@ jobs:
             native_32_block_monetary_disk_replay_survives_writer_restart \
             native_sibling_snapshot_commitment_survives_atomic_reopen \
             near_limit_full_native_frame_has_compact_bounded_row_round_trip \
+            accepted_snapshot_preserves_generation_across_a_later_commit \
+            serialized_native_writer_poison_requires_durable_recovery \
+            serialized_native_writers_commit_only_one_competing_generation \
+            serialized_native_writer_requires_recovery_after_uncertain_write \
             partial_seal_update_keeps_the_old_membership_generation_visible \
             body_only_or_accepted_index_without_journal_never_becomes_accepted \
             consistent_native_read_rejects_tampered_or_incomplete_seals; do

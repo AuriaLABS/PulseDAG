@@ -1965,6 +1965,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pulsehash_reservations_stop_public_v1_submit_before_the_actor() {
+        let (mut state, _) = build_state_with_fake_p2p();
+        state.p2p = None;
+        let chain = pulsedag_core::genesis::init_chain_state(
+            pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.to_owned(),
+        );
+        let known = chain.dag.blocks[&chain.dag.genesis_hash].clone();
+        let fresh = build_candidate_block(
+            vec![chain.dag.genesis_hash.clone()],
+            1,
+            1,
+            vec![build_coinbase_transaction("kaspa:qptestminer", 50, 1)],
+        );
+        assert!(!chain.dag.blocks.contains_key(&fresh.hash));
+        *state.chain.write().await = chain;
+        assert!(
+            super::super::mining_submit_protocol::rpc_protocol_identity(&state)
+                .unwrap()
+                .is_none()
+        );
+        for block in [known, fresh] {
+            assert_eq!(block.header.version, 1);
+            let Json(response) = super::super::mining_submit::post_mining_submit(
+                State(state.clone()),
+                Json(SubmitMinedBlockRequest {
+                    template_id: Some("reserved-test".to_owned()),
+                    block,
+                }),
+            )
+            .await;
+            let error = response.error.unwrap();
+            assert_eq!(error.code, "PROTOCOL_MISMATCH");
+            assert!(error.message.contains("PulseHash"));
+            assert!(response.data.is_none());
+        }
+        assert_eq!(state.runtime.read().await.pulsedag_mining_submits_total, 0);
+    }
+
+    #[tokio::test]
     async fn valid_template_leads_to_acceptable_mined_block() {
         let (state, _fake_p2p) = build_state_with_fake_p2p();
         let (template_id, block) = build_mined_template_block(&state).await;

@@ -1,0 +1,298 @@
+[
+  {
+    "control": false,
+    "precision": 0,
+    "address": "pulseq1qrxmd7r6fscezntp3eajasrv3eax9pmj8vck3kg80py8mqjsfenms3z030r",
+    "config": "0378d9fc13ec3c05ccee6b4c8a6270b6c093692522ffe51a67d50f5837704ee3",
+    "chain": "3a4d820886a1ce62a6db9def99856d406b3019ee33e26f45a8b3516d52004f4d",
+    "genesis": "2192f21bdb9fe98cca851893a298c6d44ff64d5dae0432cb3b029cd0e6971bab",
+    "spends": [
+      [
+        "92235fc7ad39c798c076c7ddf33a7ac987cfb6c6b21887deda2e48331cc42a94",
+        "59629c567cf83d0dc3f5b95d1e54f2456b2b3db26256a9bd695509f889b6d489"
+      ],
+      [
+        "4f475c32afcfdc7d601b462a032f7cf969ec24149420af23d52e21b816bde3de",
+        "a0b02de53d521c117db267d5afa865ce768be406092482ea2eeb5b65eaefaccc"
+      ],
+      [
+        "10fd2f8f6adb3419cde82486ea9f2620ed30f2ba6345fb1881b6a502030793f5",
+        "23849eb840aa80ae5fead24a82815fdc4ec27195cb4dd9ee861672bdd9dedc16"
+      ],
+      [
+        "9be3c0715608dcd9a4308d030d49d847f552f3d4c31e574735ad310900d69a5f",
+        "a3a2119930baa743762466fe2e2cc8947ed3ce929073db3e92a782f15fc3f1b0"
+      ],
+      [
+        "88fa1547e4a4bc2ed34652b4e7dab675f5e3e6aaa2b33af7af655548c429c06f",
+        "fda000ffc1e125458061eb0fdc1828c06a3820fb0d457f33ffac5ec03a0bb7c2"
+      ]
+    ],
+    "bits": [
+      545259519,
+      543581797,
+      545259519,
+      545259519,
+      542239620,
+      542239620,
+      541165878,
+      545259519,
+      542239620,
+      542836083,
+      543378317,
+      543878736,
+      544346157,
+      544786448,
+      545202805,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519
+    ],
+    "checkpoint": "1d8d1734f93080a1da9269633a8198626029b41f3ff3a6723e1db1c519600021",
+    "checkpoint_state": "f1224643e04566f77eea6c5ad050619ac129383a1d600921144cfb0adf357c05",
+    "checkpoint_order": "2abd835a8e04a64750bd9299916a894ec8c9ffc5b10c50e08a5aab5df84beb19",
+    "final_order": "9a1da3f26342fddc5e471957c264804ca2f5f5aad5123a7b139a887fd24c77b7",
+    "snapshot": "36ea473242b77b8e60a2fba49ff4a404fc25457416114466ffb26f3e8875c233",
+    "signature": "71c1524cb3689f61366daec51e38c1d3194e426948ddd3c543a56619c269f510",
+    "tip": "8fb554d1616badff4a4e2be99cd81ed571ea406795e892dfe7ac7a8afd473d3d",
+    "state": "dc679164a554c7113f6580b22ab2bc91d649e1160ad415026367c148f613a724",
+    "work": "63",
+    "transcript": "7399446faf0270727b6d40fe8ff4c20cd27d9527a8d9f4416ed9e8459087be80"
+  },
+  {
+    "control": false,
+    "precision": 64,
+    "address": "pulseq1qrxmd7r6fscezntp3eajasrv3eax9pmj8vck3kg80py8mqjsfenms3z030r",
+    "config": "d2bd543c118f0be03925d2850b1e0f40d60f10277962593d244573d09ffdff91",
+    "chain": "ef7687862533eacf7a796d1301a328223b85f1ec8a422d496f5a3b9b75d011a5",
+    "genesis": "2ea61b5948ed14e57dd342a68e942fb39d0426584941eeafc42271e0af68d942",
+    "spends": [
+      [
+        "b3cffce7d85610bcbdf46eeb8ba7a271f7ab12e23d5c9f0a5ccf63b3be9fe528",
+        "73b849ceb787cb27420f4ecfd2a2ba80c59ac8aeb77dea8b939b9dd0b2f2903f"
+      ],
+      [
+        "f48e6c0b60a45be1b6b094cc89c1b0c1e98323467c7b426c2d1b01f977275a9f",
+        "0f0126028077ce4853ee736d8e531a4f71f1abf53269fc6cd41da30e21fe83a1"
+      ],
+      [
+        "ef5c2f453af58ec652b09b9e1d9c34a00fc0f5583bd333b5abf5a8cd48e6bd30",
+        "1e4613f7118148bf41576c5164a642251d34fb90d28f41f4c4c99a27cb870061"
+      ],
+      [
+        "cc416f38756a885335e126d797b6028f5fddffdce279a4509630999ed5024969",
+        "7842d7e2733ab419a62d841a68ad7b03e5d668cc2e8ec53ce2b6f43b76f37e65"
+      ],
+      [
+        "756486354e596881bf2c39778019e0c614c7c7a92a144fd02337fd0ee3254e58",
+        "da8d3f890640f9cae42e7ef14b3d981db1fa1adceaa0def9d512c5c8cc11ffae"
+      ]
+    ],
+    "bits": [
+      545259519,
+      543581797,
+      545259519,
+      545259519,
+      542239620,
+      542239620,
+      541165878,
+      545259519,
+      542239620,
+      542836083,
+      543378317,
+      543878736,
+      544346157,
+      544786448,
+      545202805,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519
+    ],
+    "checkpoint": "a5d799f3bd2fac462526a5f9faf6713cfe9c3a54aece770792d0c994b2a6dfba",
+    "checkpoint_state": "d4e74ea1397c766a78b16634c19f6f9f511241dc1e0e670e379e97ddfd0485d9",
+    "checkpoint_order": "fdae21d51c337cfdd9ce27ff883bd9771d0c67f1cd056592037feb2b99ac192a",
+    "final_order": "5b7921c1e3a640768cb482c31fea3fc852de77ef3c2418bc0cab24ad538cf36e",
+    "snapshot": "325b4d8a0f651173e032e4df565382cb129f5c3d71c31d5e2513904792120b99",
+    "signature": "abfa9d59def6ed7c82072a89824a1155382fac45340bd0caec793005a9d4a6c5",
+    "tip": "1c273fb15e9f1b234512546e35faeb6d89617ecc36d62e1fad06a24f36e2b036",
+    "state": "1c853c297a1a7f2f06e94d012d7eaf2de7b1ae6f3e61eafca451847f7e350f4e",
+    "work": "1218173033197352297943",
+    "transcript": "20ca7f3e879970d50703b1ee3336e82f7820ef03356b3b9f550ab9ff4f628141"
+  },
+  {
+    "control": true,
+    "precision": 0,
+    "address": "pulseq1qrxmd7r6fscezntp3eajasrv3eax9pmj8vck3kg80py8mqjsfenms3z030r",
+    "config": "0378d9fc13ec3c05ccee6b4c8a6270b6c093692522ffe51a67d50f5837704ee3",
+    "chain": "e99561f367dbf07a31747ec3d1471d334150c7b600ee690ba93a819cb168f502",
+    "genesis": "444c30839da2118ff6ea104d139e898c10728c72a70495dd290d0aa89d45f31c",
+    "spends": [
+      [
+        "7f42927de308f21ca6521d6d888a86c3e8d501c66002c5407e1740aef491df3b",
+        "ccfb5529fe7fab3be08210316802760f461660584cf7abbbfa1d118bac1bebe1"
+      ],
+      [
+        "d1d1d9afa23f99956ba7c68743b5410e4490dbc6490b77f8fd9c8b025adb83d5",
+        "77b3c6ec1741acc2ee8bd9ed26f815273a065837a0f62eb1e0955c12cc7a744b"
+      ],
+      [
+        "d2b5737825d4f8ded0d7d806482245912743cf5f5845f8573cc231e142cd74d6",
+        "355a720b851b9f06a938121a4ab9cca1318164f25d659fdaace4e0fbfb5d3570"
+      ],
+      [
+        "b36b92e558955b2ff5be8617aaea530b4d95643af79e9a94b948fb19ed93b104",
+        "00f6d57703cb08191b75e125655fb519aed6f6e6136b7fc8987f203b47d16e37"
+      ],
+      [
+        "60eba294f06edc9e639faef29d326a8f35f430fd666c792dd52b5c12c8fb53ba",
+        "3f72ac71274ce5d8cee7cdc2e240bd3252b53a1fea1387fbfbba2a2e760d6caf"
+      ]
+    ],
+    "bits": [
+      545259519,
+      543581797,
+      545259519,
+      545259519,
+      542239620,
+      542239620,
+      541165878,
+      545259519,
+      542239620,
+      542836083,
+      543378317,
+      543878736,
+      544346157,
+      544786448,
+      545202805,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519
+    ],
+    "checkpoint": "a645095bf7ead838865b531ef090d392a94b43c1a91ba08d3e31a2f64c254ac5",
+    "checkpoint_state": "21b02b677e55a7cba43c8dd485b9f24341ecaf5088bc66d9a0d303e94dca7afe",
+    "checkpoint_order": "aaebd2b844b1cb47a0e9adbbf96bbbb7053bf54501481139f6e9db7958bd25d3",
+    "final_order": "1fdd613350a151f8b93aa0e6726e14164ad96498d4b3f45e643ba96a2ac01fe3",
+    "snapshot": "e5b202de247a5977f88cdab9beaba46a69c384296f6c95595cc1da9e5abb69fb",
+    "signature": "5976f4861881d1dda4aae47af6f9c9257542ac115f3482e5198a48170df367f3",
+    "tip": "3a4ddcb4b1c2884a214a73933768bb9e72ea355fa06f7c270e0a6246a4ec990f",
+    "state": "886aba3ad403702f26c8e2927c8af26dfec76430e44a604d91d81e7ae55a6409",
+    "work": "63",
+    "transcript": "38cedff3f8772a2cddd968458a9a256319d6bc7dd50b744348c4cf4dcb8372dd"
+  },
+  {
+    "control": true,
+    "precision": 64,
+    "address": "pulseq1qrxmd7r6fscezntp3eajasrv3eax9pmj8vck3kg80py8mqjsfenms3z030r",
+    "config": "d2bd543c118f0be03925d2850b1e0f40d60f10277962593d244573d09ffdff91",
+    "chain": "700d73918acc836b6a0a4abfe573ab8e75d7b63f422bfa0b98d67f6c33f04b28",
+    "genesis": "9f443dff5c6670e5f90ebf3b3d7a111de5c84f90ec0c010014b034865f56cbd3",
+    "spends": [
+      [
+        "4bf7310726680d714d15cb7498da88f07cbe7b7ed85403f03e0b883c0ac71ea8",
+        "49b21d536e7b45d5505957e52984960a05c4f7a2ae300697ce8516207bc4ef4a"
+      ],
+      [
+        "6592e71b705106440b504808a4fac3a620a4d564c2ccfeee00ca85b52f87de7d",
+        "21f18e796e67b4235c861d71cfe548b37db1097d50e101d42937e76c671bb3f2"
+      ],
+      [
+        "a01e06da1471ea3874fb8145067dc6a988cce3ac03765cabbabc5ed3c4d6f0e2",
+        "7297c684b6a1612147bdb09fa17c59a37cfb553cd04b1af004cc60b7908f6878"
+      ],
+      [
+        "94b3f0402bb26d699740f3a4c51ac595fcf458373bd9cef4f86d9217aa194ead",
+        "3b3945728a9d03bb272121f937eb1a805d32d0e0bc856336e54699e1b33168a6"
+      ],
+      [
+        "514e809149269e25aacd8cb87e6ab2747b697f6f08e7148011e920e40966b511",
+        "c846e3be8a887f245e1d99607a6cead38375e4498fb9df7262b45216c7584ba8"
+      ]
+    ],
+    "bits": [
+      545259519,
+      543581797,
+      545259519,
+      545259519,
+      542239620,
+      542239620,
+      541165878,
+      545259519,
+      542239620,
+      542836083,
+      543378317,
+      543878736,
+      544346157,
+      544786448,
+      545202805,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519,
+      545259519
+    ],
+    "checkpoint": "776f394a5aa49a23217391e1b5d1d7925d671174a3374ada85d3d491cb531223",
+    "checkpoint_state": "ab0fa4d928384eb6e0d4969ff17f3b2ef0e6f0227c584294ac73418852e1dec5",
+    "checkpoint_order": "14894a2fcf4e6d81272db609428c58222ef0d2938839fd118567c06e3a8049c3",
+    "final_order": "92df2056f3a56e6fe9ce9e1a95586832eeb04398c1ed590dd52832d6fae72526",
+    "snapshot": "647c60970dc49086e82ab9eec94e16d9570b3d640cfcc8648c81f8a0b44e580d",
+    "signature": "f62f34c765ce3ea9b0c09f65f252f03285a703c96c7ae092a30f06b0c282663f",
+    "tip": "3d2ee0c5b56f535e316640bde6d6587a856bcc5eacba482c59eddac5e56159c2",
+    "state": "9a66a181a3b90b59f07cc454714247f45fc23617b103991177421db1b889488c",
+    "work": "1218173033197352297943",
+    "transcript": "4308be150eebc5a8ee6d13c3a13740f9a6b73bb22ea271924b0d85847c635abf"
+  }
+]
