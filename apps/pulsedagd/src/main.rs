@@ -3026,9 +3026,8 @@ async fn main() -> Result<()> {
                                     peer = %peer,
                                     block_hash = %block.hash,
                                     error = %error,
-                                    "failed resubmitting undelivered reconstructed compact block"
+                                    "failed resubmitting undelivered reconstructed compact block; kept for the next second"
                                 );
-                                reconstructed_resubmit.note_delivered(&block.hash);
                             } else {
                                 info!(
                                     peer = %peer,

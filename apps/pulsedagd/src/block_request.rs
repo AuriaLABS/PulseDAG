@@ -782,7 +782,7 @@ impl BlockRequestTracker {
         self.resolve(hash);
     }
 
-    fn eligible_peers_for_hash(&self, hash: &str, peers: &[String]) -> Vec<String> {
+    fn eligible_peers_for_hash(&self, hash: &str, peers: &[String]) -> Vec<(String, i64)> {
         let mut scored = peers
             .iter()
             .map(|peer| {
@@ -813,7 +813,7 @@ impl BlockRequestTracker {
         // would let one hinted peer that times out exhaust the hash while
         // other connected peers were never asked.
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scored.into_iter().map(|(peer, _)| peer).collect()
+        scored
     }
 
     fn retry_backoff_secs(timeout_secs: u64, retry_count: u8) -> u64 {
@@ -847,18 +847,31 @@ impl BlockRequestTracker {
         }
         let not_found = self.not_found_by_hash.get(hash);
         let timed_out = self.timed_out_by_hash.get(hash);
-        for offset in 0..peers.len() {
-            let idx = (self.next_peer_index + offset) % peers.len();
-            let peer = &peers[idx];
-            if not_found.is_some_and(|failed| failed.contains(peer))
-                || timed_out.is_some_and(|failed| failed.contains(peer))
-            {
-                continue;
+        // Peers are tried by score tier, best first; round-robin applies only
+        // among peers of equal score, so a shared cursor advanced by another
+        // hash can never skip a better-hinted peer for this one.
+        let mut tier_start = 0;
+        while tier_start < peers.len() {
+            let score = peers[tier_start].1;
+            let tier_len = peers[tier_start..]
+                .iter()
+                .take_while(|(_, s)| *s == score)
+                .count();
+            let tier = &peers[tier_start..tier_start + tier_len];
+            for offset in 0..tier_len {
+                let idx = (self.next_peer_index + offset) % tier_len;
+                let peer = &tier[idx].0;
+                if not_found.is_some_and(|failed| failed.contains(peer))
+                    || timed_out.is_some_and(|failed| failed.contains(peer))
+                {
+                    continue;
+                }
+                if counts.get(peer.as_str()).copied().unwrap_or(0) < self.max_pending_per_peer {
+                    self.next_peer_index = idx.wrapping_add(1);
+                    return Some(peer.clone());
+                }
             }
-            if counts.get(peer.as_str()).copied().unwrap_or(0) < self.max_pending_per_peer {
-                self.next_peer_index = (idx + 1) % peers.len();
-                return Some(peer.clone());
-            }
+            tier_start += tier_len;
         }
         None
     }
@@ -1502,6 +1515,20 @@ mod tests {
         assert_eq!(outcome.peer.as_deref(), Some("miner"));
         // The unassigned broadcast did not count as a failure of any peer.
         assert!(!tracker.has_timed_out_peer("parent"));
+    }
+
+    /// The round-robin cursor is shared across hashes; it must not skip the
+    /// hinted sender of a second missing parent (Codex review on #1830).
+    #[test]
+    fn hinted_sender_is_chosen_for_every_parent_despite_round_robin() {
+        let peers = || ["flood-a", "flood-b", "miner"].map(String::from).to_vec();
+        let mut tracker = BlockRequestTracker::with_limits(8, 2, 64, 16);
+        for parent in ["parent-1", "parent-2", "parent-3"] {
+            tracker.note_dependency_source("miner", parent);
+            assert!(tracker.should_issue_getblock(parent, 100));
+            let outcome = tracker.retry_after_timeout(parent, 108, peers());
+            assert_eq!(outcome.peer.as_deref(), Some("miner"), "{parent}");
+        }
     }
 
     /// A hinted peer that fails must not exhaust a hash while other
