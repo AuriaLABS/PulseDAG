@@ -68,7 +68,6 @@ impl AuthenticatedStartup<'_> {
     }
 }
 
-
 // A separate signed-message domain, not a second network protocol. The
 // generic v1 pin above remains for historical comparison fixtures.
 const D8_DOMAIN: &[u8] = b"PulseDAG/PulseHash/startup-pin-d8-study/v1";

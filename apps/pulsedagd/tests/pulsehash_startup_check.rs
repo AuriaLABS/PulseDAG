@@ -121,7 +121,11 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         assert!(!rejected.status.success());
         assert!(String::from_utf8_lossy(&rejected.stderr).contains("local identity or genesis pin"));
     }
-    fs::write(dir.join("pin.json"), serde_json::to_vec(&local_json).unwrap()).unwrap();
+    fs::write(
+        dir.join("pin.json"),
+        serde_json::to_vec(&local_json).unwrap(),
+    )
+    .unwrap();
 
     let history_args = ["history.json", PARENT];
     let write_history = |nonce| {

@@ -143,13 +143,9 @@ pub fn run(args: &[String]) -> Result<()> {
                     commitment,
                 )
             }
-            (Some(expected_generation), None) => PulseHashD8RpcHistory::from_rocksdb(
-                path,
-                expected_generation,
-                chain,
-                &genesis,
-                tip,
-            ),
+            (Some(expected_generation), None) => {
+                PulseHashD8RpcHistory::from_rocksdb(path, expected_generation, chain, &genesis, tip)
+            }
             (None, _) => {
                 let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
                 PulseHashD8RpcHistory::from_headers(
