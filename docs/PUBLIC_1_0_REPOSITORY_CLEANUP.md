@@ -56,16 +56,17 @@ Before editing consensus code, freeze a single initial-v3 protocol contract cove
 
 ## Implementation slices in review
 
-All work below is in draft pull requests and remains unmerged. The following is an observed GitHub Actions snapshot on 20 December 2026; no local test runs were performed during this cleanup pass.
+All work below is in draft pull requests and remains unmerged. The following is an observed GitHub Actions snapshot on 20 December 2026, counting pull-request workflows only (not additional dynamic checks); no local test runs were performed during this cleanup pass.
 
 | PR | Scope | State |
 |---|---|---|
-| [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817) | Set the software release to 1.0.0, reconcile release-facing docs/tooling, and move observability assets to the 1.0.0 path while preserving protocol-sensitive chain and monetary identifiers. | Draft; `d16171eadb6f`; 0/71 workflows passed, 0 failed, 71 pending. |
-| [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | Extract daemon test modules from `apps/pulsedagd/src/main.rs`. | Draft; `3ef2254c880c`; 11/25 workflows passed, 0 failed, 14 pending. |
-| [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | Extract P2P tests and move memory runtime/status models into focused modules. | Draft; `a222cde3cdf6`; 0/25 workflows passed, 0 failed, 25 pending. |
-| [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | Extract storage tests from the main storage module. | Draft; `f46b221c2ffe`; 17/17 workflows passed, 0 failed, 0 pending. |
-| [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | Extract miner tests from the CLI entrypoint. | Draft; `f6e67273f811`; 0/20 workflows passed, 0 failed, 20 pending. |
-| [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | Extract RPC runtime tests and move event/SSE handlers into a focused module. | Draft; `13a4aabeb063`; 0/17 workflows passed, 0 failed, 17 pending. |
+| [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817) | Canonical consolidated software 1.0.0 candidate (113 files); release paths/locks/modes, observability and guardrails; retains protocol-sensitive identifiers. | Draft; `f0044fc746a8`; 0/71 PR workflows passed, 0 failed, 71 pending. |
+| [#1818](https://github.com/AuriaLABS/PulseDAG/pull/1818) | Alternative release proposal (56 files), reconciled into #1817; reference only, no separate merge. Close after consolidated CI verification. | Draft; `796420ed53a8`; 58/65 PR workflows passed, 7 failed, 0 pending. |
+| [#1819](https://github.com/AuriaLABS/PulseDAG/pull/1819) | Extract daemon test modules from `apps/pulsedagd/src/main.rs`. | Draft; `3ef2254c880c`; 24/25 PR workflows passed, 0 failed, 1 pending. |
+| [#1820](https://github.com/AuriaLABS/PulseDAG/pull/1820) | Extract P2P tests and move memory runtime/status models into focused modules. | Draft; `33f81b0d09b0`; 1/26 PR workflows passed, 0 failed, 25 pending. |
+| [#1821](https://github.com/AuriaLABS/PulseDAG/pull/1821) | Extract storage tests from the main storage module. | Draft; `f46b221c2ffe`; 17/17 PR workflows passed, 0 failed, 0 pending. |
+| [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | Extract miner tests from the CLI entrypoint. | Draft; `f6e67273f811`; 16/20 PR workflows passed, 0 failed, 4 pending. |
+| [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | Extract RPC runtime tests and move event/SSE handlers into a focused module; correct CI-reported import order. | Draft; `ebb073d199d7`; 0/16 PR workflows passed, 0 failed, 16 pending. |
 
 These are separate review units, not evidence that the v3-only migration is complete. The startup/genesis/consensus/P2P/wallet/miner/storage/replay blockers above still need implementation against one frozen protocol-v3 contract.
 
@@ -141,12 +142,12 @@ These are isolated draft pull requests based on the audited `main` commit. Tests
 | Miner entrypoint tests | [#1822](https://github.com/AuriaLABS/PulseDAG/pull/1822) | `main.rs`: 106 KB → 61 KB |
 | RPC runtime events and tests | [#1823](https://github.com/AuriaLABS/PulseDAG/pull/1823) | `runtime.rs`: 150 KB → 78 KB |
 
-The product-version update is prepared separately in [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817). All six PRs remain drafts pending review and any outstanding CI. The storage extraction passed its 17 observed workflows; the release, daemon, P2P, miner and RPC candidates have pending checks.
+The product-version update is consolidated in [#1817](https://github.com/AuriaLABS/PulseDAG/pull/1817); the alternative #1818 remains a reference, not a second integration candidate. The earlier #1817 P2P run passed all 572 library tests but failed repository hygiene on a stale roadmap marker. The consolidated head corrects that marker in the audit and hardening guards. The storage extraction passed all 17 observed PR workflows; the release, daemon, P2P, miner and RPC candidates have pending checks. All remain unmerged.
 
 ## Current execution status
 
 - [x] Audit the initial network protocol paths and record the v3 startup/genesis/runtime blockers.
-- [x] Prepare the software 1.0.0 identity patch in a separate draft PR.
+- [x] Prepare and consolidate the software 1.0.0 identity patch in #1817 (supersedes #1818; CI pending).
 - [x] Prepare first behavior-preserving source extractions across daemon, P2P, storage, miner, and RPC.
 - [ ] Review and validate the draft changes before merging.
 - [ ] Migrate production startup, consensus, P2P, wallet, miner, persistence, and replay to the single initial v3 protocol.
