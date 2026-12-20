@@ -9,6 +9,7 @@ mod live_protocol_sync_v1;
 mod memory_runtime;
 pub mod messages;
 mod outbound_relay_gate;
+mod p2p_identity;
 mod sync_state;
 mod tip_inventory;
 pub use memory_runtime::MemoryP2pHandle;
@@ -20,9 +21,9 @@ pub use status::{
 };
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
 
@@ -103,7 +104,6 @@ use crate::tip_inventory::*;
 pub const P2P_MODE_MEMORY_SIMULATED: &str = "memory-simulated";
 pub const P2P_MODE_LIBP2P_DEV_LOOPBACK_SKELETON: &str = "libp2p-dev-loopback-skeleton";
 pub const P2P_MODE_LIBP2P_REAL: &str = "libp2p-real";
-pub const DEFAULT_P2P_IDENTITY_FILE: &str = "p2p/identity.key";
 
 pub fn mode_connected_peers_are_real_network(mode: &str) -> bool {
     mode == P2P_MODE_LIBP2P_REAL
@@ -117,113 +117,10 @@ pub fn connected_peers_semantics(mode: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct P2pIdentityLoadResult {
-    pub keypair: identity::Keypair,
-    pub path: Option<PathBuf>,
-    pub loaded_existing: bool,
-    pub created_new: bool,
-    pub peer_id_changed_since_previous_start: bool,
-}
-
-pub fn default_p2p_identity_path(data_dir: impl AsRef<Path>) -> PathBuf {
-    data_dir.as_ref().join(DEFAULT_P2P_IDENTITY_FILE)
-}
-
-pub fn load_or_create_identity(path: Option<&Path>) -> Result<P2pIdentityLoadResult, PulseError> {
-    let Some(path) = path else {
-        return Ok(P2pIdentityLoadResult {
-            keypair: identity::Keypair::generate_ed25519(),
-            path: None,
-            loaded_existing: false,
-            created_new: true,
-            peer_id_changed_since_previous_start: false,
-        });
-    };
-
-    if path.exists() {
-        let bytes = fs::read(path).map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed reading p2p identity {}: {e}",
-                path.display()
-            ))
-        })?;
-        let keypair = identity::Keypair::from_protobuf_encoding(&bytes).map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed decoding p2p identity {}; refusing to generate replacement: {e}",
-                path.display()
-            ))
-        })?;
-        return Ok(P2pIdentityLoadResult {
-            keypair,
-            path: Some(path.to_path_buf()),
-            loaded_existing: true,
-            created_new: false,
-            peer_id_changed_since_previous_start: false,
-        });
-    }
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed creating p2p identity directory {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
-    let keypair = identity::Keypair::generate_ed25519();
-    let bytes = keypair
-        .to_protobuf_encoding()
-        .map_err(|e| PulseError::StorageError(format!("failed encoding new p2p identity: {e}")))?;
-    let tmp_path = path.with_extension(format!("key.tmp.{}.{}", std::process::id(), now_unix()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    {
-        use std::io::Write;
-        let mut file = options.open(&tmp_path).map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed creating temporary p2p identity {}: {e}",
-                tmp_path.display()
-            ))
-        })?;
-        file.write_all(&bytes).map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed writing temporary p2p identity {}: {e}",
-                tmp_path.display()
-            ))
-        })?;
-        file.sync_all().map_err(|e| {
-            PulseError::StorageError(format!(
-                "failed syncing temporary p2p identity {}: {e}",
-                tmp_path.display()
-            ))
-        })?;
-    }
-    fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        PulseError::StorageError(format!(
-            "failed installing p2p identity {}: {e}",
-            path.display()
-        ))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(P2pIdentityLoadResult {
-        keypair,
-        path: Some(path.to_path_buf()),
-        loaded_existing: false,
-        created_new: true,
-        peer_id_changed_since_previous_start: false,
-    })
-}
+pub use crate::p2p_identity::{
+    default_p2p_identity_path, load_or_create_identity, P2pIdentityLoadResult,
+    DEFAULT_P2P_IDENTITY_FILE,
+};
 
 const TIP_INVENTORY_TTL_SECS: u64 = 10 * 60;
 

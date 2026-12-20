@@ -1376,55 +1376,6 @@ fn bootnode_root_private_profile_reports_topology_degraded_without_inbound_peers
         .any(|item| item.starts_with("private_topology_below_min_connected_peers")));
 }
 #[test]
-fn identity_restart_same_data_dir_keeps_peer_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = default_p2p_identity_path(dir.path());
-    let first = load_or_create_identity(Some(&path)).unwrap();
-    let first_peer = first.keypair.public().to_peer_id();
-    assert!(first.created_new);
-    let second = load_or_create_identity(Some(&path)).unwrap();
-    assert!(second.loaded_existing);
-    assert_eq!(first_peer, second.keypair.public().to_peer_id());
-}
-
-#[test]
-fn identity_explicit_file_restart_keeps_peer_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("explicit.key");
-    let first = load_or_create_identity(Some(&path)).unwrap();
-    let second = load_or_create_identity(Some(&path)).unwrap();
-    assert_eq!(
-        first.keypair.public().to_peer_id(),
-        second.keypair.public().to_peer_id()
-    );
-}
-
-#[test]
-fn identity_different_data_dirs_produce_different_peer_ids() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let ka = load_or_create_identity(Some(&default_p2p_identity_path(a.path()))).unwrap();
-    let kb = load_or_create_identity(Some(&default_p2p_identity_path(b.path()))).unwrap();
-    assert_ne!(
-        ka.keypair.public().to_peer_id(),
-        kb.keypair.public().to_peer_id()
-    );
-}
-
-#[test]
-fn identity_corrupted_file_fails_without_replacement() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = default_p2p_identity_path(dir.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"not-a-libp2p-key").unwrap();
-    let err = load_or_create_identity(Some(&path))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("refusing to generate replacement"), "{err}");
-    assert_eq!(std::fs::read(&path).unwrap(), b"not-a-libp2p-key");
-}
-
-#[test]
 fn header_sync_uses_reserved_recovery_rate_classes() {
     let get_headers = NetworkMessage::GetHeaders {
         chain_id: "testnet".into(),
