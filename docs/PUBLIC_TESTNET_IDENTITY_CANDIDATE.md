@@ -59,6 +59,10 @@ The next manifest version must distinguish the human-readable network label from
 
 Add pairwise testnet/mainnet mutation vectors for chain ID, genesis, config/consensus digest, signing domain and peer identity when a later mainnet candidate exists. These are required tests, not evidence already completed.
 
+## Offline evidence: proposed framing only (20 December 2026)
+
+The exact LF-normalized proof and D=8 rule bytes were independently hashed: 2,048 and 1,524 bytes respectively, matching both commitments above. The existing offline identity test suite now includes three additional regressions: exact approved fixture commitments, a synthetic 233-byte length-prefixed framing vector (golden SHA-256 checked with `sha256sum`), and mutations of every input, swapped digest order, and rejection of ASCII-hex instead of raw digests. The vector uses the label `pulsedag-public-testnet-v3-framing-only`, dummy configuration bytes and a deliberately non-header recipe. Its digest is **not** a proposed testnet ID or genesis. The production encoder, independent real genesis reconstruction, authority signature, infrastructure and network isolation remain pending.
+
 ## CPU miner integration boundary
 
 The current production miner still resolves legacy-v1 / activated-v2 PoW in `apps/pulsedag-miner/src/protocol_pow.rs`; its PulseHash CPU job helper is gated as an offline study. The CPU path must be migrated to native-v3 PulseHash and consume an authenticated, generation-bound RPC template. It must recheck the selected proof and target, reject stale generations at submission, and never fall back to KHeavyHash. The serialized GD-08 writer and daemon acceptance path must commit and publish the same validated generation before this can be called production integration.

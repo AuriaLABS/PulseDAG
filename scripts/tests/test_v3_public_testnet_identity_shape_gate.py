@@ -607,5 +607,86 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
             self.assertIn("NO-GO", failure.stderr)
 
 
+class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
+    """Check proposed framing only; the inputs below are NOT a network genesis."""
+
+    def setUp(self) -> None:
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        self.spec = self.digest_fixture(fixtures / "pulsehash_v1_1_study_spec.txt")
+        self.work = self.digest_fixture(fixtures / "pulsehash_v1_1_work_profile_d8.txt")
+        self.domain = b"PulseDAG/PulseHash/pre-genesis-public-testnet/v1"
+        self.label = b"pulsedag-public-testnet-v3-framing-only"
+        self.config = bytes(range(32))  # synthetic, not a consensus config digest
+        self.recipe = b"SYNTHETIC recipe; not a genesis header"
+
+    @staticmethod
+    def digest_fixture(path: Path) -> bytes:
+        # Exact ASCII bytes, CRLF normalized to LF, terminal LF retained.
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        raw.decode("ascii")
+        if not raw.endswith(b"\n") or b"\r" in raw:
+            raise ValueError(f"{path.name}: noncanonical line endings")
+        return hashlib.sha256(raw).digest()
+
+    @staticmethod
+    def frame(domain, label, spec, work, config, recipe) -> bytes:
+        def lp(value: bytes) -> bytes:
+            return len(value).to_bytes(4, "little") + value
+
+        if any(len(digest) != 32 for digest in (spec, work, config)):
+            raise ValueError("expected three raw 32-byte commitments")
+        return lp(domain) + lp(label) + spec + work + config + lp(recipe)
+
+    def inputs(self) -> tuple[bytes, ...]:
+        return self.domain, self.label, self.spec, self.work, self.config, self.recipe
+
+    def test_exact_approved_proof_and_work_rule_bytes(self) -> None:
+        self.assertEqual(
+            self.spec.hex(),
+            "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783",
+        )
+        self.assertEqual(
+            self.work.hex(),
+            "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6",
+        )
+
+    def test_synthetic_framing_golden(self) -> None:
+        encoded = self.frame(*self.inputs())
+        # Pin the complete preimage and its independently computed SHA-256.
+        self.assertEqual(encoded.hex(), (
+            "3000000050756c73654441472f50756c7365486173682f7072652d67656e657369"
+            "732d7075626c69632d746573746e65742f76312700000070756c73656461672d7075"
+            "626c69632d746573746e65742d76332d6672616d696e672d6f6e6c7970347c83b6"
+            "7766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783aefa0aba21c"
+            "331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab600010203040506"
+            "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2600000053594e"
+            "544845544943207265636970653b206e6f7420612067656e6573697320686561646572"
+        ))
+        self.assertEqual(len(encoded), 233)
+        self.assertEqual(
+            hashlib.sha256(encoded).hexdigest(),
+            "84659dcac1bbec2f369e90ff894ed85a6c3847b974ca4e70d89ac3327ae1b4cb",
+        )
+
+    def test_each_field_is_bound_and_digests_are_raw(self) -> None:
+        inputs = self.inputs()
+        baseline = hashlib.sha256(self.frame(*inputs)).digest()
+        for index, value in enumerate(inputs):
+            altered = list(inputs)
+            altered[index] = bytes([value[0] ^ 1]) + value[1:]
+            with self.subTest(field=index):
+                self.assertNotEqual(
+                    hashlib.sha256(self.frame(*altered)).digest(), baseline
+                )
+        for index in (2, 3, 4):
+            altered = list(inputs)
+            altered[index] = inputs[index].hex().encode("ascii")
+            with self.subTest(raw_digest=index), self.assertRaises(ValueError):
+                self.frame(*altered)
+        swapped = list(inputs)
+        swapped[2], swapped[3] = swapped[3], swapped[2]
+        self.assertNotEqual(hashlib.sha256(self.frame(*swapped)).digest(), baseline)
+
+
 if __name__ == "__main__":
     unittest.main()
