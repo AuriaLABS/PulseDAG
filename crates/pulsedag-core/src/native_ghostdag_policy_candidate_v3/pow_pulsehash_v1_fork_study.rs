@@ -18,6 +18,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+mod boundary;
 mod mixed;
 
 const START: u64 = 1_800_000_000_000_000_001;
