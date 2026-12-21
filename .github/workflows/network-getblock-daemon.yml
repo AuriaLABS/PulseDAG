@@ -8,7 +8,7 @@ on:
       - apps/pulsedagd/src/main.rs
       - configs/public-testnet/node.env.template
       - crates/pulsedag-p2p/src/getblock.rs
-      - crates/pulsedag-p2p/src/lib.rs
+      - 'crates/pulsedag-p2p/src/**'
       - crates/pulsedag-p2p/src/sync_state.rs
       - scripts/check_getblock_no_activation.py
       - scripts/run_getblock_tests.sh
