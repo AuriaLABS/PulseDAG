@@ -271,6 +271,8 @@ pub fn validate_transaction(tx: &Transaction, state: &ChainState) -> Result<(), 
 }
 
 pub fn validate_block(block: &Block, state: &ChainState) -> Result<(), PulseError> {
+    // Replay and state preparation can call validation without the admission precheck.
+    crate::pow_protocol::check_seconds_pow_chain(&state.chain_id)?;
     if state.dag.blocks.contains_key(&block.hash) {
         return Err(PulseError::BlockAlreadyExists);
     }

@@ -8,6 +8,10 @@ on:
     paths:
       - "apps/pulsedagd/Cargo.toml"
       - "apps/pulsedagd/src/main.rs"
+      - "apps/pulsedagd/src/config.rs"
+      - "apps/pulsedagd/src/native_v3_identity_check.rs"
+      - "apps/pulsedagd/src/startup_protocol.rs"
+      - "apps/pulsedagd/tests/native_v3_identity_check.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
@@ -32,6 +36,8 @@ on:
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
+      - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
+      - "crates/pulsedag-core/src/protocol.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
       - "crates/pulsedag-core/src/pow.rs"
       - "crates/pulsedag-core/src/pow_v3.rs"
@@ -324,6 +330,22 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
           grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
             ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: Native-v3 identity preflight (no runtime)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/native-v3-preflight.txt
+          cargo test --locked -p pulsedagd --features pulsehash-study --test native_v3_identity_check \
+            2>&1 | tee "$log"
+          for name in \
+            native_v3_preflight_matches_independent_k32_vector_without_runtime \
+            native_v3_preflight_rejects_foreign_recipe_pins_and_runtime_arguments \
+            native_v3_runtime_modes_remain_inactive_before_storage_open; do
+            grep -Fxq "test $name ... ok" "$log"
+          done
+          cargo test --locked -p pulsedagd --no-default-features --test native_v3_identity_check \
+            2>&1 | tee -a "$log"
+          grep -Fxq 'test native_v3_preflight_feature_disabled_never_falls_through_to_legacy ... ok' "$log"
 
       - name: Competing D=8 jobs and one synchronous generation
         run: |
