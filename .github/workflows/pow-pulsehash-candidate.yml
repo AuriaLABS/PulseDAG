@@ -19,6 +19,7 @@ on:
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/legacy_boundaries.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/loopback.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
       - "scripts/pulsehash_d8_pair.py"
@@ -394,6 +395,7 @@ jobs:
           python3 scripts/test_pulsehash_d8_loopback.py 2>&1 | tee "$log"
           grep -Exq 'PASS D8 loopback receipt matches durable tip [0-9a-f]{64}' "$log"
           for profile in k3 k32; do
+            grep -Fxq "PASS D8 worker $profile two local replays checked 14 rejected offers" "$log"
             grep -Exq "PASS D8 stream $profile two jobs one issuer retarget 207e5c90 durable tip [0-9a-f]{64}" "$log"
           done
           for score in 7201 7202; do

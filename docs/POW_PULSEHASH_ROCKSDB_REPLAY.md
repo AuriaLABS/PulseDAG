@@ -370,7 +370,9 @@ acceptance. Python reconstructs the job ID and compares both history and
 order before work and after reopening. This bounded replay keeps all IDs
 in memory and rehashes them at publication and work boundaries.
 
-Workers search from zero. The first valid nonces are 5 and 2 for K=3 and
+The two-session worker compares the entire header and job ID with the
+local Python reference before mining. Its CPU profile comes from the
+selected fixture. Workers search from zero. The first valid nonces are 5 and 2 for K=3 and
 zero at both positions for K=32.
 Injected transactions and invalid work must fail. Concurrent identical
 submissions must yield one 201 and one 409, and a retry must return 409.
@@ -387,6 +389,23 @@ receives the verified prefix through 7,200 and two local proposals. Neither
 proposal includes a header, expected tip, target or job ID. Two 50 ms gaps
 ending at 7,200 and 7,201 take the signed child's target out of the D=8
 deadband. The child itself follows the release by 500 ms.
+
+The continuous worker receives its own copy of the opening, its history
+and order commitments, and the two local timestamp/body pairs before the
+daemon starts. The fixture fixes the chain and genesis. The worker replays
+the opening from genesis and checks the resulting commitments against
+Python. Before each search it derives a draft and job ID locally. Only an
+exact match on chain, full header and ID yields a CPU job. The matrix and
+target come from the verified view. A matching receipt lets the worker
+append the solved block and derive the next job from its actual parent.
+
+Each generation exercises seven rejected offers. They change the chain,
+generation, parent, target, state root or starting nonce, or supply a
+different valid timestamp with its own matching job ID. The runner checks
+both local IDs and targets against Python for each profile. This checks
+consistency across processes under a trusted local test runner. The worker
+replays full bodies in memory. Authenticating a remote issuer and supplying
+trusted inputs to a production miner remain open.
 
 | Profile | Release search | Release nonce at `207fffff` | Spend nonce at `207e5c90` |
 | --- | --- | --- | --- |
