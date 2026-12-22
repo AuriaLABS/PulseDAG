@@ -131,11 +131,11 @@ jobs:
           grep -Fq 'outbound_failure_with_local_request(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'clear_failed_noise_getblock_local_request(' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'exact_noise_outbound_failure_returns_only_original_daemon_local_request' crates/pulsedag-p2p/src/messages/direct_getblock_swarm_bindings_v1.rs
-          grep -Fq 'failed_noise_request_cleans_only_exact_local_ticket_and_records_transport_error_once' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'failed_noise_request_cleans_only_exact_local_ticket_and_records_transport_error_once' crates/pulsedag-p2p/src/tests/peer_addressed_getblock_local_id_regressions.rs
           grep -Fq 'legacy-getblock-publish-failed:local-ticket-released' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'clear_failed_gossipsub_getblock_publish(' crates/pulsedag-p2p/src/lib.rs
-          grep -Fq 'failed_gossipsub_getblock_publish_releases_only_exact_local_ticket' crates/pulsedag-p2p/src/lib.rs
-          grep -Fq 'completed_getblock_ticket_cannot_be_erased_by_late_publish_failure' crates/pulsedag-p2p/src/lib.rs
+          grep -Fq 'failed_gossipsub_getblock_publish_releases_only_exact_local_ticket' crates/pulsedag-p2p/src/tests/peer_addressed_getblock_local_id_regressions.rs
+          grep -Fq 'completed_getblock_ticket_cannot_be_erased_by_late_publish_failure' crates/pulsedag-p2p/src/tests/peer_addressed_getblock_local_id_regressions.rs
 
       - name: Pin Rust 1.91.0
         uses: dtolnay/rust-toolchain@stable
