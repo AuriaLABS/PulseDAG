@@ -311,7 +311,9 @@ mod tests {
     }
 
     fn unlock(file: &WalletKeystoreFile) -> WalletSession {
-        let policy = WalletUnlockPolicy::new(Duration::from_secs(5), 3, Duration::from_secs(1))
+        // These receipt tests exercise cryptography, not session expiry. Slow
+        // or contended CI runners must not turn a wrong-key test into a locked session.
+        let policy = WalletUnlockPolicy::new(Duration::from_secs(120), 3, Duration::from_secs(1))
             .expect("policy");
         let mut session = WalletSession::new(policy).expect("session");
         session
@@ -484,6 +486,10 @@ mod tests {
             })
         ));
 
+        // Export the valid seed manifest before constructing the unrelated wallet.
+        let scope = WalletWatchOnlyScope::new(0, 1, 0).expect("scope");
+        let seed_manifest = export_watch_only_manifest_hybrid(&f.session, scope).expect("seed");
+
         // Keystore v1 (raw key): no hybrid tree.
         let dir = test_dir("raw");
         let secret = WalletSecretKey::from_bytes([7_u8; ED25519_SECRET_KEY_BYTES]);
@@ -510,12 +516,20 @@ mod tests {
         let raw = unlock(&file);
         // No hybrid manifest can be exported, and a hybrid manifest from a seed
         // wallet is refused for this session.
-        let scope = WalletWatchOnlyScope::new(0, 1, 0).expect("scope");
-        assert!(export_watch_only_manifest_hybrid(&raw, scope).is_err());
-        let seed_manifest = export_watch_only_manifest_hybrid(&f.session, scope).expect("seed");
-        assert!(
-            create_wallet_hybrid_backup_verification_receipt(&raw, &seed_manifest, &proof).is_err()
-        );
+        assert!(matches!(
+            export_watch_only_manifest_hybrid(&raw, scope),
+            Err(crate::WalletWatchOnlyOperationError::Session(
+                WalletSessionError::WrongSecretKind
+            ))
+        ));
+        assert!(matches!(
+            create_wallet_hybrid_backup_verification_receipt(&raw, &seed_manifest, &proof),
+            Err(WalletBackupVerificationError::WatchOnly(
+                crate::WalletWatchOnlyOperationError::Manifest(
+                    crate::WalletWatchOnlyError::AnchorMismatch
+                )
+            ))
+        ));
         drop(raw);
         drop(file);
         let _ = fs::remove_dir_all(dir);
