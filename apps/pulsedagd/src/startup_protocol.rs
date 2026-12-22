@@ -22,6 +22,9 @@ impl StartupProtocolMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "legacy" => Ok(Self::Legacy),
             "ghostdag_v1" => Ok(Self::GhostdagV1),
+            "native_v3" | "monetary_v3" => bail!(
+                "invalid {STARTUP_PROTOCOL_MODE_ENV}: native-v3 runtime startup is INACTIVE; offline identity preflight is not activation"
+            ),
             other => bail!(
                 "invalid {STARTUP_PROTOCOL_MODE_ENV} value '{other}'. Supported values: legacy, ghostdag_v1"
             ),
@@ -286,7 +289,12 @@ mod tests {
             StartupProtocolMode::GhostdagV1
         );
         assert!(StartupProtocolMode::parse("ghostdag-v1").is_err());
-        assert!(StartupProtocolMode::parse("monetary_v3").is_err());
+        for mode in ["native_v3", "monetary_v3", "NATIVE_V3", " monetary_v3 "] {
+            let error = StartupProtocolMode::parse(mode).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("native-v3 runtime startup is INACTIVE"));
+        }
         assert!(StartupProtocolMode::parse("").is_err());
     }
 
