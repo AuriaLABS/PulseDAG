@@ -322,6 +322,14 @@ jobs:
             pulsehash_wallet_requires_authenticated_startup_binding \
             2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
 
+      - name: Authenticated D=8 startup pin (approved proof and work digests)
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --lib pulsehash_startup_study::tests \
+            2>&1 | tee ci-evidence/pulsehash/d8-startup-pin.txt
+          grep -Fxq 'test pulsehash_startup_study::tests::d8_pin_requires_selected_digests_and_canonical_genesis ... ok' ci-evidence/pulsehash/d8-startup-pin.txt
+          grep -Fxq 'test pulsehash_startup_study::tests::d8_pin_requires_both_signatures_for_every_bound_field ... ok' ci-evidence/pulsehash/d8-startup-pin.txt
+
       - name: Daemon offline startup profile check
         run: |
           set -euo pipefail
