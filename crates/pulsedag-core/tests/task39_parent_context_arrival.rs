@@ -255,3 +255,128 @@ fn ghostdag_dev_parent_context_rejects_missing_or_corrupt_history() {
         Err(PulseError::ParentStateContextUnavailable { .. })
     ));
 }
+
+#[test]
+fn ghostdag_dev_skipped_multi_input_conflict_preserves_unspent_inputs() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use pulsedag_core::{
+        tx::{address_from_public_key, compute_txid, signing_message},
+        types::{OutPoint, Transaction, TxInput, TxOutput},
+        validation::parent_state_context,
+    };
+
+    let mut base = init_chain_state("task39-atomic-conflict".into());
+    base.dag.consensus_mode = ConsensusMode::GhostdagDev;
+    base.dag.selected_parent_policy = SelectedParentPolicy::GhostdagInspired;
+    let key = SigningKey::from_bytes(&[8; 32]);
+    let public_key = hex::encode(key.verifying_key().to_bytes());
+    let owner = address_from_public_key(&public_key);
+
+    // Both outputs have the same owner. The first is contested; the second
+    // must survive if a replay-skipped spend lists it before the conflict.
+    let mut reward = build_coinbase_transaction(&owner, 25, 30);
+    reward.outputs.push(TxOutput {
+        address: owner.clone(),
+        amount: 25,
+    });
+    reward.txid = compute_txid(&reward);
+    let funding = mine_candidate(&base, vec![base.dag.genesis_hash.clone()], vec![reward]);
+    apply_block(&funding, &mut base).unwrap();
+    let outpoint = |index| OutPoint {
+        txid: funding.transactions[0].txid.clone(),
+        index,
+    };
+    let spend = |indices: &[u32], amount, nonce| {
+        let mut tx = Transaction {
+            txid: String::new(),
+            version: 1,
+            inputs: indices
+                .iter()
+                .map(|&index| TxInput {
+                    previous_output: outpoint(index),
+                    public_key: public_key.clone(),
+                    signature: String::new(),
+                })
+                .collect(),
+            outputs: vec![TxOutput {
+                address: owner.clone(),
+                amount,
+            }],
+            fee: 1,
+            nonce,
+        };
+        let signature = hex::encode(key.sign(&signing_message(&tx)).to_bytes());
+        for input in &mut tx.inputs {
+            input.signature = signature.clone();
+        }
+        tx.txid = compute_txid(&tx);
+        tx
+    };
+
+    let winner = mine_candidate(
+        &base,
+        vec![funding.hash.clone()],
+        vec![
+            build_coinbase_transaction("winner", 50, 31),
+            spend(&[0], 24, 32),
+        ],
+    );
+    let loser = mine_candidate(
+        &base,
+        vec![funding.hash.clone()],
+        vec![
+            build_coinbase_transaction("loser", 50, 33),
+            spend(&[1, 0], 49, 34),
+        ],
+    );
+
+    let mut winner_first = base.clone();
+    apply_block(&winner, &mut winner_first).unwrap();
+    // Extend the winning branch so its spend precedes the conflicting sibling
+    // in the selected-chain order, independently of same-height tie breaks.
+    let winning_tip = mine_child(&winner_first, &winner, "winning-tip", 35);
+    apply_block(&winning_tip, &mut winner_first).unwrap();
+    apply_block(&loser, &mut winner_first).unwrap();
+
+    let mut loser_first = base;
+    apply_block(&loser, &mut loser_first).unwrap();
+    apply_block(&winner, &mut loser_first).unwrap();
+    apply_block(&winning_tip, &mut loser_first).unwrap();
+
+    let unique = outpoint(1);
+    let winner_output = OutPoint {
+        txid: winner.transactions[1].txid.clone(),
+        index: 0,
+    };
+    let loser_output = OutPoint {
+        txid: loser.transactions[1].txid.clone(),
+        index: 0,
+    };
+    let assert_atomic = |state: &ChainState| {
+        assert!(!state.utxo.utxos.contains_key(&outpoint(0)));
+        assert_eq!(state.utxo.utxos[&unique].amount, 25);
+        assert!(state.utxo.address_index[&owner].contains(&unique));
+        assert_eq!(state.utxo.utxos[&winner_output].amount, 24);
+        assert!(!state.utxo.utxos.contains_key(&loser_output));
+        assert_eq!(state.dag.ordered_dag_conflict_diagnostics.len(), 1);
+    };
+    assert_atomic(&winner_first);
+    assert_atomic(&loser_first);
+
+    let join = mine_candidate(
+        &winner_first,
+        vec![winning_tip.hash.clone(), loser.hash.clone()],
+        vec![build_coinbase_transaction("atomic-join", 50, 36)],
+    );
+    assert_atomic(&parent_state_context(&join, &winner_first).unwrap());
+    assert_atomic(&parent_state_context(&join, &loser_first).unwrap());
+    validate_block(&join, &loser_first).unwrap();
+    apply_block(&join, &mut winner_first).unwrap();
+    apply_block(&join, &mut loser_first).unwrap();
+    assert_atomic(&winner_first);
+    assert_atomic(&loser_first);
+    assert_eq!(
+        winner_first.utxo.compute_state_root().unwrap(),
+        loser_first.utxo.compute_state_root().unwrap()
+    );
+}
