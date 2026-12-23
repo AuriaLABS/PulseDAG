@@ -617,14 +617,20 @@ pub async fn post_mining_template<S: RpcStateLike>(
     if let Err(e) = pulsedag_core::block_size::validate_block_size_budget(&base) {
         return Json(ApiResponse::err("INVALID_TEMPLATE_BASE", e.to_string()));
     }
-    txs.extend(pulsedag_core::block_size::select_within_block_budget(
-        &base,
-        &ordered_txs,
-    ));
-    let mut block = build_candidate_block(parents.clone(), height, header_difficulty, txs);
+    let mut block = base;
     let merge_classification = pulsedag_core::classify_merge_set(&block, &chain);
-    block.header.blue_score = merge_classification.blue_score;
-    if let Err(e) = refresh_block_consensus_ids_with_state(&mut block, &chain) {
+    let result = if chain.dag.consensus_mode.ghostdag_metadata_active() {
+        pulsedag_core::mining::finalize_ghostdag_dev_template(&mut block, &chain, &ordered_txs)
+    } else {
+        txs.extend(pulsedag_core::block_size::select_within_block_budget(
+            &block,
+            &ordered_txs,
+        ));
+        block = build_candidate_block(parents.clone(), height, header_difficulty, txs);
+        block.header.blue_score = merge_classification.blue_score;
+        refresh_block_consensus_ids_with_state(&mut block, &chain)
+    };
+    if let Err(e) = result {
         return Json(ApiResponse::err("STATE_ROOT_ERROR", e.to_string()));
     }
     let template_id = template_id_for_work(&lifecycle, &block.hash);
@@ -1112,6 +1118,166 @@ mod tests {
             .count();
         assert_eq!(json_count, 4);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn task29_ghostdag_dev_template_filters_undeclared_sibling_spends() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use pulsedag_core::{
+            accept_transaction_with_result, apply::apply_block, build_candidate_block,
+            build_coinbase_transaction, dev_mine_header, refresh_block_consensus_ids,
+            refresh_block_consensus_ids_with_state, retarget::expected_difficulty_for_parent,
+            tx::{address_from_public_key, compute_txid, signing_message},
+            validation::validate_block, AcceptSource, ConsensusMode, TxAcceptanceResult,
+        };
+
+        let mut chain = init_chain_state("task29-ghostdag-template-context".into());
+        chain.dag.consensus_mode = ConsensusMode::GhostdagDev;
+        chain.dag.selected_parent_policy = SelectedParentPolicy::GhostdagInspired;
+        // Force one declared parent even if another test toggles the optional
+        // parallel-parent environment flag while this test runs.
+        chain.dag.merge_set_k = 0;
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let public_key = hex::encode(key.verifying_key().to_bytes());
+        let owner = address_from_public_key(&public_key);
+        let miner = |state: &ChainState, parent: &str, address: &str, nonce| {
+            let parent = parent.to_string();
+            let height = state.dag.blocks[&parent].header.height + 1;
+            let difficulty = expected_difficulty_for_parent(state, &parent).unwrap();
+            let mut block = build_candidate_block(
+                vec![parent],
+                height,
+                difficulty,
+                vec![build_coinbase_transaction(address, 50, nonce)],
+            );
+            block.header.timestamp = 1_700_000_000 + height;
+            refresh_block_consensus_ids_with_state(&mut block, state).unwrap();
+            let (header, mined, _, _) = dev_mine_header(block.header.clone(), 1_000_000);
+            assert!(mined);
+            block.header = header;
+            refresh_block_consensus_ids(&mut block);
+            block
+        };
+        let genesis = chain.dag.genesis_hash.clone();
+        let declared = miner(&chain, &genesis, &owner, 11);
+        let unrelated = miner(&chain, &genesis, &owner, 12);
+        apply_block(&declared, &mut chain).unwrap();
+        let tip = miner(&chain, &declared.hash, "tip-miner", 13);
+        apply_block(&tip, &mut chain).unwrap();
+        apply_block(&unrelated, &mut chain).unwrap();
+        assert_eq!(
+            current_template_state(&chain).parent_hashes,
+            vec![tip.hash.clone()]
+        );
+
+        let spend = |parent_txid: &str, amount, nonce| {
+            let mut tx = Transaction {
+                txid: String::new(),
+                version: 1,
+                inputs: vec![TxInput {
+                    previous_output: OutPoint {
+                        txid: parent_txid.to_string(),
+                        index: 0,
+                    },
+                    public_key: public_key.clone(),
+                    signature: String::new(),
+                }],
+                outputs: vec![TxOutput {
+                    address: owner.clone(),
+                    amount,
+                }],
+                fee: 1,
+                nonce,
+            };
+            tx.inputs[0].signature = hex::encode(key.sign(&signing_message(&tx)).to_bytes());
+            tx.txid = compute_txid(&tx);
+            tx
+        };
+        let excluded = spend(&unrelated.transactions[0].txid, 49, 21);
+        let excluded_child = spend(&excluded.txid, 48, 22);
+        let included = spend(&declared.transactions[0].txid, 49, 23);
+        let included_child = spend(&included.txid, 48, 24);
+        for (index, tx) in [&excluded, &excluded_child, &included, &included_child]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                accept_transaction_with_result(tx.clone(), &mut chain, AcceptSource::Rpc),
+                TxAcceptanceResult::Accepted
+            );
+            chain
+                .mempool
+                .first_seen
+                .insert(tx.txid.clone(), index as u64);
+        }
+
+        let root_before = chain.utxo.compute_state_root().unwrap();
+        let path = temp_db_path("task29-ghostdag-template-context");
+        let state = TestState {
+            chain: Arc::new(RwLock::new(chain)),
+            storage: Arc::new(Storage::open(path.to_str().unwrap()).unwrap()),
+            runtime: Arc::new(RwLock::new(NodeRuntimeStats::default())),
+            p2p: None,
+        };
+        let Json(response) = post_mining_template(
+            State(state.clone()),
+            Json(GetBlockTemplateRequest {
+                miner_address: "task29-template-miner".into(),
+            }),
+        )
+        .await;
+        let template = response
+            .data
+            .unwrap_or_else(|| panic!("context-valid template expected: {:?}", response.error));
+        let mut block = template.block;
+        assert_eq!(block.header.parents, vec![tip.hash.clone()]);
+        assert_eq!(
+            block.transactions[1..]
+                .iter()
+                .map(|tx| tx.txid.clone())
+                .collect::<Vec<_>>(),
+            vec![included.txid.clone(), included_child.txid.clone()]
+        );
+        let (header, mined, _, _) = dev_mine_header(block.header.clone(), 1_000_000);
+        assert!(mined);
+        block.header = header;
+        refresh_block_consensus_ids(&mut block);
+
+        let chain = state.chain.read().await;
+        validate_block(&block, &chain).unwrap();
+        assert_eq!(chain.utxo.compute_state_root().unwrap(), root_before);
+        assert_eq!(chain.mempool.transactions.len(), 4);
+        for tx in [&excluded, &excluded_child, &included, &included_child] {
+            assert!(chain.mempool.transactions.contains_key(&tx.txid));
+        }
+
+        // If both tips are declared, the excluded funding is in context and
+        // the very same transactions should now be eligible, not blacklisted.
+        let parents = vec![tip.hash.clone(), unrelated.hash.clone()];
+        let (ordered, _) = template_ordered_transactions(&chain, &parents);
+        let mut merge = legacy_template_selection_base(
+            &parents,
+            tip.header.height + 1,
+            expected_difficulty_for_parent(&chain, &tip.hash).unwrap(),
+            &[build_coinbase_transaction("merge-miner", 50, 25)],
+        );
+        pulsedag_core::mining::finalize_ghostdag_dev_template(&mut merge, &chain, &ordered)
+            .unwrap();
+        assert_eq!(
+            merge.transactions[1..]
+                .iter()
+                .map(|tx| tx.txid.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                excluded.txid,
+                excluded_child.txid,
+                included.txid,
+                included_child.txid,
+            ]
+        );
+        drop(chain);
+        drop(state);
+        let _ = fs::remove_dir_all(path);
     }
 
     #[tokio::test]
