@@ -47,6 +47,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
+  reserved-d8-legacy-boundaries:
+    name: Reserved D=8 legacy admission, replay, evidence and relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Pin Rust 1.91.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.91.0'
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Require each named D=8 reservation regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          run_case() {
+            local name="$1"
+            shift
+            local log="$RUNNER_TEMP/${name##*::}.log"
+            cargo test --locked "$@" "$name" -- --exact --format pretty | tee "$log"
+            grep -Fxq "test $name ... ok" "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+          }
+          run_case accept::tests::pulsehash_reservations_reject_legacy_acceptance_before_publication -p pulsedag-core --lib
+          run_case accept::tests::pulsehash_reservations_stop_legacy_replay_and_direct_dag_updates -p pulsedag-core --lib
+          run_case dependency_evidence::tests::pulsehash_reservations_stop_legacy_evidence_even_with_a_warm_cache -p pulsedagd --bin pulsedagd
+          run_case messages::compact_relay_v1::tests::pulsehash_reservations_stop_legacy_compact_relay_before_reconstruction -p pulsedag-p2p --lib
+          git diff --exit-code -- Cargo.lock
+
   deterministic-replay-and-transactions:
     runs-on: ubuntu-latest
     timeout-minutes: 35
