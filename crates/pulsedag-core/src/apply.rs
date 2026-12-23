@@ -200,6 +200,8 @@ pub fn accept_block_to_dag_metadata(
     block: &Block,
     state: &mut ChainState,
 ) -> Result<(), PulseError> {
+    // This lower-level entry point may also receive prevalidated legacy blocks.
+    crate::pow_protocol::check_seconds_pow_chain(&state.chain_id)?;
     let ghostdag_metadata_active = state.dag.consensus_mode.ghostdag_metadata_active();
     let classification = classify_merge_set(block, state);
     let mut committed_block = block.clone();

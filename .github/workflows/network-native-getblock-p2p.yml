@@ -12,7 +12,7 @@ on:
       - "crates/pulsedag-core/src/block_envelope_v3.rs"
       - "crates/pulsedag-p2p/Cargo.toml"
       - "crates/pulsedag-p2p/src/getblock.rs"
-      - "crates/pulsedag-p2p/src/lib.rs"
+      - 'crates/pulsedag-p2p/src/**'
       - "crates/pulsedag-p2p/src/messages.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_getblock_correlation_v1.rs"
