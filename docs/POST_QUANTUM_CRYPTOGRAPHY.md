@@ -111,7 +111,7 @@ The current hex envelope is substantially larger than raw cryptographic material
 
 ### Phase 5 — separate mainnet acceptance
 
-Complete all T0 and T1/M0 requirements, independent PQC-specific review, public testnet evidence and distinct #781 GO. No migration spends, classical-only fallback or historical balances.
+Complete all T0 and T1/M0 requirements, internal PQC-specific cryptographic/security review with launch-blocking findings resolved and re-tested and residual risk documented (PQ-12; external independent human review optional), public testnet evidence and distinct #781 GO. No migration spends, classical-only fallback or historical balances.
 
 ## Consensus/security invariants
 
@@ -145,7 +145,7 @@ The full checklist and evidence requirements are tracked in #1601. The [rebaseli
 - P2P/RPC size limits updated;
 - mempool fee/weight and DoS limits updated;
 - verification benchmarks attached;
-- independent cryptographic review completed before mainnet activation.
+- PQ-12 internal cryptographic/security review completed before mainnet activation, with reproducible exact-candidate evidence, cross-review, launch-blocking findings resolved and re-tested, and explicit residual-risk disclosure; external independent human review is optional.
 
 ## Current reconciliation — 2026-12-17
 
