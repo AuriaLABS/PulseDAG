@@ -125,17 +125,28 @@ cargo run --locked -p pulsedagd --features pulsehash-study -- \
 ```
 
 - `local-pin.json` supplies the trusted `chain_id`, `genesis`,
-  `algorithm_digest`, `config_digest` and `authority`. The ID and digests are
-  hex. The authority is a canonical hybrid public-key envelope. Source this
-  file from trusted local configuration.
+  `algorithm_digest`, `work_rule_digest`, `config_digest`,
+  `genesis_timestamp_ns` and `authority`. The ID and digests are hex; the
+  timestamp is a nonzero integer in nanoseconds. The authority is a canonical
+  hybrid public-key envelope. Source this file from trusted local configuration.
+  The selected matrix and D=8 digest must equal the approved byte commitments;
+  the genesis is independently reconstructed using the canonical unmined
+  zero-issuance constructor and must match the pinned hash.
 - `signed-profile.json` supplies a hex `payload` and a canonical hybrid
-  `signature` envelope. The payload is the startup domain followed by the
-  raw algorithm, config, effective ID and genesis digests.
+  `signature` envelope. The payload is the literal ASCII domain
+  `PulseDAG/PulseHash/startup-pin-d8-study/v1` followed by the five raw 32-byte
+  fields (algorithm, D=8 work rules, config, effective ID, genesis) and the
+  eight-byte little-endian genesis timestamp. Both signatures must be valid.
+  The generic startup-pin-study/v1 comparison signature is rejected; regenerate
+  offline fixture signatures. This is a signed-message separation, not a second
+  protocol version.
 
 The checker returns the verified chain and genesis on success. A profile
 signed by the pinned key still fails if any bound field differs. Each
 document has a 16 KiB read limit. Normal network startup and deployment of
-the production authority remain separate.
+the production authority remain separate. The config digest and effective ID
+are still independently supplied local study values; this check does not
+freeze a canonical public manifest or derive its final chain ID.
 
 
 ## Reproducing the multiparent restart

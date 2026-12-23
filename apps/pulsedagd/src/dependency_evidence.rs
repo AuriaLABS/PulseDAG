@@ -213,10 +213,21 @@ pub struct DependencyEvidenceCache {
     pub budget_exhausted: u64,
 }
 
-fn protocol_domain(identity: Option<&ProtocolActivationIdentity>) -> Option<String> {
+fn protocol_domain(
+    state: &ChainState,
+    identity: Option<&ProtocolActivationIdentity>,
+) -> Option<String> {
+    // Reject reserved chains and mismatched identities before a cached positive
+    // can trigger requests for missing parents without another proof check.
     match identity {
-        None => Some("legacy-v1".to_string()),
-        Some(identity) => identity.fingerprint().ok(),
+        None => {
+            pulsedag_core::pow_protocol::resolve_legacy_pow_fallback(state).ok()?;
+            Some("legacy-v1".to_string())
+        }
+        Some(identity) => {
+            pulsedag_core::resolve_pow_validation_path(identity, state).ok()?;
+            identity.fingerprint().ok()
+        }
     }
 }
 
@@ -275,7 +286,7 @@ impl DependencyEvidenceCache {
         identity: Option<&ProtocolActivationIdentity>,
         header: &BlockHeader,
     ) -> bool {
-        let Some(domain) = protocol_domain(identity) else {
+        let Some(domain) = protocol_domain(state, identity) else {
             return false;
         };
         let mut budget = MAX_UNCACHED_EVALUATIONS_PER_QUERY;
@@ -330,7 +341,7 @@ impl DependencyEvidenceCache {
             self.readiness_budget = MAX_READINESS_EVALUATIONS_PER_SECOND;
         }
         let mut counts = PendingEvidenceCounts::default();
-        let domain = protocol_domain(identity);
+        let domain = protocol_domain(state, identity);
         let mut budget = self.readiness_budget;
         for block in blocks {
             counts.raw += 1;
@@ -406,7 +417,7 @@ impl DependencyEvidenceCache {
         parent: &str,
         budget: &mut usize,
     ) -> Option<bool> {
-        let domain = protocol_domain(identity)?;
+        let domain = protocol_domain(state, identity)?;
         let children = state
             .orphan_parent_index
             .get(parent)
@@ -476,7 +487,7 @@ impl DependencyEvidenceCache {
         if roots.is_empty() || limit == 0 {
             return selection;
         }
-        let Some(domain) = protocol_domain(identity) else {
+        let Some(domain) = protocol_domain(state, identity) else {
             return selection;
         };
         let start = cursor.last.as_deref().map_or(0, |last| {
@@ -740,6 +751,31 @@ mod tests {
             .insert(child.hash.clone());
         state.orphan_blocks.insert(child.hash.clone(), child);
         state
+    }
+
+    #[test]
+    fn pulsehash_reservations_stop_legacy_evidence_even_with_a_warm_cache() {
+        let base = init_chain_state("ordinary-v1".into());
+        let reserved = init_chain_state(pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN.into());
+        let header = orphan_child(&base, &"42".repeat(32), expected_difficulty(&base), true).header;
+        let mut cache = DependencyEvidenceCache::default();
+        assert!(cache.header_is_dependency_evidence(&base, None, &header));
+        assert!(!cache.header_is_dependency_evidence(&reserved, None, &header));
+        assert_eq!((cache.evaluations, cache.cache_hits), (1, 0));
+        assert!(cache.header_is_dependency_evidence(&base, None, &header));
+        assert_eq!(cache.cache_hits, 1);
+        let mut cold = DependencyEvidenceCache::default();
+        assert!(!cold.header_is_dependency_evidence(&reserved, None, &header));
+        assert_eq!(cold.len(), 0);
+
+        let legacy = ProtocolActivationIdentity::legacy_from_state(&base);
+        assert!(cache.header_is_dependency_evidence(&base, Some(&legacy), &header));
+        let foreign = init_chain_state("another-v1".into());
+        assert!(!cache.header_is_dependency_evidence(&foreign, Some(&legacy), &header));
+        let mut different_genesis = base;
+        different_genesis.dag.genesis_hash = "33".repeat(32);
+        assert!(!cache.header_is_dependency_evidence(&different_genesis, Some(&legacy), &header));
+        assert_eq!((cache.evaluations, cache.cache_hits), (2, 1));
     }
 
     #[test]
