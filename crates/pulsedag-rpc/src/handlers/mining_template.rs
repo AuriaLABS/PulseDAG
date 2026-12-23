@@ -1124,11 +1124,14 @@ mod tests {
     async fn task29_ghostdag_dev_template_filters_undeclared_sibling_spends() {
         use ed25519_dalek::{Signer, SigningKey};
         use pulsedag_core::{
-            accept_transaction_with_result, apply::apply_block, build_candidate_block,
-            build_coinbase_transaction, dev_mine_header, refresh_block_consensus_ids,
-            refresh_block_consensus_ids_with_state, retarget::expected_difficulty_for_parent,
+            accept_transaction_with_result,
+            apply::apply_block,
+            build_candidate_block, build_coinbase_transaction, dev_mine_header,
+            refresh_block_consensus_ids, refresh_block_consensus_ids_with_state,
+            retarget::expected_difficulty_for_parent,
             tx::{address_from_public_key, compute_txid, signing_message},
-            validation::validate_block, AcceptSource, ConsensusMode, TxAcceptanceResult,
+            validation::validate_block,
+            AcceptSource, ConsensusMode, TxAcceptanceResult,
         };
 
         let mut chain = init_chain_state("task29-ghostdag-template-context".into());

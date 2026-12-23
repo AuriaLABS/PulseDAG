@@ -6,7 +6,8 @@ use crate::{
     state::ChainState,
     tx::compute_txid,
     types::{
-        compute_block_hash, compute_merkle_root, Block, BlockHeader, OutPoint, Transaction, TxOutput,
+        compute_block_hash, compute_merkle_root, Block, BlockHeader, OutPoint, Transaction,
+        TxOutput,
     },
     validation::{
         compute_post_state_root, parent_state_context, validate_created_utxo_outpoints,
