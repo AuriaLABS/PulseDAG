@@ -8,6 +8,10 @@ use pulsedag_core::{
     BlockAcceptanceResult, ChainState, CONSENSUS_TARGET_BLOCK_INTERVAL_SECS,
 };
 
+// Run the Task39 diagnostic in the existing cadence test target as well.
+#[path = "task39_parent_context_arrival.rs"]
+mod task39_parent_context_arrival;
+
 const CHAIN_ID: &str = "task29-high-cadence-envelope";
 const BLOCKS_PER_SWEEP: usize = 10;
 const CADENCE_SWEEP_SECS: [u64; 4] = [1, 2, 5, 15];
