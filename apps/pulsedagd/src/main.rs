@@ -10,6 +10,8 @@ mod fast_sync_bootstrap;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
 #[cfg(feature = "pulsehash-study")]
+mod native_v3_identity_check;
+#[cfg(feature = "pulsehash-study")]
 mod pulsehash_startup_check;
 mod reconstructed_resubmit;
 mod startup_protocol;
@@ -2078,6 +2080,8 @@ fn usage() -> &'static str {
 fn print_help_and_exit() {
     println!("{}", usage());
     #[cfg(feature = "pulsehash-study")]
+    println!("{}", native_v3_identity_check::USAGE);
+    #[cfg(feature = "pulsehash-study")]
     println!(
         "offline profile check: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON"
     );
@@ -2090,6 +2094,28 @@ fn print_version_and_exit() {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    // Intercept this flag even without the study feature: Config ignores
+    // unknown CLI options, so otherwise a preflight could start legacy.
+    if cli_args
+        .iter()
+        .any(|arg| arg == "--check-native-v3-identity")
+    {
+        #[cfg(feature = "pulsehash-study")]
+        return native_v3_identity_check::run(&cli_args);
+        #[cfg(not(feature = "pulsehash-study"))]
+        anyhow::bail!("native-v3 identity preflight requires the pulsehash-study feature");
+    }
+    // The existing signed-pin diagnostics must fail closed in a normal build
+    // too. Do not let an omitted feature route them into Config and storage.
+    #[cfg(not(feature = "pulsehash-study"))]
+    if cli_args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--check-pulsehash-startup" | "--check-pulsehash-rocksdb"
+        )
+    }) {
+        anyhow::bail!("PulseHash startup check requires the pulsehash-study feature");
+    }
     if cli_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))

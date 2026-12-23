@@ -5,6 +5,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "crates/pulsedag-core/**"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
       - "Cargo.lock"
@@ -17,6 +19,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "crates/pulsedag-core/**"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
+      - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
       - "Cargo.lock"
@@ -48,6 +52,9 @@ jobs:
       - name: Dormant scope
         run: |
           set -euo pipefail
+          worker=apps/pulsedag-miner/tests/pulsehash_d8_loopback
+          test "$(head -n1 "$worker.rs")" = '#![cfg(feature = "pulsehash-study")]'
+          grep -Fxq '#[path = "pulsehash_d8_loopback/local.rs"]' "$worker.rs"
           race=apps/pulsedagd/tests/pulsehash_atomic_d8.rs
           test "$(head -n1 "$race")" = '#![cfg(feature = "pulsehash-study")]'
           maturity=apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
@@ -57,7 +64,7 @@ jobs:
           journal=crates/pulsedag-storage/src/pulsehash_history_disk/maturity
           test "$(tail -n2 "$journal.rs" | head -n1)" = '#[cfg(test)]'
           exchange=crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
-          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$race $maturity crates/pulsedag-core/src/lib.rs $exchange $journal.rs $journal/tests.rs"
+          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$worker/local.rs $race $maturity crates/pulsedag-core/src/lib.rs $exchange $journal.rs $journal/tests.rs"
           test "$(git grep -l inspect_dormant_native_gd08_hybrid_ordinary_trial -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
       - name: Rust corpus, negatives and export
         run: |
