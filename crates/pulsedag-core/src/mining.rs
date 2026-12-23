@@ -3,7 +3,7 @@ use crate::{
     state::ChainState,
     tx::compute_txid,
     types::{compute_block_hash, compute_merkle_root, Block, BlockHeader, Transaction, TxOutput},
-    validation::compute_post_state_root,
+    validation::{compute_post_state_root, parent_state_context},
 };
 
 pub fn current_ts() -> u64 {
@@ -68,7 +68,15 @@ pub fn refresh_block_consensus_ids_with_state(
     state: &ChainState,
 ) -> Result<(), PulseError> {
     block.header.merkle_root = compute_merkle_root(&block.transactions);
-    block.header.state_root = compute_post_state_root(block, state)?;
+    block.header.state_root = if state.dag.consensus_mode.ghostdag_metadata_active() {
+        let context = parent_state_context(block, state)?;
+        // The score is committed by the header hash and PoW, so derive it
+        // before mining instead of rewriting it during acceptance.
+        block.header.blue_score = crate::ghostdag::classify_merge_set(block, &context).blue_score;
+        compute_post_state_root(block, &context)?
+    } else {
+        compute_post_state_root(block, state)?
+    };
     block.hash = compute_block_hash(&block.header);
     Ok(())
 }
