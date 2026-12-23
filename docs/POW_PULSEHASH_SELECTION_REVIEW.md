@@ -125,17 +125,28 @@ cargo run --locked -p pulsedagd --features pulsehash-study -- \
 ```
 
 - `local-pin.json` supplies the trusted `chain_id`, `genesis`,
-  `algorithm_digest`, `config_digest` and `authority`. The ID and digests are
-  hex. The authority is a canonical hybrid public-key envelope. Source this
-  file from trusted local configuration.
+  `algorithm_digest`, `work_rule_digest`, `config_digest`,
+  `genesis_timestamp_ns` and `authority`. The ID and digests are hex; the
+  timestamp is a nonzero integer in nanoseconds. The authority is a canonical
+  hybrid public-key envelope. Source this file from trusted local configuration.
+  The selected matrix and D=8 digest must equal the approved byte commitments;
+  the genesis is independently reconstructed using the canonical unmined
+  zero-issuance constructor and must match the pinned hash.
 - `signed-profile.json` supplies a hex `payload` and a canonical hybrid
-  `signature` envelope. The payload is the startup domain followed by the
-  raw algorithm, config, effective ID and genesis digests.
+  `signature` envelope. The payload is the literal ASCII domain
+  `PulseDAG/PulseHash/startup-pin-d8-study/v1` followed by the five raw 32-byte
+  fields (algorithm, D=8 work rules, config, effective ID, genesis) and the
+  eight-byte little-endian genesis timestamp. Both signatures must be valid.
+  The generic startup-pin-study/v1 comparison signature is rejected; regenerate
+  offline fixture signatures. This is a signed-message separation, not a second
+  protocol version.
 
 The checker returns the verified chain and genesis on success. A profile
 signed by the pinned key still fails if any bound field differs. Each
 document has a 16 KiB read limit. Normal network startup and deployment of
-the production authority remain separate.
+the production authority remain separate. The config digest and effective ID
+are still independently supplied local study values; this check does not
+freeze a canonical public manifest or derive its final chain ID.
 
 
 ## Reproducing the multiparent restart
@@ -288,7 +299,7 @@ The caller still supplies a profile, chain/genesis binding, expected target and 
 | [#1775](https://github.com/AuriaLABS/PulseDAG/pull/1775), merge `367f58900817f9560364b0869adaa049dc5e6368` | 8/8 PR workflows; [two architectures](https://github.com/AuriaLABS/PulseDAG/actions/runs/50259020696) separate loopback miner and test daemon, one HTTP 201 and one 409, duplicate/stale rejection, winning receipt matches reopened tip. | Two fixture bodies only, before maturity, no public route or general acceptance. |
 | [#1777](https://github.com/AuriaLABS/PulseDAG/pull/1777), merge `f24655e2c38bf86d062d421c32079990f76143b1` | 37/37 PR workflows after one P2P saturation rerun; [two architectures](https://github.com/AuriaLABS/PulseDAG/actions/runs/50261127616) reproduce zero-issuance fork to positions 7,201/7,202, first two maturities and signed spend; premature spending, invalid root and both signature-component mutations rejected. | Fixed fork, one spend per child, in-memory trial; historical red-policy comparison; this specific fixture does not establish finality, mature reorg or durable signed reward spend. |
 
-The first P2P saturation attempt on #1777 timed out (4/5); the same-SHA retry passed 5/5. [#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) subsequently integrated bounded resubmission and dependency-source recovery (25/25 PR workflows); #1684 and #1782 retain the recovery/evidence work. The merged main push validation is separate and not yet complete. The [reproduction guide](POW_PULSEHASH_ROCKSDB_REPLAY.md) separates the three scopes. Do not equate independent evidence for bounded maturity and bounded pre-maturity persistence with end-to-end production monetary authority.
+The first P2P saturation attempt on #1777 timed out (4/5); the same-SHA retry passed 5/5. [#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) subsequently integrated bounded resubmission and dependency-source recovery (25/25 PR workflows); [#1782](https://github.com/AuriaLABS/PulseDAG/pull/1782) integrated the evidence collector on 23 December (9/9 PR workflows at `151e03158dd916c026c48e4a310be761fbccd2cd`, including all five repetitions). The merge `d309cdc7246d2dc04fc814ca7bec51d4de6d3790` has separate push validation; #1684 remains open and the earlier intermittent delivery failure is not considered resolved. The [reproduction guide](POW_PULSEHASH_ROCKSDB_REPLAY.md) separates the three scopes. Do not equate independent evidence for bounded maturity and bounded pre-maturity persistence with end-to-end production monetary authority.
 
 ## Subsequent isolated integration — 2026-12-20
 

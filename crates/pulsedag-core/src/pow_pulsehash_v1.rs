@@ -302,6 +302,102 @@ impl PulseHashV1Template<'_> {
     }
 }
 
+// Keep the pre-genesis and configuration encodings shared by the existing
+// test vectors and the opt-in daemon preflight. Neither is a public freeze.
+#[cfg(any(test, feature = "pulsehash-study"))]
+fn study_network_commitment(
+    network: &str,
+    algorithm_spec: [u8; 32],
+    config: [u8; 32],
+    recipe: &[u8],
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-study/v1";
+    if !valid_study_id(network) || recipe.is_empty() || recipe.len() > 8192 {
+        return None;
+    }
+    let mut h = Sha256::new();
+    let field = |h: &mut Sha256, value: &[u8]| {
+        Digest::update(h, (value.len() as u32).to_le_bytes());
+        Digest::update(h, value);
+    };
+    field(&mut h, DOMAIN);
+    field(&mut h, network.as_bytes());
+    Digest::update(&mut h, algorithm_spec);
+    Digest::update(&mut h, config);
+    field(&mut h, recipe);
+    Some(hex::encode(h.finalize()))
+}
+
+#[cfg(any(test, feature = "pulsehash-study"))]
+fn study_config(k: u32) -> Option<Vec<u8>> {
+    use crate::{
+        monetary_v3::PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3,
+        native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
+        protocol::BLOCK_HEADER_VERSION_V3,
+        retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS},
+        retarget_v3::{PRODUCTION_V3_MAX_FUTURE_DRIFT_NS, PRODUCTION_V3_RETARGET_WINDOW},
+    };
+
+    if k as usize > MAX_DORMANT_V3_DAG_HEADERS {
+        return None;
+    }
+    let mut out = b"PulseDAG/PulseHash/config-study/v1".to_vec();
+    out.extend_from_slice(&BLOCK_HEADER_VERSION_V3.to_le_bytes());
+    out.extend_from_slice(&CONSENSUS_MIN_TARGET_BITS.to_le_bytes());
+    out.extend_from_slice(&CONSENSUS_POW_LIMIT_BITS.to_le_bytes());
+    out.extend_from_slice(&PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3.to_le_bytes());
+    out.extend_from_slice(&(PRODUCTION_V3_RETARGET_WINDOW as u32).to_le_bytes());
+    out.extend_from_slice(&PRODUCTION_V3_MAX_FUTURE_DRIFT_NS.to_le_bytes());
+    out.extend_from_slice(&k.to_le_bytes());
+    Some(out)
+}
+
+/// Reproduce the existing header-only K=32, eight-parent Q64 D=8 identity.
+/// These commitments deliberately exclude monetary/admission policy and are
+/// not sufficient to authorize a network or restore an accepted database.
+#[cfg(feature = "pulsehash-study")]
+pub fn derive_d8_k32_study_identity(
+    label: &str,
+    timestamp_ns: u64,
+) -> Option<([u8; 32], String, String)> {
+    use crate::{
+        genesis_v3::dormant_native_genesis_envelope_v3_ns,
+        header_v3::canonical_block_header_bytes_v3,
+    };
+    use sha2::{Digest, Sha256};
+
+    // Restrict the preflight to the already published offline vector. Do not
+    // derive a public identity or accept a runtime/environment override.
+    if label != "study-testnet" || timestamp_ns != 1_800_000_000_000_000_001 {
+        return None;
+    }
+    let spec = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+    let rules = include_str!("../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
+    let proof: [u8; 32] = Sha256::digest(spec.replace("\r\n", "\n").as_bytes()).into();
+    let work: [u8; 32] = Sha256::digest(rules.replace("\r\n", "\n").as_bytes()).into();
+    if hex::encode(proof) != "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"
+        || hex::encode(work) != "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"
+    {
+        return None;
+    }
+    let mut config = b"PulseDAG/PulseHash/k-boundary/v1".to_vec();
+    config.extend(study_config(32)?);
+    config.extend(work);
+    config.extend([64, 8]);
+    let config_digest: [u8; 32] = Sha256::digest(config).into();
+
+    let recipe = dormant_native_genesis_envelope_v3_ns(label, timestamp_ns).ok()?;
+    let recipe_bytes = canonical_block_header_bytes_v3(&recipe.header, label).ok()?;
+    let chain_id = study_network_commitment(label, proof, config_digest, &recipe_bytes)?;
+    let genesis = dormant_native_genesis_envelope_v3_ns(&chain_id, timestamp_ns).ok()?;
+    // Check that the selected algorithm can initialize within its bounded
+    // matrix search. Genesis itself is unmined and creates no allocation.
+    PulseHashV1Chain::new(&chain_id).ok()?;
+    Some((config_digest, chain_id, genesis.hash))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -938,32 +1034,6 @@ pub(crate) mod tests {
         }
     }
 
-    // Identity study only. No public API or runtime consumer.
-    fn study_network_commitment(
-        network: &str,
-        algorithm_spec: [u8; 32],
-        config: [u8; 32],
-        recipe: &[u8],
-    ) -> Option<String> {
-        use sha2::{Digest, Sha256};
-
-        const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-study/v1";
-        if !valid_study_id(network) || recipe.is_empty() || recipe.len() > 8192 {
-            return None;
-        }
-        let mut h = Sha256::new();
-        let field = |h: &mut Sha256, value: &[u8]| {
-            Digest::update(h, (value.len() as u32).to_le_bytes());
-            Digest::update(h, value);
-        };
-        field(&mut h, DOMAIN);
-        field(&mut h, network.as_bytes());
-        Digest::update(&mut h, algorithm_spec);
-        Digest::update(&mut h, config);
-        field(&mut h, recipe);
-        Some(hex::encode(h.finalize()))
-    }
-
     #[test]
     fn pre_genesis_commitment_matches_independent_sha256_pins() {
         let cases = [
@@ -1088,26 +1158,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn study_config(k: u32) -> Option<Vec<u8>> {
-        use crate::{
-            monetary_v3::PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3,
-            native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
-            protocol::BLOCK_HEADER_VERSION_V3,
-            retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS},
-            retarget_v3::{PRODUCTION_V3_MAX_FUTURE_DRIFT_NS, PRODUCTION_V3_RETARGET_WINDOW},
-        };
-
-        if k as usize > MAX_DORMANT_V3_DAG_HEADERS {
-            return None;
-        }
-        let mut out = b"PulseDAG/PulseHash/config-study/v1".to_vec();
-        out.extend_from_slice(&BLOCK_HEADER_VERSION_V3.to_le_bytes());
-        out.extend_from_slice(&CONSENSUS_MIN_TARGET_BITS.to_le_bytes());
-        out.extend_from_slice(&CONSENSUS_POW_LIMIT_BITS.to_le_bytes());
-        out.extend_from_slice(&PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3.to_le_bytes());
-        out.extend_from_slice(&(PRODUCTION_V3_RETARGET_WINDOW as u32).to_le_bytes());
-        out.extend_from_slice(&PRODUCTION_V3_MAX_FUTURE_DRIFT_NS.to_le_bytes());
-        out.extend_from_slice(&k.to_le_bytes());
-        Some(out)
+        super::study_config(k)
     }
 
     pub(crate) fn fork_study_spec_digest(control: bool) -> [u8; 32] {

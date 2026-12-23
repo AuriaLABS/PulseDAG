@@ -58,7 +58,7 @@ The active conditional delivery target remains **2027-03-31** (April contingency
 
 The [GD-08 decision #1810](https://github.com/AuriaLABS/PulseDAG/pull/1810) approves selected/blue-only economic time and settlement (red bodies still require full validation). [#1792](https://github.com/AuriaLABS/PulseDAG/pull/1792) verifies a separate K=32 zero-issuance maturity/spend and RocksDB reopen study (45/45 PR workflows). [#1798](https://github.com/AuriaLABS/PulseDAG/pull/1798) issues two jobs from audited study state and the actual winning nonce in both K=3 and K=32 loopback profiles (46/46 PR workflows). [#1826](https://github.com/AuriaLABS/PulseDAG/pull/1826) binds the isolated maturity writer's validated transitions to the audited accepted base (24/24 PR workflows). None establishes the production monetary writer, general multiparent admission, actual power-loss durability or public mining.
 
-[#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) integrated bounded P2P recovery after saturation (25/25 PR workflows; push validation remains separate); #1684 and #1782 remain tracked for recovery/evidence. [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains NO-GO.
+[#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) integrated bounded P2P recovery after saturation (25/25 PR workflows; push validation remains separate); [#1782](https://github.com/AuriaLABS/PulseDAG/pull/1782) integrated the evidence collector on 23 December (9/9 PR workflows at `151e03158dd916c026c48e4a310be761fbccd2cd`); #1684 remains open for recovery and intermittent-delivery diagnosis. [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains NO-GO.
 
 ## Parallel engineering objectives — 2026-12-05
 
