@@ -74,7 +74,10 @@ fn ghostdag_dev_single_parent_block_is_independent_of_unrelated_sibling_arrival(
     apply_block(&child, &mut sibling_first).unwrap();
 
     // Once both nodes have the same blocks, consensus state must converge.
-    assert_eq!(child_first.dag.selected_chain, sibling_first.dag.selected_chain);
+    assert_eq!(
+        child_first.dag.selected_chain,
+        sibling_first.dag.selected_chain
+    );
     assert_eq!(child_first.dag.ordered_dag, sibling_first.dag.ordered_dag);
     assert_eq!(
         child_first.utxo.compute_state_root().unwrap(),
