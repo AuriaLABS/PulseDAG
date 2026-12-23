@@ -47,7 +47,8 @@ def marker(output, label):
     return values[0]
 
 
-def exchange(server, miner, root, job, *, step=None, previous=None, profile=None):
+def exchange(server, miner, root, job, *, step=None, previous=None, profile=None,
+             trusted=None, header=None):
     flags = ["--ignored", "--exact", "--nocapture", "--test-threads=1"]
     env = dict(os.environ, PULSEDAG_D8_TEST_TOKEN=secrets.token_hex(32))
     test, worker_test = "loopback::serve_and_recover", "mine_and_submit"
@@ -59,6 +60,8 @@ def exchange(server, miner, root, job, *, step=None, previous=None, profile=None
     (root / "port").unlink(missing_ok=True)
     worker_root = root / f"worker-{step}"
     worker_root.mkdir()
+    if trusted is not None:
+        (worker_root / "trusted.json").write_text(json.dumps(trusted, separators=(",", ":")))
     with subprocess.Popen([server, *flags, test], cwd=root,
                           env=env, text=True, stdout=subprocess.PIPE) as node:
         try:
@@ -73,6 +76,8 @@ def exchange(server, miner, root, job, *, step=None, previous=None, profile=None
             worker = dict(env, PULSEDAG_D8_TEST_PORT=str(port))
             if job is not None:
                 worker["PULSEDAG_D8_TEST_JOB"] = job
+            if header is not None:
+                worker["PULSEDAG_D8_TEST_HEADER"] = json.dumps(dict(header, nonce=0))
             if previous is not None:
                 worker["PULSEDAG_D8_PREVIOUS"] = previous
             result = subprocess.run([miner, *flags, worker_test], cwd=worker_root,
@@ -183,24 +188,29 @@ def run_stream(server, miner, path, pins, profile):
     fast = cases["fast"]
     proposals = [dict(timestamp_ns=b["header"]["timestamp_ns"], transactions=b["transactions"])
                  for b in (fast["release"], fast["signed"])]
+    k, lane = {"k3": (3, 1), "k32": (32, 0)}[profile]
+    before = replay_commitments(blocks, pins, 1, k)
+    trusted = dict(opening=blocks, commitments=before, proposals=proposals)
     with tempfile.TemporaryDirectory(prefix="pulsehash-stream-") as directory:
         root = Path(directory)
         (root / "exchange.json").write_text(json.dumps(blocks, separators=(",", ":")))
         (root / "proposals.json").write_text(json.dumps(proposals))
-        receipt, stdout = exchange(server, miner, root, None, step="stream", profile=profile)
+        receipt, stdout = exchange(server, miner, root, None, step="stream", profile=profile,
+                                   trusted=trusted)
     answers = [json.loads(v) for v in re.findall(r"\bD8_MINED (\{[^\n]*\})", stdout)]
     positions = re.findall(r"\bD8_POSITION (\d+) ([0-9a-f]{64})\b", stdout)
-    if len(answers) != 2 or len(positions) != 2:
+    checks = re.findall(r"\bD8_LOCAL (\d+) ([0-9a-f]{64}) ([0-9a-f]{8}) 7\b", stdout)
+    if len(answers) != 2 or len(positions) != 2 or len(checks) != 2:
         raise RuntimeError("expected two distinct stream positions")
-    k, lane = {"k3": (3, 1), "k32": (32, 0)}[profile]
     chain = pins["chain"]
     matrix = study.chain_matrix(chain)
     edges = pins.get("eligible_only", pins)["edges"]
-    before = replay_commitments(blocks, pins, 1, k)
     view = before
     for step, (body, answer) in enumerate(zip((fast["release"], fast["signed"]), answers)):
         h = dict(body["header"], parents=[blocks[-1]["hash"]], nonce=0)
         job = maturity_id(view, edges[step], h)
+        if checks[step] != (str(step + 1), job, f"{h['difficulty']:08x}"):
+            raise RuntimeError("worker preflight differs from independent history and target")
         pre = study.canonical_header(h, chain, False)
         search = range(lane, 4096, 2) if step == 0 else range(4096)
         for nonce in search:
@@ -219,6 +229,7 @@ def run_stream(server, miner, path, pins, profile):
     if receipt != blocks[-1]["hash"] or blocks[-1]["header"]["difficulty"] != 0x207e5c90:
         raise RuntimeError("unexpected stream tip or target")
     print(f"PASS D8 stream {profile} two jobs one issuer retarget 207e5c90 durable tip {receipt}")
+    print(f"PASS D8 worker {profile} two local replays checked 14 rejected offers")
 
 
 def run_maturity(server, miner, profile):
@@ -235,7 +246,8 @@ def run_maturity(server, miner, profile):
         previous = None
         jobs = maturity_jobs(json.loads(path.read_text()), pins, count)
         for step, (job, block, before, after) in enumerate(jobs):
-            receipt, stdout = exchange(server, miner, root, job, step=step, previous=previous, profile=profile)
+            receipt, stdout = exchange(server, miner, root, job, step=step, previous=previous,
+                                       profile=profile, header=block["header"])
             check_views(stdout, before, after)
             answers = re.findall(r"D8_SOLUTION (\{[^\n]*\})", stdout)
             if len(answers) != 1 or receipt != block["hash"]:
