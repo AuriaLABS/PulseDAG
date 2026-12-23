@@ -289,6 +289,7 @@ mod tests {
             StartupProtocolMode::GhostdagV1
         );
         assert!(StartupProtocolMode::parse("ghostdag-v1").is_err());
+        assert!(StartupProtocolMode::parse("monetary_v3").is_err());
         for mode in ["native_v3", "monetary_v3", "NATIVE_V3", " monetary_v3 "] {
             let error = StartupProtocolMode::parse(mode).unwrap_err();
             assert!(error
