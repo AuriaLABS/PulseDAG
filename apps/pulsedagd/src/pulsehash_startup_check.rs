@@ -7,7 +7,7 @@ use pulsedag_core::{
     header_v3::BlockHeaderV3,
     hybrid_authorization::HybridAuthSignature,
     pqc::{decode_hybrid_public_key_v1, decode_hybrid_signature_v1},
-    pulsehash_startup_study::StartupPin,
+    pulsehash_startup_study::D8StartupPin,
     ChainBindingV3,
 };
 use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
@@ -41,7 +41,9 @@ struct LocalPin {
     chain_id: String,
     genesis: String,
     algorithm_digest: String,
+    work_rule_digest: String,
     config_digest: String,
+    genesis_timestamp_ns: u64,
     authority: String,
 }
 
@@ -93,12 +95,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let local: LocalPin = read_document(Path::new(local_path), MAX_DOCUMENT_BYTES)?;
     let signed: SignedProfile = read_document(Path::new(signed_path), MAX_DOCUMENT_BYTES)?;
     let binding = ChainBindingV3::new(local.chain_id.as_str(), digest("genesis", &local.genesis)?)?;
-    let expected = StartupPin::new(
+    let expected = D8StartupPin::new(
         binding,
         digest("algorithm digest", &local.algorithm_digest)?,
+        digest("work rule digest", &local.work_rule_digest)?,
         digest("config digest", &local.config_digest)?,
+        local.genesis_timestamp_ns,
     )
-    .ok_or_else(|| anyhow!("invalid effective chain ID in local pin"))?;
+    .ok_or_else(|| anyhow!("invalid matrix/Q64/D=8 local identity or genesis pin"))?;
     let authority = decode_hybrid_public_key_v1(&local.authority)?;
     let ed25519: [u8; 32] = authority
         .ed25519
@@ -117,9 +121,11 @@ pub fn run(args: &[String]) -> Result<()> {
         .authenticate(&payload, &ed25519, &authority.ml_dsa_65, &signature)
         .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))?;
     let binding = authenticated.binding();
+    let chain = binding.chain_id();
+    let genesis = hex::encode(binding.genesis_hash());
     if let Some((path, tip, generation, template)) = history {
-        if binding.chain_id() != D8_CHAIN
-            || hex::encode(binding.genesis_hash()) != D8_GENESIS
+        if chain != D8_CHAIN
+            || genesis != D8_GENESIS
             || local.algorithm_digest != D8_ALGORITHM
             || local.config_digest != D8_CONFIG
         {
@@ -131,24 +137,20 @@ pub fn run(args: &[String]) -> Result<()> {
                 PulseHashD8RpcHistory::from_rocksdb_pinned(
                     path,
                     expected_generation,
-                    D8_CHAIN,
-                    D8_GENESIS,
+                    chain,
+                    &genesis,
                     tip,
                     commitment,
                 )
             }
-            (Some(expected_generation), None) => PulseHashD8RpcHistory::from_rocksdb(
-                path,
-                expected_generation,
-                D8_CHAIN,
-                D8_GENESIS,
-                tip,
-            ),
+            (Some(expected_generation), None) => {
+                PulseHashD8RpcHistory::from_rocksdb(path, expected_generation, chain, &genesis, tip)
+            }
             (None, _) => {
                 let history: HeaderHistory = read_document(path, MAX_HISTORY_BYTES)?;
                 PulseHashD8RpcHistory::from_headers(
-                    D8_CHAIN,
-                    D8_GENESIS,
+                    chain,
+                    &genesis,
                     tip,
                     history.genesis,
                     history.headers,
@@ -158,8 +160,8 @@ pub fn run(args: &[String]) -> Result<()> {
         .map_err(|error| anyhow!("{error}"))?;
         let mut result = serde_json::json!({
             "profile_authenticated": true,
-            "chain_id": D8_CHAIN,
-            "genesis": D8_GENESIS,
+            "chain_id": chain,
+            "genesis": genesis,
             "expected_tip": tip,
             "next_difficulty_bits": history.expected_bits(),
         });
@@ -182,8 +184,8 @@ pub fn run(args: &[String]) -> Result<()> {
         "{}",
         serde_json::json!({
             "profile_authenticated": true,
-            "chain_id": binding.chain_id(),
-            "genesis": hex::encode(binding.genesis_hash()),
+            "chain_id": chain,
+            "genesis": genesis,
         })
     );
     Ok(())

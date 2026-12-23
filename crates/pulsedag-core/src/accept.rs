@@ -978,6 +978,19 @@ fn accept_transaction_with_result_internal(
     TxAcceptanceResult::Accepted
 }
 
+// Both admission paths perform a preliminary PoW check before full validation.
+// The raw header alone cannot distinguish a reserved chain from historical v1.
+fn precheck_block_pow(block: &Block, state: &ChainState, source: AcceptSource) -> bool {
+    if crate::pow_protocol::check_seconds_pow_chain(&state.chain_id).is_err() {
+        return false;
+    }
+    match source {
+        AcceptSource::Rpc | AcceptSource::P2p | AcceptSource::LocalMining => {
+            pow_validation_result(&block.header).accepted
+        }
+    }
+}
+
 pub fn accept_block_atomically<FPersist, FBroadcast>(
     block: Block,
     state: &mut ChainState,
@@ -998,12 +1011,7 @@ where
     // 5. persist the accepted block and exact candidate ChainState atomically;
     // 6. publish that persisted state in memory, increment generation, then
     //    broadcast. No two candidates from the same base generation can publish.
-    let enforce_pow = matches!(
-        source,
-        AcceptSource::Rpc | AcceptSource::P2p | AcceptSource::LocalMining
-    );
-    let pow = pow_validation_result(&block.header);
-    if enforce_pow && !pow.accepted {
+    if !precheck_block_pow(&block, state, source) {
         return Ok(AtomicBlockAcceptance::rejected(
             BlockAcceptanceResult::InvalidPow,
         ));
@@ -1106,12 +1114,7 @@ pub fn accept_block_with_result(
     state: &mut ChainState,
     source: AcceptSource,
 ) -> BlockAcceptanceResult {
-    let enforce_pow = matches!(
-        source,
-        AcceptSource::Rpc | AcceptSource::P2p | AcceptSource::LocalMining
-    );
-    let pow = pow_validation_result(&block.header);
-    if enforce_pow && !pow.accepted {
+    if !precheck_block_pow(&block, state, source) {
         return BlockAcceptanceResult::InvalidPow;
     }
 
@@ -1671,6 +1674,77 @@ mod tests {
         block.hash = "mutated-block".to_string();
         let outcome = accept_block_with_result(block, &mut state, AcceptSource::P2p);
         assert_eq!(outcome, BlockAcceptanceResult::Malformed);
+    }
+
+    #[test]
+    fn pulsehash_reservations_reject_legacy_acceptance_before_publication() {
+        let control = init_chain_state("ordinary-v1".into());
+        let block = valid_acceptance_block(&control, "reserved", 44);
+        assert!(pow_validation_result(&block.header).accepted);
+        assert!(validate_block(&block, &control).is_ok());
+        for chain in crate::pow_v3::PULSEHASH_ONLY_STUDIES {
+            for source in [
+                AcceptSource::P2p,
+                AcceptSource::Rpc,
+                AcceptSource::LocalMining,
+            ] {
+                let mut state = init_chain_state(chain.into());
+                let before = snapshot_state(&state);
+                let result = accept_block_atomically(
+                    block.clone(),
+                    &mut state,
+                    source,
+                    |_, _| panic!("persisted legacy work on a reserved chain"),
+                    |_| panic!("broadcast legacy work on a reserved chain"),
+                )
+                .unwrap();
+                assert_eq!(
+                    result,
+                    AtomicBlockAcceptance::rejected(BlockAcceptanceResult::InvalidPow)
+                );
+                assert_eq!(
+                    accept_block_with_result(block.clone(), &mut state, source),
+                    BlockAcceptanceResult::InvalidPow
+                );
+                assert_eq!(snapshot_state(&state), before);
+                assert_eq!(state.chain_state_generation, 0);
+                assert_eq!(state.accepted_commit_serialized_total, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn pulsehash_reservations_stop_legacy_replay_and_direct_dag_updates() {
+        let control = init_chain_state("ordinary-v1".into());
+        let block = valid_acceptance_block(&control, "reserved", 45);
+        for chain in crate::pow_v3::PULSEHASH_ONLY_STUDIES {
+            let mut state = init_chain_state(chain.into());
+            let before = snapshot_state(&state);
+            assert!(validate_block(&block, &state)
+                .unwrap_err()
+                .to_string()
+                .contains("PulseHash"));
+            assert!(prepare_block_state(&block, &state).is_err());
+            assert!(apply_block(&block, &mut state).is_err());
+            assert!(crate::apply::commit_block_to_state(&block, &mut state).is_err());
+            assert!(crate::apply::accept_block_to_dag_metadata(&block, &mut state).is_err());
+            assert_eq!(snapshot_state(&state), before);
+            assert!(
+                crate::replay::rebuild_state_from_blocks(chain.into(), vec![block.clone()])
+                    .is_err()
+            );
+            assert!(crate::replay::rebuild_state_from_snapshot_and_blocks(
+                state,
+                vec![block.clone()]
+            )
+            .is_err());
+            let report = crate::replay::rebuild_state_from_blocks_defensive(
+                chain.into(),
+                vec![block.clone()],
+            );
+            assert_eq!((report.accepted_blocks, report.skipped_blocks), (0, 1));
+            assert_eq!(snapshot_state(&report.state), before);
+        }
     }
 
     #[test]
