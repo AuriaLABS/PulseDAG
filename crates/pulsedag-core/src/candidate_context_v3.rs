@@ -742,7 +742,11 @@ mod authenticated_d8_candidate_tests {
         let mut first = child(&genesis, vec![root.clone()], TIME + 250_000_000, 1, 0, 0);
         first.state_root = "00".repeat(32);
         let preview = preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[], &first, first.timestamp_ns,
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns,
         )
         .unwrap();
         assert_eq!(preview.selected_parent, root);
@@ -754,7 +758,12 @@ mod authenticated_d8_candidate_tests {
         let first = mine(&profile, first);
         let first_id = compute_block_hash_v3(&first, chain).unwrap();
         assert!(preflight_authenticated_pulsehash_d8_candidate(
-            &startup, &genesis, &[], &first, &first_id, first.timestamp_ns,
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            &first_id,
+            first.timestamp_ns,
         )
         .is_ok());
 
@@ -767,11 +776,19 @@ mod authenticated_d8_candidate_tests {
         let mut merged = child(&genesis, parents, TIME + 500_000_000, 2, 0, 0);
         merged.state_root = "00".repeat(32);
         let a = preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[first.clone(), right.clone()], &merged, merged.timestamp_ns,
+            &startup,
+            &genesis,
+            &[first.clone(), right.clone()],
+            &merged,
+            merged.timestamp_ns,
         )
         .unwrap();
         let b = preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[right.clone(), first.clone()], &merged, merged.timestamp_ns,
+            &startup,
+            &genesis,
+            &[right.clone(), first.clone()],
+            &merged,
+            merged.timestamp_ns,
         )
         .unwrap();
         assert_eq!(a.selected_parent, b.selected_parent);
@@ -785,7 +802,12 @@ mod authenticated_d8_candidate_tests {
         let merged = mine(&profile, merged);
         let hash = compute_block_hash_v3(&merged, chain).unwrap();
         let checked = preflight_authenticated_pulsehash_d8_candidate(
-            &startup, &genesis, &[first, right], &merged, &hash, merged.timestamp_ns,
+            &startup,
+            &genesis,
+            &[first, right],
+            &merged,
+            &hash,
+            merged.timestamp_ns,
         )
         .unwrap();
         assert_eq!(checked.selected_parent, a.selected_parent);
@@ -801,22 +823,38 @@ mod authenticated_d8_candidate_tests {
         let mut foreign = genesis.clone();
         foreign.timestamp_ns += 1;
         assert!(preview_authenticated_pulsehash_d8_template(
-            &startup, &foreign, &[], &first, first.timestamp_ns,
+            &startup,
+            &foreign,
+            &[],
+            &first,
+            first.timestamp_ns,
         )
         .is_err());
         assert!(preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[], &first, first.timestamp_ns - 1_000_000_001,
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns - 1_000_000_001,
         )
         .is_err());
         let mut wrong = first.clone();
         wrong.parents = vec!["ff".repeat(32)];
         assert!(preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[], &wrong, wrong.timestamp_ns,
+            &startup,
+            &genesis,
+            &[],
+            &wrong,
+            wrong.timestamp_ns,
         )
         .is_err());
         first.nonce = 1;
         assert!(preview_authenticated_pulsehash_d8_template(
-            &startup, &genesis, &[], &first, first.timestamp_ns,
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns,
         )
         .is_err());
     }
