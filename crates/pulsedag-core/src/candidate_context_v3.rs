@@ -135,6 +135,98 @@ pub fn preflight_v3_candidate_context(
     })
 }
 
+/// Header-only migration preflight for the locally authenticated matrix/Q64/D=8
+/// study. All supplied historical headers and the candidate are checked by the
+/// existing bounded GHOSTDAG replay, including every branch's exact target,
+/// proof and committed score. No caller-supplied selection or target is trusted.
+///
+/// Unlike the historical KHeavyHash envelope diagnostic above, this does not
+/// assume a v2 transaction body. The caller must still check hybrid witness
+/// commitments, authorization, GD-08 state, accepted membership and activation.
+/// This is intentionally not an admission capability.
+#[cfg(feature = "pulsehash-study")]
+pub fn preflight_authenticated_pulsehash_d8_candidate(
+    startup: &crate::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    genesis_header: &BlockHeaderV3,
+    history: &[BlockHeaderV3],
+    candidate: &BlockHeaderV3,
+    candidate_hash: &str,
+    now_ns: u64,
+) -> Result<V3CandidatePreflight, PulseError> {
+    use crate::{
+        native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,
+        native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
+        pow_v3::pulsehash_cpu_study::CpuProfile,
+    };
+
+    let binding = startup.binding();
+    let chain = binding.chain_id();
+    let genesis = hex::encode(binding.genesis_hash());
+    // Reserve room for the canonical root and the candidate before copying
+    // any supplied history. The shared replay enforces tighter profile caps.
+    if history.len() >= MAX_DORMANT_V3_DAG_HEADERS - 1 {
+        return Err(invalid(
+            "PulseHash D=8 candidate history exceeds local budget",
+        ));
+    }
+    if compute_block_hash_v3(genesis_header, chain)? != genesis {
+        return Err(invalid(
+            "PulseHash D=8 candidate genesis differs from local pin",
+        ));
+    }
+    if candidate.height == 0 || candidate.state_root == "00".repeat(32) {
+        return Err(invalid(
+            "PulseHash D=8 requires a sealed non-genesis candidate",
+        ));
+    }
+    if compute_block_hash_v3(candidate, chain)? != candidate_hash {
+        return Err(invalid("PulseHash D=8 candidate hash mismatch"));
+    }
+
+    // Hashing checks bounded header shape before we clone it. Reject a
+    // candidate already present in prior history or used as its ancestor.
+    let mut timestamps = BTreeMap::from([(genesis.clone(), genesis_header.timestamp_ns)]);
+    for header in history {
+        let hash = compute_block_hash_v3(header, chain)?;
+        if hash == candidate_hash
+            || header.parents.iter().any(|parent| parent == candidate_hash)
+            || timestamps.insert(hash, header.timestamp_ns).is_some()
+        {
+            return Err(invalid(
+                "PulseHash D=8 candidate history is not distinct prior history",
+            ));
+        }
+    }
+    let mut newest_parent = 0;
+    for parent in &candidate.parents {
+        let timestamp = timestamps
+            .get(parent)
+            .ok_or_else(|| invalid("PulseHash D=8 candidate missing parent"))?;
+        newest_parent = newest_parent.max(*timestamp);
+    }
+    validate_candidate_timestamp_v3_ns(candidate.timestamp_ns, newest_parent, now_ns)
+        .map_err(|error| invalid(format!("PulseHash D=8 candidate timestamp: {error}")))?;
+
+    let profile = CpuProfile::new(chain)?;
+    let mut complete = history.to_vec();
+    complete.push(candidate.clone());
+    let replay = derive_pulsehash_d8_ghostdag_study(&profile, &genesis, genesis_header, &complete)?;
+    let selected_parent = replay
+        .blocks
+        .get(candidate_hash)
+        .and_then(|metadata| metadata.selected_parent.clone())
+        .ok_or_else(|| invalid("PulseHash D=8 replay did not derive candidate selection"))?;
+
+    Ok(V3CandidatePreflight {
+        block_hash: candidate_hash.to_owned(),
+        selected_parent,
+        // The shared replay has independently derived and compared these bits
+        // for every non-genesis block, including this candidate.
+        expected_difficulty_bits: candidate.difficulty,
+        timestamp_ns: candidate.timestamp_ns,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +601,240 @@ mod tests {
             BASE_NS,
         )
         .is_err());
+    }
+}
+
+#[cfg(all(test, feature = "pulsehash-study"))]
+mod authenticated_d8_candidate_tests {
+    use super::*;
+    use crate::{
+        genesis_v3::dormant_native_genesis_envelope_v3_ns,
+        hybrid_authorization::sign_hybrid,
+        ml_dsa_65,
+        pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuProfile},
+        pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
+        ChainBindingV3,
+    };
+    use ed25519_dalek::SigningKey;
+
+    const TIME: u64 = 1_800_000_000_000_000_001;
+    const INITIAL: u32 = 0x207f_ffff;
+    const D8: u32 = 0x2071_c778;
+
+    fn fixture() -> (D8StartupPin, BlockHeaderV3, BlockId) {
+        let chain = "ac".repeat(32);
+        let genesis = dormant_native_genesis_envelope_v3_ns(&chain, TIME).unwrap();
+        let digest = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
+        let binding = ChainBindingV3::new(chain, digest(&genesis.hash)).unwrap();
+        let pin = D8StartupPin::new(
+            binding,
+            digest("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
+            digest("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
+            [3; 32],
+            TIME,
+        )
+        .unwrap();
+        (pin, genesis.header, genesis.hash)
+    }
+
+    fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
+        let seed = [73; 32];
+        let ed = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+        let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+        let signature = sign_hybrid(&seed, &secret, pin.payload()).unwrap();
+        pin.authenticate(pin.payload(), &ed, &pq, &signature)
+            .unwrap()
+    }
+
+    fn child(
+        genesis: &BlockHeaderV3,
+        parents: Vec<BlockId>,
+        time: u64,
+        height: u64,
+        score: u64,
+        bits: u32,
+    ) -> BlockHeaderV3 {
+        BlockHeaderV3 {
+            parents,
+            timestamp_ns: time,
+            height,
+            blue_score: score,
+            difficulty: bits,
+            nonce: 0,
+            merkle_root: "22".repeat(32),
+            state_root: "33".repeat(32),
+            ..genesis.clone()
+        }
+    }
+
+    fn mine(profile: &CpuProfile, mut header: BlockHeaderV3) -> BlockHeaderV3 {
+        let nonce = {
+            let job = profile.prepare(&header, header.difficulty).unwrap();
+            (0..512).find(|nonce| job.meets_target(*nonce)).unwrap()
+        };
+        header.nonce = nonce;
+        header
+    }
+
+    #[test]
+    fn d8_first_child_and_multiparent_arrival_are_deterministic() {
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let chain = startup.binding().chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let left = mine(
+            &profile,
+            child(
+                &genesis,
+                vec![root.clone()],
+                TIME + 250_000_000,
+                1,
+                1,
+                INITIAL,
+            ),
+        );
+        let left_id = compute_block_hash_v3(&left, chain).unwrap();
+        let first = preflight_authenticated_pulsehash_d8_candidate(
+            &startup,
+            &genesis,
+            &[],
+            &left,
+            &left_id,
+            left.timestamp_ns,
+        )
+        .unwrap();
+        assert_eq!(first.selected_parent, root);
+        assert_eq!(first.expected_difficulty_bits, INITIAL);
+
+        let mut right = left.clone();
+        right.merkle_root = "44".repeat(32);
+        let right = mine(&profile, right);
+        let right_id = compute_block_hash_v3(&right, chain).unwrap();
+        let mut parents = vec![left_id, right_id];
+        parents.sort();
+        let merged = mine(
+            &profile,
+            child(&genesis, parents.clone(), TIME + 500_000_000, 2, 3, D8),
+        );
+        let merged_id = compute_block_hash_v3(&merged, chain).unwrap();
+        let verify = |history: &[BlockHeaderV3]| {
+            preflight_authenticated_pulsehash_d8_candidate(
+                &startup,
+                &genesis,
+                history,
+                &merged,
+                &merged_id,
+                merged.timestamp_ns,
+            )
+            .unwrap()
+        };
+        let a = verify(&[left.clone(), right.clone()]);
+        let b = verify(&[right, left]);
+        assert_eq!(a, b);
+        assert!(parents.contains(&a.selected_parent));
+        assert_eq!(a.expected_difficulty_bits, D8);
+    }
+
+    #[test]
+    fn d8_rejects_legacy_only_work_and_forged_target_score_or_context() {
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let chain = startup.binding().chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let first = mine(
+            &profile,
+            child(&genesis, vec![root], TIME + 250_000_000, 1, 1, INITIAL),
+        );
+        let first_id = compute_block_hash_v3(&first, chain).unwrap();
+        let next = child(&genesis, vec![first_id], TIME + 500_000_000, 2, 2, D8);
+        let good = mine(&profile, next.clone());
+        let verify = |history: &[BlockHeaderV3], header: &BlockHeaderV3| {
+            let hash = compute_block_hash_v3(header, chain).unwrap();
+            preflight_authenticated_pulsehash_d8_candidate(
+                &startup,
+                &genesis,
+                history,
+                header,
+                &hash,
+                header.timestamp_ns,
+            )
+        };
+        assert!(verify(std::slice::from_ref(&first), &good).is_ok());
+        assert!(verify(&[], &good).is_err());
+        assert!(verify(&[first.clone(), good.clone()], &good).is_err());
+
+        let mut d2 = next.clone();
+        d2.difficulty = 0x2066_6665;
+        let d2 = mine(&profile, d2);
+        assert!(verify(std::slice::from_ref(&first), &d2).is_err());
+
+        let mut score = next.clone();
+        score.blue_score += 1;
+        let score = mine(&profile, score);
+        assert!(verify(std::slice::from_ref(&first), &score).is_err());
+
+        let mut old = next;
+        let nonce = (0..512)
+            .find(|nonce| {
+                old.nonce = *nonce;
+                evaluate_v3_header_pow(&old, chain).unwrap().pow.accepted
+                    && !profile.evaluate_header(&old, D8).unwrap().accepted
+            })
+            .unwrap();
+        old.nonce = nonce;
+        assert!(verify(std::slice::from_ref(&first), &old).is_err());
+
+        // A separate PoW-valid block with an invalid committed blue score
+        // must not be trusted merely because it is off the selected spine.
+        assert!(verify(&[first, score], &mine(&profile, old)).is_err());
+    }
+
+    #[test]
+    fn d8_rejects_wrong_genesis_hash_clock_unsealed_and_oversized_history() {
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let chain = startup.binding().chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let first = mine(
+            &profile,
+            child(&genesis, vec![root], TIME + 500_000_000, 1, 1, INITIAL),
+        );
+        let hash = compute_block_hash_v3(&first, chain).unwrap();
+        let verify = |root: &BlockHeaderV3,
+                      history: &[BlockHeaderV3],
+                      header: &BlockHeaderV3,
+                      hash: &str,
+                      now| {
+            preflight_authenticated_pulsehash_d8_candidate(
+                &startup, root, history, header, hash, now,
+            )
+        };
+        assert!(verify(&genesis, &[], &first, &hash, first.timestamp_ns).is_ok());
+        let mut wrong_root = genesis.clone();
+        wrong_root.timestamp_ns += 1;
+        assert!(verify(&wrong_root, &[], &first, &hash, first.timestamp_ns).is_err());
+        assert!(verify(&genesis, &[], &first, &"ff".repeat(32), first.timestamp_ns).is_err());
+        assert!(verify(
+            &genesis,
+            &[],
+            &first,
+            &hash,
+            first.timestamp_ns - 1_000_000_001,
+        )
+        .is_err());
+        let mut unsealed = first.clone();
+        unsealed.state_root = "00".repeat(32);
+        let unsealed = mine(&profile, unsealed);
+        let unsealed_hash = compute_block_hash_v3(&unsealed, chain).unwrap();
+        assert!(verify(
+            &genesis,
+            &[],
+            &unsealed,
+            &unsealed_hash,
+            unsealed.timestamp_ns,
+        )
+        .is_err());
+        let oversized = vec![first.clone(); 128];
+        assert!(verify(&genesis, &oversized, &first, &hash, first.timestamp_ns).is_err());
     }
 }
