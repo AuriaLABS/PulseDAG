@@ -169,9 +169,13 @@ pub fn run(args: &[String]) -> Result<()> {
             result["generation"] = serde_json::json!(generation);
         }
         if let Some((template_path, commitment)) = template {
-            let proposed = read_document(Path::new(template_path), MAX_DOCUMENT_BYTES)?;
+            let proposed: BlockHeaderV3 =
+                read_document(Path::new(template_path), MAX_DOCUMENT_BYTES)?;
+            // This CLI replays a fixed offline fixture, not wall-clock network
+            // admission. An active node must provide its own trusted clock.
+            let reference_ns = proposed.timestamp_ns;
             let header = history
-                .build_template(proposed)
+                .build_authenticated_snapshot_template(&authenticated, proposed, reference_ns)
                 .map_err(|error| anyhow!("{error}"))?;
             result["history_commitment"] = serde_json::json!(hex::encode(commitment));
             result["template"] = serde_json::to_value(header)?;
