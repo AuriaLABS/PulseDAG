@@ -227,6 +227,63 @@ pub fn preflight_authenticated_pulsehash_d8_candidate(
     })
 }
 
+/// Derive an unmined header's selection and target under the authenticated
+/// D=8 study identity. The result is metadata only, not a mining job or proof
+/// of accepted monetary state. Public consensus parameters remain unfrozen.
+#[cfg(feature = "pulsehash-study")]
+pub fn preview_authenticated_pulsehash_d8_template(
+    startup: &crate::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    genesis_header: &BlockHeaderV3,
+    history: &[BlockHeaderV3],
+    candidate: &BlockHeaderV3,
+    now_ns: u64,
+) -> Result<crate::native_ghostdag_policy_candidate_v3::PulseHashD8TemplateStudy, PulseError> {
+    use crate::{
+        native_ghostdag_policy_candidate_v3::preview_pulsehash_d8_template_study,
+        native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
+        pow_v3::pulsehash_cpu_study::CpuProfile,
+    };
+
+    let binding = startup.binding();
+    let chain = binding.chain_id();
+    let genesis = hex::encode(binding.genesis_hash());
+    if history.len() >= MAX_DORMANT_V3_DAG_HEADERS - 1 {
+        return Err(invalid(
+            "PulseHash D=8 template history exceeds local budget",
+        ));
+    }
+    if compute_block_hash_v3(genesis_header, chain)? != genesis {
+        return Err(invalid(
+            "PulseHash D=8 template genesis differs from local pin",
+        ));
+    }
+    crate::header_v3::validate_block_header_v3_shape(candidate, chain)?;
+    if candidate.height == 0 || candidate.nonce != 0 || candidate.state_root != "00".repeat(32) {
+        return Err(invalid(
+            "PulseHash D=8 requires an unsealed nonce-free template",
+        ));
+    }
+    let mut timestamps = BTreeMap::from([(genesis.clone(), genesis_header.timestamp_ns)]);
+    for header in history {
+        let hash = compute_block_hash_v3(header, chain)?;
+        if timestamps.insert(hash, header.timestamp_ns).is_some() {
+            return Err(invalid("PulseHash D=8 template history is not distinct"));
+        }
+    }
+    let mut newest_parent = 0;
+    for parent in &candidate.parents {
+        let timestamp = timestamps
+            .get(parent)
+            .ok_or_else(|| invalid("PulseHash D=8 template missing parent"))?;
+        newest_parent = newest_parent.max(*timestamp);
+    }
+    validate_candidate_timestamp_v3_ns(candidate.timestamp_ns, newest_parent, now_ns)
+        .map_err(|error| invalid(format!("PulseHash D=8 template timestamp: {error}")))?;
+
+    let profile = CpuProfile::new(chain)?;
+    preview_pulsehash_d8_template_study(&profile, &genesis, genesis_header, history, candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,6 +731,132 @@ mod authenticated_d8_candidate_tests {
         };
         header.nonce = nonce;
         header
+    }
+
+    #[test]
+    fn d8_authenticated_template_bootstrap_and_mined_preflight_agree() {
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let chain = startup.binding().chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let mut first = child(&genesis, vec![root.clone()], TIME + 250_000_000, 1, 0, 0);
+        first.state_root = "00".repeat(32);
+        let preview = preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns,
+        )
+        .unwrap();
+        assert_eq!(preview.selected_parent, root);
+        assert_eq!(preview.blue_score, 1);
+        assert_eq!(preview.expected_bits, INITIAL);
+        first.blue_score = preview.blue_score;
+        first.difficulty = preview.expected_bits;
+        first.state_root = "33".repeat(32);
+        let first = mine(&profile, first);
+        let first_id = compute_block_hash_v3(&first, chain).unwrap();
+        assert!(preflight_authenticated_pulsehash_d8_candidate(
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            &first_id,
+            first.timestamp_ns,
+        )
+        .is_ok());
+
+        let mut right = first.clone();
+        right.merkle_root = "44".repeat(32);
+        let right = mine(&profile, right);
+        let right_id = compute_block_hash_v3(&right, chain).unwrap();
+        let mut parents = vec![first_id, right_id];
+        parents.sort();
+        let mut merged = child(&genesis, parents, TIME + 500_000_000, 2, 0, 0);
+        merged.state_root = "00".repeat(32);
+        let a = preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[first.clone(), right.clone()],
+            &merged,
+            merged.timestamp_ns,
+        )
+        .unwrap();
+        let b = preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[right.clone(), first.clone()],
+            &merged,
+            merged.timestamp_ns,
+        )
+        .unwrap();
+        assert_eq!(a.selected_parent, b.selected_parent);
+        assert_eq!(a.blue_score, b.blue_score);
+        assert_eq!(a.expected_bits, b.expected_bits);
+        assert_eq!(a.blue_score, 3);
+        assert_eq!(a.expected_bits, D8);
+        merged.blue_score = a.blue_score;
+        merged.difficulty = a.expected_bits;
+        merged.state_root = "33".repeat(32);
+        let merged = mine(&profile, merged);
+        let hash = compute_block_hash_v3(&merged, chain).unwrap();
+        let checked = preflight_authenticated_pulsehash_d8_candidate(
+            &startup,
+            &genesis,
+            &[first, right],
+            &merged,
+            &hash,
+            merged.timestamp_ns,
+        )
+        .unwrap();
+        assert_eq!(checked.selected_parent, a.selected_parent);
+        assert_eq!(checked.expected_difficulty_bits, a.expected_bits);
+    }
+
+    #[test]
+    fn d8_authenticated_template_rejects_foreign_or_unavailable_context() {
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let mut first = child(&genesis, vec![root], TIME + 500_000_000, 1, 0, 0);
+        first.state_root = "00".repeat(32);
+        let mut foreign = genesis.clone();
+        foreign.timestamp_ns += 1;
+        assert!(preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &foreign,
+            &[],
+            &first,
+            first.timestamp_ns,
+        )
+        .is_err());
+        assert!(preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns - 1_000_000_001,
+        )
+        .is_err());
+        let mut wrong = first.clone();
+        wrong.parents = vec!["ff".repeat(32)];
+        assert!(preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[],
+            &wrong,
+            wrong.timestamp_ns,
+        )
+        .is_err());
+        first.nonce = 1;
+        assert!(preview_authenticated_pulsehash_d8_template(
+            &startup,
+            &genesis,
+            &[],
+            &first,
+            first.timestamp_ns,
+        )
+        .is_err());
     }
 
     #[test]
