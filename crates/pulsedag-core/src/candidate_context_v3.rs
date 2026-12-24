@@ -210,8 +210,7 @@ pub fn preflight_authenticated_pulsehash_d8_candidate(
     let profile = CpuProfile::new(chain)?;
     let mut complete = history.to_vec();
     complete.push(candidate.clone());
-    let replay =
-        derive_pulsehash_d8_ghostdag_study(&profile, &genesis, genesis_header, &complete)?;
+    let replay = derive_pulsehash_d8_ghostdag_study(&profile, &genesis, genesis_header, &complete)?;
     let selected_parent = replay
         .blocks
         .get(candidate_hash)
