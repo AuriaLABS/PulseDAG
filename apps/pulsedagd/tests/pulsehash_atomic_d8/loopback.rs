@@ -12,7 +12,7 @@ use pulsedag_rpc::pulsehash_d8_study::PulseHashD8NonceSubmission as Solution;
 use serde_json::json;
 use tokio::{net::TcpListener, sync::Notify, time::timeout};
 
-use super::{audit, fixture, scan, Stop, Writer};
+use super::{audit, fixture, scan, FixtureIdentity, Stop, Writer};
 
 struct Study {
     writer: Writer,
@@ -29,10 +29,7 @@ impl Study {
         if !self.open() || input.job_id != writer.job.id() {
             return (StatusCode::CONFLICT, String::new());
         }
-        let Some(header) = writer
-            .history
-            .resolve_snapshot_nonce(&writer.job, &input)
-            .unwrap()
+        let Some(header) = writer.resolve_nonce(&writer.job, &input).unwrap()
         else {
             return (StatusCode::UNPROCESSABLE_ENTITY, String::new());
         };
@@ -105,15 +102,75 @@ async fn serve_and_recover() {
     let writer = Writer::seed(&fixture, path);
     let mut variant = writer.job.template().clone();
     variant.timestamp_ns += 1;
-    let other = writer.history.prepare_snapshot_job(&variant).unwrap();
+    let reference_ns = variant.timestamp_ns;
+    let other = writer
+        .history
+        .prepare_authenticated_snapshot_job(
+            &writer.identity.authenticated(),
+            variant,
+            reference_ns,
+        )
+        .unwrap();
     assert_ne!(other.id(), writer.job.id());
     let solution = Solution {
         job_id: writer.job.id().into(),
         nonce: fixture.successors[0].header.nonce,
     };
+    assert!(writer.resolve_nonce(&other, &solution).unwrap().is_none());
+
+    let mut unsealed = writer.job.template().clone();
+    unsealed.state_root = "00".repeat(32);
+    let reference_ns = unsealed.timestamp_ns;
     assert!(writer
         .history
-        .resolve_snapshot_nonce(&other, &solution)
+        .prepare_authenticated_snapshot_job(
+            &writer.identity.authenticated(),
+            unsealed,
+            reference_ns,
+        )
+        .is_err());
+
+    // Even a legitimately signed D=8 identity for a different chain cannot
+    // authorize work from this locally pinned history.
+    let mut foreign = fixture.clone();
+    foreign.chain = "ac".repeat(32);
+    let genesis = pulsedag_core::genesis_v3::dormant_native_genesis_envelope_v3_ns(
+        &foreign.chain,
+        fixture.genesis.timestamp_ns,
+    )
+    .unwrap();
+    foreign.root = genesis.hash;
+    foreign.genesis = genesis.header;
+    let foreign_identity = FixtureIdentity::new(&foreign);
+    let now_ns = writer.job.template().timestamp_ns;
+    assert!(writer
+        .history
+        .resolve_authenticated_snapshot_nonce(
+            &foreign_identity.authenticated(),
+            &writer.job,
+            &solution,
+            now_ns,
+        )
+        .is_err());
+
+    let profile = pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile::new(&fixture.chain)
+        .unwrap();
+    let template = writer.job.template();
+    let proof = profile.prepare(template, template.difficulty).unwrap();
+    let bad_nonce = (0..512).find(|nonce| !proof.meets_target(*nonce)).unwrap();
+    let invalid = Solution {
+        job_id: writer.job.id().into(),
+        nonce: bad_nonce,
+    };
+    assert!(writer.resolve_nonce(&writer.job, &invalid).unwrap().is_none());
+    assert!(writer
+        .history
+        .resolve_authenticated_snapshot_nonce(
+            &writer.identity.authenticated(),
+            &writer.job,
+            &solution,
+            template.timestamp_ns - 1_000_000_001,
+        )
         .unwrap()
         .is_none());
 
@@ -139,7 +196,12 @@ async fn serve_and_recover() {
     let blocks = audit(&fixture, path, winner);
     let current = fixture.pinned(path, winner);
     assert!(current
-        .resolve_snapshot_nonce(&old, &solution)
+        .resolve_authenticated_snapshot_nonce(
+            &writer.identity.authenticated(),
+            &old,
+            &solution,
+            old.template().timestamp_ns,
+        )
         .unwrap()
         .is_none());
     let tip = &blocks.last().unwrap().hash;
