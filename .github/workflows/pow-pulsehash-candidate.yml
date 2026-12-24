@@ -34,6 +34,7 @@ on:
       - "crates/pulsedag-wallet/src/lib.rs"
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
+      - "crates/pulsedag-core/src/candidate_context_v3.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
@@ -216,6 +217,17 @@ jobs:
           cargo test --locked -p pulsedag-core --lib pow_v3::tests::pulsehash_selected_ \
             2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
           grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
+
+      - name: Authenticated D=8 candidate preflight (all branches, no fallback)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/authenticated-d8-candidate.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib candidate_context_v3::authenticated_d8_candidate_tests 2>&1 | tee "$log"
+          for test in d8_first_child_and_multiparent_arrival_are_deterministic \
+                      d8_rejects_legacy_only_work_and_forged_target_score_or_context \
+                      d8_rejects_wrong_genesis_hash_clock_unsealed_and_oversized_history; do
+            grep -Fxq "test candidate_context_v3::authenticated_d8_candidate_tests::$test ... ok" "$log"
+          done
 
       - name: K=32 eligible settlement and legacy work rejection
         run: |
