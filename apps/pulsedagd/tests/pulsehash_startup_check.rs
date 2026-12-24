@@ -195,7 +195,10 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     );
     assert!(single.status.success(), "{single:?}");
     let result: Value = serde_json::from_slice(&single.stdout).unwrap();
-    assert_eq!(result["template"], serde_json::to_value(&candidate).unwrap());
+    assert_eq!(
+        result["template"],
+        serde_json::to_value(&candidate).unwrap()
+    );
     proposal.state_root = "invalid".to_owned();
     fs::write(
         dir.join("template.json"),
