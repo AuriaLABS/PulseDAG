@@ -199,7 +199,9 @@ async fn serve_and_recover() {
     let current = journal.accepted_base().unwrap();
     let proposal = &proposals[&current.boundary().score];
     assert_eq!(
-        journal.authenticated_accepted_base(&identity.authenticated()).unwrap(),
+        journal
+            .authenticated_accepted_base(&identity.authenticated())
+            .unwrap(),
         current
     );
     assert!(journal.authenticated_accepted_base(&wrong).is_err());
