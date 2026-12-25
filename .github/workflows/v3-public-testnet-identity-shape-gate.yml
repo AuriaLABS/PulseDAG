@@ -6,6 +6,9 @@ on:
     paths:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
+      - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/pulsehash_v1_1_study_spec.txt
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v3_0_0_public_hardening.py
       - scripts/tests/test_v3_public_testnet_template_semantic_guard.py
       - "configs/public-testnet/**"
@@ -20,6 +23,9 @@ on:
     paths:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
+      - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/pulsehash_v1_1_study_spec.txt
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v3_0_0_public_hardening.py
       - scripts/tests/test_v3_public_testnet_template_semantic_guard.py
       - "configs/public-testnet/**"
