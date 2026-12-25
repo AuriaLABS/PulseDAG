@@ -4,8 +4,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use pulsedag_core::{
     candidate_context_v3::{
-        preflight_authenticated_pulsehash_d8_candidate,
-        preview_authenticated_pulsehash_d8_template,
+        preflight_authenticated_pulsehash_d8_candidate, preview_authenticated_pulsehash_d8_template,
     },
     header_v3::{compute_block_hash_v3, validate_block_header_v3_shape, BlockHeaderV3},
     native_ghostdag_policy_candidate_v3::{

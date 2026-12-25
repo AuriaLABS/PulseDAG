@@ -474,11 +474,8 @@ fn pulsehash_d8_recovery_across_sync() {
         let next = &fixture.successors[0].header;
         let identity = FixtureIdentity::new(&fixture);
         let startup = identity.authenticated();
-        let draft = history.prepare_authenticated_snapshot_job(
-            &startup,
-            next.clone(),
-            next.timestamp_ns,
-        );
+        let draft =
+            history.prepare_authenticated_snapshot_job(&startup, next.clone(), next.timestamp_ns);
         if index == 0 {
             let job = draft.unwrap();
             let input = PulseHashD8NonceSubmission {

@@ -29,8 +29,7 @@ impl Study {
         if !self.open() || input.job_id != writer.job.id() {
             return (StatusCode::CONFLICT, String::new());
         }
-        let Some(header) = writer.resolve_nonce(&writer.job, &input).unwrap()
-        else {
+        let Some(header) = writer.resolve_nonce(&writer.job, &input).unwrap() else {
             return (StatusCode::UNPROCESSABLE_ENTITY, String::new());
         };
         // The study permits exactly the two independently replayable bodies.
@@ -105,11 +104,7 @@ async fn serve_and_recover() {
     let reference_ns = variant.timestamp_ns;
     let other = writer
         .history
-        .prepare_authenticated_snapshot_job(
-            &writer.identity.authenticated(),
-            variant,
-            reference_ns,
-        )
+        .prepare_authenticated_snapshot_job(&writer.identity.authenticated(), variant, reference_ns)
         .unwrap();
     assert_ne!(other.id(), writer.job.id());
     let solution = Solution {
@@ -153,8 +148,8 @@ async fn serve_and_recover() {
         )
         .is_err());
 
-    let profile = pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile::new(&fixture.chain)
-        .unwrap();
+    let profile =
+        pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile::new(&fixture.chain).unwrap();
     let template = writer.job.template();
     let proof = profile.prepare(template, template.difficulty).unwrap();
     let bad_nonce = (0..512).find(|nonce| !proof.meets_target(*nonce)).unwrap();
@@ -162,7 +157,10 @@ async fn serve_and_recover() {
         job_id: writer.job.id().into(),
         nonce: bad_nonce,
     };
-    assert!(writer.resolve_nonce(&writer.job, &invalid).unwrap().is_none());
+    assert!(writer
+        .resolve_nonce(&writer.job, &invalid)
+        .unwrap()
+        .is_none());
     assert!(writer
         .history
         .resolve_authenticated_snapshot_nonce(
