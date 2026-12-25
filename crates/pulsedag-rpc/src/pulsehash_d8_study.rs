@@ -3,11 +3,13 @@
 use std::{collections::BTreeMap, path::Path};
 
 use pulsedag_core::{
+    candidate_context_v3::preview_authenticated_pulsehash_d8_template,
     header_v3::{compute_block_hash_v3, validate_block_header_v3_shape, BlockHeaderV3},
     native_ghostdag_policy_candidate_v3::{
         derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,
     },
     pow_v3::pulsehash_cpu_study::{CpuJob, CpuProfile},
+    pulsehash_startup_study::AuthenticatedD8Startup,
     retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
 };
 use pulsedag_storage::read_pulsehash_study_history;
@@ -174,6 +176,47 @@ impl PulseHashD8RpcHistory {
         header.nonce = 0;
         validate_block_header_v3_shape(&header, self.profile.chain_id())
             .map_err(|error| error.to_string())?;
+        Ok(header)
+    }
+
+    /// Derive the offline template from the authenticated identity and the
+    /// independently pinned header snapshot. The caller-supplied state root
+    /// is retained, not validated or authorized for monetary mining.
+    /// The clock is an explicit study reference, not a live network clock.
+    pub fn build_authenticated_snapshot_template(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        mut header: BlockHeaderV3,
+        now_ns: u64,
+    ) -> Result<BlockHeaderV3, String> {
+        if self.snapshot_pin.is_none() {
+            return Err("PulseHash template requires pinned history".to_owned());
+        }
+        let binding = startup.binding();
+        if binding.chain_id() != self.profile.chain_id()
+            || hex::encode(binding.genesis_hash()) != self.genesis
+        {
+            return Err("PulseHash template identity differs from pinned history".to_owned());
+        }
+        // Check the original shape before using a temporary unsealed preview.
+        validate_block_header_v3_shape(&header, binding.chain_id())
+            .map_err(|error| error.to_string())?;
+        let root = std::mem::replace(&mut header.state_root, "00".repeat(32));
+        header.nonce = 0;
+        let preview = preview_authenticated_pulsehash_d8_template(
+            startup,
+            &self.genesis_header,
+            &self.headers,
+            &header,
+            now_ns,
+        )
+        .map_err(|error| error.to_string())?;
+        if preview.selected_parent != self.tip {
+            return Err("PulseHash merge job differs from the verified tip".to_owned());
+        }
+        header.blue_score = preview.blue_score;
+        header.difficulty = preview.expected_bits;
+        header.state_root = root;
         Ok(header)
     }
 
