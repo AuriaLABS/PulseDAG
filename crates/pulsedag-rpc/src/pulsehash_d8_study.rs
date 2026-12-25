@@ -3,11 +3,15 @@
 use std::{collections::BTreeMap, path::Path};
 
 use pulsedag_core::{
+    candidate_context_v3::{
+        preflight_authenticated_pulsehash_d8_candidate, preview_authenticated_pulsehash_d8_template,
+    },
     header_v3::{compute_block_hash_v3, validate_block_header_v3_shape, BlockHeaderV3},
     native_ghostdag_policy_candidate_v3::{
         derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,
     },
     pow_v3::pulsehash_cpu_study::{CpuJob, CpuProfile},
+    pulsehash_startup_study::AuthenticatedD8Startup,
     retarget_context_v3::expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns,
 };
 use pulsedag_storage::read_pulsehash_study_history;
@@ -177,6 +181,104 @@ impl PulseHashD8RpcHistory {
         Ok(header)
     }
 
+    /// Derive the offline template from the authenticated identity and the
+    /// independently pinned header snapshot. The caller-supplied state root
+    /// is retained, not validated or authorized for monetary mining.
+    /// The clock is an explicit study reference, not a live network clock.
+    pub fn build_authenticated_snapshot_template(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        mut header: BlockHeaderV3,
+        now_ns: u64,
+    ) -> Result<BlockHeaderV3, String> {
+        self.authenticated_snapshot_pin(startup)?;
+        let binding = startup.binding();
+        // Check the original shape before using a temporary unsealed preview.
+        validate_block_header_v3_shape(&header, binding.chain_id())
+            .map_err(|error| error.to_string())?;
+        let root = std::mem::replace(&mut header.state_root, "00".repeat(32));
+        header.nonce = 0;
+        let preview = preview_authenticated_pulsehash_d8_template(
+            startup,
+            &self.genesis_header,
+            &self.headers,
+            &header,
+            now_ns,
+        )
+        .map_err(|error| error.to_string())?;
+        if preview.selected_parent != self.tip {
+            return Err("PulseHash merge job differs from the verified tip".to_owned());
+        }
+        header.blue_score = preview.blue_score;
+        header.difficulty = preview.expected_bits;
+        header.state_root = root;
+        Ok(header)
+    }
+
+    fn authenticated_snapshot_pin(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<SnapshotPin, String> {
+        let pin = self
+            .snapshot_pin
+            .ok_or_else(|| "PulseHash template requires pinned history".to_owned())?;
+        let binding = startup.binding();
+        if binding.chain_id() != self.profile.chain_id()
+            || hex::encode(binding.genesis_hash()) != self.genesis
+        {
+            return Err("PulseHash template identity differs from pinned history".to_owned());
+        }
+        Ok(pin)
+    }
+
+    /// Retain authenticated, consensus-derived offline work. A nonzero root
+    /// is required for a nonce job, but does not prove GD-08 monetary state.
+    pub fn prepare_authenticated_snapshot_job(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        header: BlockHeaderV3,
+        now_ns: u64,
+    ) -> Result<PulseHashD8SnapshotJob, String> {
+        let template = self.build_authenticated_snapshot_template(startup, header, now_ns)?;
+        if template.state_root == "00".repeat(32) {
+            return Err("PulseHash nonce job requires a sealed state root".to_owned());
+        }
+        self.retain_snapshot_job(template)
+    }
+
+    /// Resolve a nonce against the current authenticated snapshot. A worker
+    /// supplies only the correlation ID and nonce, never the header or target.
+    /// The caller provides a trusted clock; fixture clocks are offline only.
+    /// This is a bounded header preflight, not an accepted-state transition.
+    pub fn resolve_authenticated_snapshot_nonce(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        job: &PulseHashD8SnapshotJob,
+        submission: &PulseHashD8NonceSubmission,
+        now_ns: u64,
+    ) -> Result<Option<BlockHeaderV3>, String> {
+        let current = self.authenticated_snapshot_pin(startup)?;
+        if current != job.pin || submission.job_id != job.id {
+            return Ok(None);
+        }
+        let mut candidate = job.header.clone();
+        candidate.nonce = submission.nonce;
+        let hash = compute_block_hash_v3(&candidate, self.profile.chain_id())
+            .map_err(|error| error.to_string())?;
+        let verified = preflight_authenticated_pulsehash_d8_candidate(
+            startup,
+            &self.genesis_header,
+            &self.headers,
+            &candidate,
+            &hash,
+            now_ns,
+        );
+        match verified {
+            Ok(preflight) if preflight.selected_parent == self.tip => Ok(Some(candidate)),
+            _ => Ok(None),
+        }
+    }
+
     /// Build a job whose selected parent matches the externally pinned tip.
     pub fn prepare_job(&self, header: &BlockHeaderV3) -> Result<CpuJob<'_>, String> {
         let (blue_score, bits) = self.job_parameters(header)?;
@@ -193,12 +295,22 @@ impl PulseHashD8RpcHistory {
         &self,
         header: &BlockHeaderV3,
     ) -> Result<PulseHashD8SnapshotJob, String> {
-        let pin = self
-            .snapshot_pin
-            .ok_or_else(|| "PulseHash snapshot job requires pinned history".to_owned())?;
+        if self.snapshot_pin.is_none() {
+            return Err("PulseHash snapshot job requires pinned history".to_owned());
+        }
         let mut template = header.clone();
         template.nonce = 0;
         self.prepare_job(&template)?;
+        self.retain_snapshot_job(template)
+    }
+
+    fn retain_snapshot_job(
+        &self,
+        template: BlockHeaderV3,
+    ) -> Result<PulseHashD8SnapshotJob, String> {
+        let pin = self
+            .snapshot_pin
+            .ok_or_else(|| "PulseHash snapshot job requires pinned history".to_owned())?;
         let block = compute_block_hash_v3(&template, self.profile.chain_id())
             .map_err(|error| error.to_string())?;
         let mut digest = Sha3_256::new();

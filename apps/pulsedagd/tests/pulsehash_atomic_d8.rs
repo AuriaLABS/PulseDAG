@@ -14,13 +14,18 @@ use pulsedag_core::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3},
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     header_v3::BlockHeaderV3,
+    hybrid_authorization::{sign_hybrid, HybridAuthSignature},
+    ml_dsa_65,
     native_gd08_hybrid_ordinary_trial_v3::{
         pulsehash::inspect_pulsehash_d8_from_genesis, DormantGd08OrdinaryHypothesisV3,
     },
     pow_v3::pulsehash_cpu_study::CpuProfile,
+    pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
     ChainBindingV3,
 };
-use pulsedag_rpc::pulsehash_d8_study::{PulseHashD8RpcHistory, PulseHashD8SnapshotJob};
+use pulsedag_rpc::pulsehash_d8_study::{
+    PulseHashD8NonceSubmission, PulseHashD8RpcHistory, PulseHashD8SnapshotJob,
+};
 use pulsedag_storage::PulseHashHybridEnvelopeFrame as Frame;
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
 use serde::Deserialize;
@@ -191,11 +196,49 @@ impl Fixture {
     }
 }
 
+// The independent atomic corpus uses the matrix/Q64/D=8 configuration from
+// scripts/pulsehash_d8_atomic.py. Its dedicated chain ID is NOT public identity.
+// The signing seeds below are test-only, never node configuration.
+struct FixtureIdentity {
+    pin: D8StartupPin,
+    pq_public: Vec<u8>,
+    signature: HybridAuthSignature,
+}
+
+impl FixtureIdentity {
+    fn new(fixture: &Fixture) -> Self {
+        let binding = ChainBindingV3::new(&fixture.chain, bytes32(&fixture.root)).unwrap();
+        let pin = D8StartupPin::new(
+            binding,
+            bytes32("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
+            bytes32("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
+            bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
+            fixture.genesis.timestamp_ns,
+        )
+        .unwrap();
+        let (pq_public, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+        let signature = sign_hybrid(&[73; 32], &secret, pin.payload()).unwrap();
+        Self {
+            pin,
+            pq_public: pq_public.to_vec(),
+            signature,
+        }
+    }
+
+    fn authenticated(&self) -> AuthenticatedD8Startup<'_> {
+        let ed = bytes32("772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc519502237d6ef");
+        self.pin
+            .authenticate(self.pin.payload(), &ed, &self.pq_public, &self.signature)
+            .unwrap()
+    }
+}
+
 // A single-generation fixture. The only possible inputs are the two
 // independently pinned solutions. A submitter cannot supply a row map.
 struct Writer {
     db: DB,
     fixture: Fixture,
+    identity: FixtureIdentity,
     base: Rows,
     history: PulseHashD8RpcHistory,
     job: PulseHashD8SnapshotJob,
@@ -210,23 +253,53 @@ impl Writer {
         options.create_if_missing(true);
         sync(&DB::open(&options, path).unwrap(), &base, Stop::Never);
         let history = fixture.pinned(path, 0);
-        let template = history
-            .build_template(fixture.successors[0].header.clone())
+        let identity = FixtureIdentity::new(fixture);
+        let authenticated = identity.authenticated();
+        let proposed = fixture.successors[0].header.clone();
+        let reference_ns = proposed.timestamp_ns;
+        let job = history
+            .prepare_authenticated_snapshot_job(&authenticated, proposed, reference_ns)
             .unwrap();
-        let job = history.prepare_snapshot_job(&template).unwrap();
         for block in &fixture.successors {
-            assert!(history
-                .accepts_snapshot_submission(&job, &fixture.chain, &block.header)
-                .unwrap());
+            let input = PulseHashD8NonceSubmission {
+                job_id: job.id().to_owned(),
+                nonce: block.header.nonce,
+            };
+            assert_eq!(
+                history
+                    .resolve_authenticated_snapshot_nonce(
+                        &authenticated,
+                        &job,
+                        &input,
+                        reference_ns,
+                    )
+                    .unwrap(),
+                Some(block.header.clone())
+            );
         }
         Self {
             db: DB::open(&Options::default(), path).unwrap(),
             fixture: fixture.clone(),
+            identity,
             published: Mutex::new(Some(base.clone())),
             base,
             history,
             job,
         }
+    }
+
+    fn resolve_nonce(
+        &self,
+        job: &PulseHashD8SnapshotJob,
+        input: &PulseHashD8NonceSubmission,
+    ) -> Result<Option<BlockHeaderV3>, String> {
+        // Logical time comes from the fixed local job, never the miner.
+        self.history.resolve_authenticated_snapshot_nonce(
+            &self.identity.authenticated(),
+            job,
+            input,
+            job.template().timestamp_ns,
+        )
     }
 
     fn commit(&self, index: usize, stop: Stop) -> bool {
@@ -238,10 +311,12 @@ impl Writer {
         if published.as_ref() != Some(&self.base) || scan(&self.db) != self.base {
             return false;
         }
-        if !self
-            .history
-            .accepts_snapshot_submission(&self.job, &block.chain_id, &block.header)
-            .unwrap()
+        let input = PulseHashD8NonceSubmission {
+            job_id: self.job.id().to_owned(),
+            nonce: block.header.nonce,
+        };
+        if block.chain_id != self.fixture.chain
+            || self.resolve_nonce(&self.job, &input).unwrap().as_ref() != Some(&block.header)
         {
             return false;
         }
@@ -337,17 +412,25 @@ fn pulsehash_d8_competing_jobs_commit_once_and_replay() {
     drop(writer.db);
     let blocks = audit(&fixture, &path, winner);
     let current = fixture.pinned(&path, winner);
+    let startup = writer.identity.authenticated();
     for block in &fixture.successors {
-        assert!(!current
-            .accepts_snapshot_submission(&job, &fixture.chain, &block.header)
-            .unwrap());
+        let input = PulseHashD8NonceSubmission {
+            job_id: job.id().to_owned(),
+            nonce: block.header.nonce,
+        };
+        assert!(current
+            .resolve_authenticated_snapshot_nonce(&startup, &job, &input, block.header.timestamp_ns)
+            .unwrap()
+            .is_none());
     }
     let mut successor = blocks.last().unwrap().header.clone();
     successor.parents = vec![blocks.last().unwrap().hash.clone()];
     successor.height += 1;
     successor.timestamp_ns += 500_000_000;
-    let template = current.build_template(successor).unwrap();
-    current.prepare_snapshot_job(&template).unwrap();
+    let reference_ns = successor.timestamp_ns;
+    current
+        .prepare_authenticated_snapshot_job(&startup, successor, reference_ns)
+        .unwrap();
     fs::remove_dir_all(&path).unwrap();
 }
 
@@ -389,12 +472,22 @@ fn pulsehash_d8_recovery_across_sync() {
         audit(&fixture, &path, index);
         let history = fixture.pinned(&path, index);
         let next = &fixture.successors[0].header;
-        let draft = history.build_template(next.clone());
+        let identity = FixtureIdentity::new(&fixture);
+        let startup = identity.authenticated();
+        let draft =
+            history.prepare_authenticated_snapshot_job(&startup, next.clone(), next.timestamp_ns);
         if index == 0 {
-            let job = history.prepare_snapshot_job(&draft.unwrap()).unwrap();
-            assert!(history
-                .accepts_snapshot_submission(&job, &fixture.chain, next)
-                .unwrap());
+            let job = draft.unwrap();
+            let input = PulseHashD8NonceSubmission {
+                job_id: job.id().to_owned(),
+                nonce: next.nonce,
+            };
+            assert_eq!(
+                history
+                    .resolve_authenticated_snapshot_nonce(&startup, &job, &input, next.timestamp_ns)
+                    .unwrap(),
+                Some(next.clone())
+            );
         } else {
             assert!(draft.is_err());
         }
