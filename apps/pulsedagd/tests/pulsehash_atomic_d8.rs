@@ -207,13 +207,24 @@ struct FixtureIdentity {
 
 impl FixtureIdentity {
     fn new(fixture: &Fixture) -> Self {
-        let binding = ChainBindingV3::new(&fixture.chain, bytes32(&fixture.root)).unwrap();
+        Self::from_binding(
+            ChainBindingV3::new(&fixture.chain, bytes32(&fixture.root)).unwrap(),
+            bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
+            fixture.genesis.timestamp_ns,
+        )
+    }
+
+    fn from_binding(
+        binding: ChainBindingV3,
+        config_digest: [u8; 32],
+        genesis_timestamp_ns: u64,
+    ) -> Self {
         let pin = D8StartupPin::new(
             binding,
             bytes32("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
             bytes32("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
-            bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
-            fixture.genesis.timestamp_ns,
+            config_digest,
+            genesis_timestamp_ns,
         )
         .unwrap();
         let (pq_public, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
