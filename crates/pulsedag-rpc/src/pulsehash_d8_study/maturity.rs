@@ -1,7 +1,7 @@
 //! Single-issuer bridge for the two-position D=8 study. This module owns
 //! no socket, route, account, persistent store path or production identity.
 
-use super::{BlockHeaderV3, PulseHashD8NonceSubmission};
+use super::{AuthenticatedD8Startup, BlockHeaderV3, PulseHashD8NonceSubmission};
 use pulsedag_core::{block_envelope_v3::BlockEnvelopeV3, types::Transaction};
 use pulsedag_storage::{PulseHashMaturityJob, PulseHashMaturityJournal, PulseHashNonceError};
 use std::sync::Mutex;
@@ -18,15 +18,21 @@ pub struct PulseHashMaturityWork {
 /// synchronous write and publication return, including on worker retries.
 pub struct PulseHashMaturityRpc<'a> {
     journal: PulseHashMaturityJournal<'a>,
+    startup: AuthenticatedD8Startup<'a>,
     slot: Mutex<Option<PulseHashMaturityJob>>,
 }
 
 impl<'a> PulseHashMaturityRpc<'a> {
-    pub fn new(journal: PulseHashMaturityJournal<'a>) -> Self {
-        Self {
+    pub fn new(
+        journal: PulseHashMaturityJournal<'a>,
+        startup: AuthenticatedD8Startup<'a>,
+    ) -> Result<Self, String> {
+        journal.authenticated_accepted_base(&startup)?;
+        Ok(Self {
             journal,
+            startup,
             slot: Mutex::new(None),
-        }
+        })
     }
 
     /// Ask the local issuer once per generation for the next timestamp and
@@ -37,12 +43,16 @@ impl<'a> PulseHashMaturityRpc<'a> {
         issue: impl FnOnce(u64) -> Option<(u64, Vec<Transaction>)>,
     ) -> Result<Option<PulseHashMaturityWork>, String> {
         let mut slot = self.slot.lock().map_err(|_| "poisoned maturity RPC")?;
-        let current = self.journal.accepted_base()?;
+        let current = self.journal.authenticated_accepted_base(&self.startup)?;
         if slot.is_none() {
             let Some((timestamp_ns, transactions)) = issue(current.boundary().score) else {
                 return Ok(None);
             };
-            *slot = Some(self.journal.build_job(timestamp_ns, transactions)?);
+            *slot = Some(self.journal.build_authenticated_job(
+                &self.startup,
+                timestamp_ns,
+                transactions,
+            )?);
         }
         let job = slot.as_ref().ok_or("missing maturity job")?;
         if job.accepted_base() != &current {
@@ -69,7 +79,12 @@ impl<'a> PulseHashMaturityRpc<'a> {
         if input.job_id != job.id() {
             return Err(PulseHashNonceError::Stale);
         }
-        let receipt = self.journal.submit_nonce(job, &input.job_id, input.nonce)?;
+        let receipt = self.journal.submit_authenticated_nonce(
+            &self.startup,
+            job,
+            &input.job_id,
+            input.nonce,
+        )?;
         let mut block = job.draft().clone();
         block.header.nonce = input.nonce;
         block.hash = receipt.tip;
