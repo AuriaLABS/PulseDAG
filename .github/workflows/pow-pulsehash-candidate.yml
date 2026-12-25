@@ -118,7 +118,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Allow the full D8 maturity and RocksDB loopback to finish on slower hosted runners.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
