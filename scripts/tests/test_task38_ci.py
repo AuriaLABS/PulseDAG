@@ -31,6 +31,28 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(ci.select("pull_request", "other", {ci.VECTORS}), {"cuda-vectors"})
         self.assertEqual(ci.select("pull_request", "other", {"Cargo.toml"}), set())
 
+    def test_extracted_miner_tests_keep_entrypoint_contracts(self):
+        main = ci.SRC + "main.rs"
+        tests = ci.SRC + "tests.rs"
+        expected = {
+            "partition", "opencl-discovery", "cuda-wiring", "cuda-devices",
+            "watchdog", "loopback", "mixed", "reconnect-runtime",
+        }
+        self.assertEqual(ci.select("pull_request", "main", {tests}), expected)
+        jobs = ci.plan("pull_request", "main", {tests})["jobs"]
+        self.assertTrue({
+            "software-wiring-contract", "cuda-workers", "loopback-transport",
+            "reconnect-contracts", "mixed-vendor-contract",
+            "cuda-watchdog-software-contract", "cross-platform-watchdog-build",
+            "opencl-contracts", "task38-gpu-nonce-partition",
+        } <= set(jobs))
+        events = [("pull_request", "main"), ("pull_request", "other"), ("push", "main")]
+        events.extend(("push", branch) for branch in ci.PUSH_BRANCH.values())
+        for event, branch in events:
+            with self.subTest(event=event, branch=branch):
+                self.assertEqual(ci.plan(event, branch, {tests}), ci.plan(event, branch, {main}))
+        self.assertEqual(ci.select("pull_request", "main", {tests + ".bak"}), {"partition"})
+
     def test_pr_only(self):
         path = ci.SRC + "lib.rs"
         self.assertTrue(ci.PR_ONLY <= ci.select("pull_request", "main", {path}))
