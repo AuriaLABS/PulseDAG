@@ -1,5 +1,5 @@
 groups:
-  - name: pulsedag-v3.0.0-operational-safety
+  - name: pulsedag-v1.0.0-operational-safety
     interval: 15s
     rules:
       - alert: PulseDAGSubmitFinalityUnknown
@@ -8,7 +8,7 @@ groups:
         labels: {severity: critical, surface: mining}
         annotations:
           summary: Mining submit finality became unknown after actor response timeout
-          runbook: docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
+          runbook: docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
 
       - alert: PulseDAGSharedStateLockStarvation
         expr: (pulsedag_rpc_liveness_current_degraded == 1) and (pulsedag_rpc_oldest_inflight_handler_age_ms > 5000)
@@ -24,7 +24,7 @@ groups:
         labels: {severity: critical, surface: process}
         annotations:
           summary: Node uptime decreased, indicating an unexpected process restart unless a planned drill is active
-          runbook: docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md
+          runbook: docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md
 
       - alert: PulseDAGDiskPressure
         expr: min by (instance, network, node, role) (node_filesystem_avail_bytes{fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|devtmpfs|overlay|squashfs|ramfs"}) < 0.15
@@ -32,4 +32,4 @@ groups:
         labels: {severity: critical, surface: storage}
         annotations:
           summary: Host filesystem free capacity is below fifteen percent; verify the PulseDAG RocksDB/snapshot volume immediately
-          runbook: ops/observability/v3.0.0/HOST_METRICS.md
+          runbook: ops/observability/v1.0.0/HOST_METRICS.md

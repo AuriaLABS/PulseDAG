@@ -41,7 +41,7 @@ pub fn validate_monetary_v3_p2p_staging_envelope(
 ) -> Result<(), PulseError> {
     if state.contracts.config.enabled {
         return Err(invalid_monetary_network_block(
-            "v3.0.0 monetary acceptance requires smart-contract execution to remain inactive",
+            "PulseDAG 1.0.0 (protocol v3) monetary acceptance requires smart-contract execution to remain inactive",
         ));
     }
     if identity.chain_id != state.chain_id {

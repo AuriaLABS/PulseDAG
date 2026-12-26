@@ -146,13 +146,13 @@ for _ in {1..50}; do
 done
 curl --fail --silent "http://127.0.0.1:${port}/status" >/dev/null
 
-python3 scripts/validate_v3_0_0_observability.py
+python3 scripts/validate_v1_0_0_observability.py
 python3 scripts/validate_observability_package.py
 python3 -m py_compile scripts/private_testnet/runtime_metrics_exporter.py
 
 python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url "http://127.0.0.1:${port}" \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --instance node-fixture \
   --once > "$tmp_dir/metrics.txt"
 
@@ -161,12 +161,12 @@ grep -q '^pulsedag_node_best_height 2400$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_chain_commit_publish_mismatch_total 0$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_mining_submit_actor_timeout_total 1$' "$tmp_dir/metrics.txt"
 grep -q '^pulsedag_sync_selected_tip_mismatch 0$' "$tmp_dir/metrics.txt"
-grep -q '^pulsedag_exporter_info{instance="node-fixture",release_line="v3.0.0"} 1$' \
+grep -q '^pulsedag_exporter_info{instance="node-fixture",release_line="v1.0.0"} 1$' \
   "$tmp_dir/metrics.txt"
 
 if python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url "http://127.0.0.1:1" \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --timeout 0.2 \
   --once > "$tmp_dir/failed-metrics.txt"; then
   echo "expected unreachable RPC collection to return non-zero" >&2
@@ -181,7 +181,7 @@ import json
 import sys
 from pathlib import Path
 
-inventory = json.loads(Path("ops/observability/v3.0.0/metrics-inventory.json").read_text())
+inventory = json.loads(Path("ops/observability/v1.0.0/metrics-inventory.json").read_text())
 inventory["release_line"] = sys.argv[2]
 Path(sys.argv[1]).write_text(json.dumps(inventory), encoding="utf-8")
 PY
@@ -196,4 +196,4 @@ grep -Fq "unsupported release line" "$tmp_dir/retired.err"
 test ! -s "$tmp_dir/retired.out"
 done
 
-echo "PASS: v3.0.0 observability contract"
+echo "PASS: v1.0.0 observability contract"

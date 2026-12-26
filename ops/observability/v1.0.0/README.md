@@ -1,6 +1,6 @@
-# PulseDAG v3.0.0 release-candidate observability
+# PulseDAG v1.0.0 software-release observability for protocol v3
 
-This directory is the canonical observability package for the v3.0.0 release-candidate and private launch-rehearsal line. It is an implementation/evidence package, not public-testnet authorization.
+This directory is the canonical observability package for the v1.0.0 software-release line and protocol-v3 launch rehearsal. It is an implementation/evidence package, not public-testnet authorization.
 
 The package deliberately polls only RPC routes that exist in the `public_safe` profile:
 
@@ -15,9 +15,9 @@ It does **not** require `/admin/*`, `/runtime`, wallet routes, credentials, bear
 - `metrics-inventory.json`: versioned mapping from exact Rust response fields to Prometheus metrics.
 - `prometheus-scrape.example.yml`: five-node private-rehearsal scrape baseline.
 - `alert-rules.yml`: warning/critical thresholds for consensus commit/state, storage, mining submit finality, P2P recovery, sync convergence, RPC liveness and mempool pressure.
-- `grafana-dashboard.json`: importable v3.0.0 dashboard baseline.
+- `grafana-dashboard.json`: importable v1.0.0 dashboard baseline.
 
-The exporter remains `scripts/private_testnet/runtime_metrics_exporter.py`. Only the v3.0.0 inventory is accepted. Retired inventories remain in Git history.
+The exporter remains `scripts/private_testnet/runtime_metrics_exporter.py`. Only the v1.0.0 inventory is accepted. Retired inventories remain in Git history.
 
 ## Start one exporter per node
 
@@ -26,7 +26,7 @@ Keep node RPC on loopback. Expose the exporter only to the monitoring network:
 ```bash
 python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url http://127.0.0.1:8080 \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --listen 0.0.0.0:9108 \
   --instance node-1
 ```
@@ -36,7 +36,7 @@ Verify one scrape without starting the HTTP server:
 ```bash
 python3 scripts/private_testnet/runtime_metrics_exporter.py \
   --node-url http://127.0.0.1:8080 \
-  --inventory ops/observability/v3.0.0/metrics-inventory.json \
+  --inventory ops/observability/v1.0.0/metrics-inventory.json \
   --instance node-1 \
   --once
 ```
@@ -65,8 +65,8 @@ The block-production alert is meaningful only while the launch rehearsal explici
 Run:
 
 ```bash
-python3 scripts/validate_v3_0_0_observability.py
-bash scripts/tests/test_v3_0_0_observability.sh
+python3 scripts/validate_v1_0_0_observability.py
+bash scripts/tests/test_v1_0_0_observability.sh
 ```
 
 The validator checks:
@@ -77,7 +77,7 @@ The validator checks:
 - mandatory consensus/state/mining/P2P/sync/RPC alert classes exist;
 - every alert runbook path exists;
 - the Prometheus example contains exactly five rehearsal targets;
-- the exporter accepts only the v3.0.0 inventory identity and rejects retired identities.
+- the exporter accepts only the v1.0.0 inventory identity and rejects retired identities.
 
 ## Guardrails
 

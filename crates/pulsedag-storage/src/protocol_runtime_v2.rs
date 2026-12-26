@@ -373,7 +373,7 @@ impl Storage {
         }
         if state.contracts.config.enabled {
             return Err(storage_error(
-                "v3.0.0 monetary runtime persistence requires smart contracts to remain inactive",
+                "PulseDAG 1.0.0 protocol-v3 monetary runtime persistence requires smart contracts to remain inactive",
             ));
         }
         self.verify_persisted_monetary_identity(
@@ -417,7 +417,7 @@ impl Storage {
         }
         if state.contracts.config.enabled {
             return Err(storage_error(
-                "v3.0.0 production bootstrap requires smart contracts to remain inactive",
+                "PulseDAG 1.0.0 protocol-v3 production bootstrap requires smart contracts to remain inactive",
             ));
         }
         verify_authoritative_state_snapshot_v3(state, &PRODUCTION_CADENCE_V3).map_err(|error| {

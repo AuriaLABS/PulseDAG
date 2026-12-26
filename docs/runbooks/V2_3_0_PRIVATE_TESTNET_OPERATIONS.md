@@ -1,6 +1,6 @@
 # PulseDAG v2.3.0 Private-Testnet Operations
 
-> RETIRED PROTOTYPE PROCEDURE — not first-network operator guidance. Do not execute the historical deployment commands. See [the first-network launch runbook](V3_0_0_TESTNET_FIRST_LAUNCH.md). Retained only for transitional test and safeguard provenance.
+> RETIRED PROTOTYPE PROCEDURE — not first-network operator guidance. Do not execute the historical deployment commands. See [the first-network launch runbook](V1_0_0_TESTNET_FIRST_LAUNCH.md). Retained only for transitional test and safeguard provenance.
 
 ## Purpose
 

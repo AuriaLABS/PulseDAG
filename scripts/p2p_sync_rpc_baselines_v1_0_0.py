@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Current v3.0.0 entrypoint for P2P, sync, runtime, and RPC baselines."""
+"""Current v1.0.0 software entrypoint for P2P, sync, runtime, and RPC baselines."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ _original_write_markdown_report = legacy.write_markdown_report
 
 
 def sanitize_slug(raw: str) -> str:
-    """Translate the retained engine's historical run prefix to v3.0.0."""
-    return _original_sanitize_slug(raw).replace("v2_2_4_", "v3_0_0_", 1)
+    """Translate the retained engine's historical run prefix to v1.0.0."""
+    return _original_sanitize_slug(raw).replace("v2_2_4_", "v1_0_0_", 1)
 
 
 def write_markdown_report(
@@ -27,7 +27,7 @@ def write_markdown_report(
     command_results: list[dict[str, Any]],
     threshold_summary: dict[str, Any] | None,
 ) -> None:
-    """Write the retained report format with current v3.0.0 identity."""
+    """Write the retained report format with current v1.0.0 software identity."""
     _original_write_markdown_report(
         path,
         run_meta,
@@ -39,7 +39,7 @@ def write_markdown_report(
     text = path.read_text(encoding="utf-8")
     text = text.replace(
         "# v2.2.4 p2p/sync/runtime/rpc baseline run",
-        "# v3.0.0 p2p/sync/runtime/rpc baseline run",
+        "# PulseDAG 1.0.0 protocol-v3 p2p/sync/runtime/rpc baseline run",
         1,
     )
     path.write_text(text, encoding="utf-8")
@@ -47,7 +47,7 @@ def write_markdown_report(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Capture v3.0.0 P2P, sync, runtime, and RPC baseline evidence"
+        description="Capture v1.0.0 P2P, sync, runtime, and RPC baseline evidence"
     )
     parser.add_argument("--base-url", default="http://127.0.0.1:8080", help="node base URL")
     parser.add_argument("--iterations", type=int, default=25, help="samples per endpoint")

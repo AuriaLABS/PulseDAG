@@ -4,13 +4,13 @@ Public native-v3 testnet is the first deployed network. This index does not auth
 
 ## First-network preparation
 
-- [Launch sequence and acceptance gates](V3_0_0_TESTNET_FIRST_LAUNCH.md)
+- [Launch sequence and acceptance gates](V1_0_0_TESTNET_FIRST_LAUNCH.md)
 - [Native operator quickstart](V3_OPERATOR_QUICKSTART.md)
 - [Native wallet guide](../WALLET_GUIDE_V3.md)
 - [Release preparation packet](../release/PUBLIC_TESTNET_RELEASE_PACKET.md)
 - [Public-testnet T1 continuity drill](FINAL_POW_PUBLIC_TESTNET_DRY_RUN.md)
 - [Native-only network policy](V3_FIRST_NETWORK_NATIVE_ONLY.md)
-- [Public testnet preparation and role separation](V3_0_0_PUBLIC_TESTNET_PREP.md)
+- [Public testnet preparation and role separation](V1_0_0_PUBLIC_TESTNET_PREP.md)
 - [Offline identity preparation](V3_PUBLIC_TESTNET_IDENTITY_DRAFT_OFFLINE.md)
 - [Native pull synchronization](NATIVE_V3_PULL_SYNC_FIRST_PUBLIC_TESTNET.md)
 - [Binary installation](../INSTALL_BINARIES.md)

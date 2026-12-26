@@ -89,7 +89,7 @@ pub fn validate_monetary_v3_p2p_runtime_snapshot(
 ) -> Result<(), PulseError> {
     if state.contracts.config.enabled {
         return Err(invalid_monetary_runtime(
-            "v3.0.0 monetary runtime requires smart-contract execution to remain inactive",
+            "PulseDAG 1.0.0 (protocol v3) monetary runtime requires smart-contract execution to remain inactive",
         ));
     }
     if identity.chain_id != state.chain_id || identity.genesis_hash != state.dag.genesis_hash {

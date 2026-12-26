@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag under verification (example: v3.0.0-rc1)"
+        description: "Release tag under verification (example: v1.0.0-rc1)"
         required: false
-        default: "v3.0.0"
+        default: "v1.0.0"
         type: string
   pull_request:
     paths:
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   workspace-validation:
-    uses: ./.github/workflows/v3_0_0_workspace_validation.yml
+    uses: ./.github/workflows/v1_0_0_workspace_validation.yml
     with:
       candidate_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       test_compile_timeout_minutes: '30'
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v3.0.0' }}
+      RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v1.0.0' }}
       RUST_TEST_THREADS: 1
       NODE_URL: http://127.0.0.1:8080
       NODE_PID_FILE: node.pid
@@ -202,7 +202,7 @@ jobs:
       - name: Verify p2p sync/rpc baseline harness syntax
         run: |
           set -euo pipefail
-          python -m py_compile scripts/p2p_sync_rpc_baselines_v3_0_0.py
+          python -m py_compile scripts/p2p_sync_rpc_baselines_v1_0_0.py
 
       - name: Verify pre-burn-in docs, evidence, and checklist references
         run: |
@@ -211,14 +211,14 @@ jobs:
             docs/release/ARTIFACTS.md
             docs/RELEASE_EVIDENCE.md
             docs/BURN_IN_GATE.md
-            docs/ROADMAP_V3_0_0.md
+            docs/ROADMAP_V1_0_0.md
             docs/checklists/PUBLIC_TESTNET_OPERATOR_ENTRY_CHECKLIST.md
             docs/VERSION_MATRIX.md
-            docs/ROADMAP_V3_0_LONG_LIVED_CORE.md
+            docs/ROADMAP_V1_0_LONG_LIVED_CORE.md
             scripts/release/standalone_operator_smoke.sh
             scripts/release/verify_release_artifacts.py
             scripts/hot-path-baseline.sh
-            scripts/p2p_sync_rpc_baselines_v3_0_0.py
+            scripts/p2p_sync_rpc_baselines_v1_0_0.py
           )
 
           for path in "${required[@]}"; do
@@ -246,7 +246,7 @@ jobs:
 
           python scripts/release/package_release_artifacts.py --help >/dev/null
           python scripts/release/verify_release_artifacts.py --help >/dev/null
-          python scripts/p2p_sync_rpc_baselines_v3_0_0.py --help >/dev/null
+          python scripts/p2p_sync_rpc_baselines_v1_0_0.py --help >/dev/null
           echo "python entrypoints verified"
 
       - name: Stop smoke node

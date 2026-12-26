@@ -1,6 +1,6 @@
-# v3.0.0 host metrics contract
+# v1.0.0 host metrics contract
 
-This file defines the host-level monitoring surface required by the v3.0.0 release-candidate observability bundle. It does not authorize public launch.
+This file defines the host-level monitoring surface required by the v1.0.0 release-candidate observability bundle. It does not authorize public launch.
 
 ## Node exporter
 

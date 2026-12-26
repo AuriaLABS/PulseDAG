@@ -1,4 +1,4 @@
-# v3.0.0 public-testnet preparation runbook
+# PulseDAG 1.0.0 public-testnet preparation runbook (initial protocol v3)
 
 Status: **PRE-GO / NOT LAUNCHED**
 
@@ -121,4 +121,4 @@ The existing legacy/ghostdag_v1 `.template` files are not a native monetary conf
 
 Do not launch, or stop and record an incident, on any consensus/state divergence, unexplained data loss, security blocker without approved disposition, stale control plane, persistent peer-mesh failure, submit-finality incoherence, artifact/config digest mismatch, or loss of rollback/recovery capability.
 
-**Smart contracts remain INACTIVE throughout public testnet and mainnet v3.0.0**, regardless of how long the testnet runs. The bounded core must be implementation-ready before mainnet, but live deployment/execution requires a separately versioned future protocol upgrade and its own GO; 30 days alone never authorize activation.
+**Smart contracts remain INACTIVE throughout public testnet and mainnet using software release 1.0.0 and protocol v3**, regardless of how long the testnet runs. The bounded core must be implementation-ready before mainnet, but live deployment/execution requires a separately versioned future protocol upgrade and its own GO; 30 days alone never authorize activation.

@@ -15,7 +15,7 @@ use crate::{
     validation_v2::validate_transaction_v2,
 };
 
-/// Candidate v3.0.0 reward-settlement rule.
+/// Candidate v1.0.0 reward-settlement rule for protocol v3.
 ///
 /// This is deliberately a settlement-finality rule, not a claim that PoW
 /// history becomes mathematically irreversible. A reward enters authoritative

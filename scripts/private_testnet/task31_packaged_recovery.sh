@@ -53,7 +53,7 @@ PULSEDAG_PUBLIC_TESTNET_READY=false
 PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=false
 EOF
 
-OUT_DIR="$OUT_DIR/preflight" bash "$ROOT_DIR/scripts/v3_0_0_single_node_preflight.sh" "$ENV_FILE"
+OUT_DIR="$OUT_DIR/preflight" bash "$ROOT_DIR/scripts/v1_0_0_single_node_preflight.sh" "$ENV_FILE"
 
 NODE_PID=""
 MINER_PID=""

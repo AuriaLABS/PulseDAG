@@ -1,10 +1,10 @@
 # PulseDAG first-network baseline
 
-PulseDAG has no previously deployed network. The first public network is native v3 testnet, followed by independently authorized mainnet. Software version v3.0.0 is not a network migration.
+PulseDAG has no previously deployed network. The first public network is native v3 testnet, followed by independently authorized mainnet. Software version 1.0.0 uses the initial native protocol v3; this is not a network migration.
 
 ## Active authority
 
-- [Launch roadmap](ROADMAP_V3_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md).
+- [Launch roadmap](ROADMAP_V1_0_0.md), [monetary policy](MONETARY_POLICY_V3_0_0.md), [testnet-first runbook](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md).
 - [Launch control #781](https://github.com/AuriaLABS/PulseDAG/issues/781), [cleanup #1524](https://github.com/AuriaLABS/PulseDAG/issues/1524).
 - Native monetary authority #1466/#1410, recovery #1465, identity #1049, public testnet #1418, bounded contract core #1333.
 
@@ -42,9 +42,10 @@ The former version-specific Codex tasks, retired PowerShell examples, and protot
 - Mempool/RPC: actual signed relay, duplicate/conflict/stale/capacity rejection, no rejected transaction fees, bounded request size/rate, public-safe admin route denial, no raw-key custody or secret-bearing evidence, terminal miner-submit outcomes and no submit-actor starvation. Keep current RPC security integration regressions and verify real native runtime behavior before GO.
 - Evidence: fail closed for absent/partial/invalid reports, distinct environment versus runtime failures, exact source and artifact identity, all applicable gates, strict formatting/lint, reproducible extracted Linux/Windows packages and immutable checksum/provenance. No private live-network prerequisite and no private burn-in clock.
 - Operations: immutable release directories, atomic activation, exclusive lifecycle lock, PID identity checks, non-shell configuration parsing, least privilege, persistent peer keys, DNS/TLS ownership, time sync, failure-domain separation, scoped fault injection, redacted incident evidence, validated storage restore and rollback. Native operator procedures must implement and verify these controls; prototype helper success is not acceptance.
+- Isolated fault/recovery experiments: where the current T0/T1/M0 requirements call for independent peers and bounded faults, use genuinely distinct failure domains, unique identities and storage, pinned SSH host keys when remote access is used, and one exact artifact/source identity. Keep RPC loopback-only unless an explicit reviewed public endpoint policy applies. Require an independent recovery route, scoped reversible fault hooks, hard deadlines, cleanup on failure or interruption, and immutable checksummed evidence including per-node convergence, recovery and external-miner progress when applicable. Never flush unrelated firewall rules or routes; a failed isolation/restore or unresolved integrity/security alarm fails the relevant test. These are safety requirements for applicable tests, not a mandatory private live network or a launch decision.
 - Security: use the current exact-candidate RustSec gate and independent PoW vectors, not obsolete advisory exceptions. No hidden advisories or unsupported transitive patches; do not advertise custody, pool accounting, GPU parity or high cadence without the corresponding evidence.
 
-See [historical provenance](archive/README.md), [public RPC policy](PUBLIC_SAFE_RPC.md), [current security gate](security/V3_DEPENDENCY_SECURITY.md), [native launch gates](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and [release evidence](RELEASE_EVIDENCE.md).
+See [historical provenance](archive/README.md), [public RPC policy](PUBLIC_SAFE_RPC.md), [current security gate](security/V3_DEPENDENCY_SECURITY.md), [native launch gates](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md) and [release evidence](RELEASE_EVIDENCE.md).
 
 ## Launch boundaries
 
