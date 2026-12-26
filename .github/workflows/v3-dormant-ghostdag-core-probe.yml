@@ -43,6 +43,8 @@ on:
       - crates/pulsedag-core/src/native_gd08_genesis_bootstrap_trial_v3.rs
       - crates/pulsedag-storage/src/native_accepted_disk_v3.rs
       - crates/pulsedag-storage/src/native_envelope_v3.rs
+      - crates/pulsedag-storage/src/native_header_v3.rs
+      - crates/pulsedag-storage/src/native_header_v3/pulsehash.rs
       - crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs
       - crates/pulsedag-p2p/tests/native_v3_getblock_noise_32_candidate_test_only.rs
       - crates/pulsedag-core/src/lib.rs
@@ -107,6 +109,8 @@ on:
       - crates/pulsedag-core/src/native_gd08_genesis_bootstrap_trial_v3.rs
       - crates/pulsedag-storage/src/native_accepted_disk_v3.rs
       - crates/pulsedag-storage/src/native_envelope_v3.rs
+      - crates/pulsedag-storage/src/native_header_v3.rs
+      - crates/pulsedag-storage/src/native_header_v3/pulsehash.rs
       - crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs
       - crates/pulsedag-p2p/tests/native_v3_getblock_noise_32_candidate_test_only.rs
       - crates/pulsedag-core/src/lib.rs
@@ -306,6 +310,15 @@ jobs:
               ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder}),
               ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame}),
           ):
+              if symbol == "inspect_dormant_native_hybrid_witness_root_v3":
+                  header = Path("crates/pulsedag-storage/src/native_header_v3/pulsehash.rs")
+                  parent = header.parent.with_suffix(".rs").read_text(encoding="utf-8")
+                  assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in parent
+                  implementation, boundary, tests_only = header.read_text(encoding="utf-8").partition(
+                      "#[cfg(test)]\nmod tests {"
+                  )
+                  assert boundary and symbol not in implementation and symbol in tests_only
+                  trial_users.add(header)
               assert consumers(symbol) == {
                   Path("crates/pulsedag-core/src/block_envelope_v3.rs"),
                   mixed,
