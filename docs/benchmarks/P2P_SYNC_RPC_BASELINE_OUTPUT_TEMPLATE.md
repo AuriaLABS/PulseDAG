@@ -1,4 +1,4 @@
-# v2.3.0 P2P, sync, runtime, and RPC baseline comparison
+# PulseDAG P2P, sync, runtime, and RPC baseline comparison
 
 Use this template to compare startup, restart, churn, rejoin, and recovery runs.
 

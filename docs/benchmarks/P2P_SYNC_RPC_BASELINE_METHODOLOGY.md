@@ -1,4 +1,4 @@
-# v2.3.0 P2P, sync, runtime, and RPC baseline methodology
+# PulseDAG P2P, sync, runtime, and RPC baseline methodology
 
 This methodology defines repeatable operator measurements for restart/rejoin recovery, sync convergence, restore/rebuild timing, hot paths, and key read-side RPC surfaces.
 
@@ -7,7 +7,7 @@ This methodology defines repeatable operator measurements for restart/rejoin rec
 - The methodology does not change consensus behavior.
 - Mining remains external and standalone.
 - Pool logic remains outside the node.
-- Measurements are evidence, not public-testnet launch authorization.
+- Measurements are development evidence, not native-v3 protocol acceptance or public-testnet launch authorization. Use the exact source/artifact/configuration and record the actual target identity; a report title or directory name does not establish protocol compatibility.
 
 ## Captured surfaces
 
@@ -32,7 +32,7 @@ scripts/p2p-sync-rpc-baseline.sh http://127.0.0.1:8080
 Manual equivalent:
 
 ```bash
-python3 scripts/p2p_sync_rpc_baselines_v2_3_0.py \
+python3 scripts/p2p_sync_rpc_baselines.py \
   --base-url http://127.0.0.1:8080 \
   --iterations 30 \
   --sync-stable-polls 5 \
@@ -56,7 +56,7 @@ python3 scripts/p2p_sync_rpc_baselines_v2_3_0.py \
 Each run writes a directory under:
 
 ```text
-docs/benchmarks/artifacts/v2_3_0_<timestamp>/
+docs/benchmarks/artifacts/baseline_<timestamp>/
 ```
 
 Expected files:
@@ -69,7 +69,7 @@ Expected files:
 - `regression_thresholds.json`
 - `BASELINE_REPORT.md`
 
-Use [`P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE_V2_3_0.md`](P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE_V2_3_0.md) for side-by-side comparison.
+Use [`P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE.md`](P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE.md) for side-by-side comparison.
 
 ## Hot-path extension
 
