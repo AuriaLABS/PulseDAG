@@ -48,10 +48,14 @@ pub(super) fn legacy_pow_refusal<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{NodeRuntimeStats, SubmitBlockRequest, SubmitMinedBlockRequest};
+    use axum::{extract::State, Json};
     use pulsedag_core::{
-        init_chain_state_v3, MonetaryCadenceSegment, ProtocolActivationIdentity,
+        init_chain_state_v3, ChainState, MonetaryCadenceSegment, ProtocolActivationIdentity,
         GHOSTDAG_V1_ORDERING_VERSION, REWARD_FINALITY_POLICY_VERSION_V3,
     };
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
 
     const ONE_SECOND: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
         activation_score: 0,
@@ -115,6 +119,100 @@ mod tests {
         }
 
         drop(storage);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[derive(Clone)]
+    struct TestState {
+        chain: Arc<RwLock<ChainState>>,
+        storage: Arc<Storage>,
+        runtime: Arc<RwLock<NodeRuntimeStats>>,
+    }
+
+    impl RpcStateLike for TestState {
+        fn chain(&self) -> Arc<RwLock<ChainState>> {
+            self.chain.clone()
+        }
+        fn p2p(&self) -> Option<Arc<dyn pulsedag_p2p::P2pHandle>> {
+            None
+        }
+        fn storage(&self) -> Arc<Storage> {
+            self.storage.clone()
+        }
+        fn runtime(&self) -> Arc<RwLock<NodeRuntimeStats>> {
+            self.runtime.clone()
+        }
+    }
+
+    /// The retired adapter used to evaluate these requests. With a sidecar present
+    /// and a matching identity they are now refused before any block validation.
+    #[tokio::test]
+    async fn monetary_sidecar_refuses_seconds_based_validation_and_submission() {
+        let path = temp_db_path("retired-adapter");
+        let storage = Storage::open(&path).unwrap();
+        let state = init_chain_state_v3("rpc-retired-adapter".to_string(), 1_800_000_000).unwrap();
+        let identity = ProtocolActivationIdentity::activated_v2(
+            state.chain_id.clone(),
+            state.dag.genesis_hash.clone(),
+            GHOSTDAG_V1_ORDERING_VERSION,
+        );
+        storage
+            .persist_chain_state_with_monetary_protocol_record(
+                &state,
+                &identity,
+                &ONE_SECOND,
+                REWARD_FINALITY_POLICY_VERSION_V3,
+            )
+            .unwrap();
+        let mut block = state.dag.blocks[&state.dag.genesis_hash].clone();
+        block.header.version = pulsedag_core::BLOCK_HEADER_VERSION_V2;
+        let template_id = "retired-adapter-template".to_string();
+        super::super::mining_submit_protocol::bind_template_protocol(
+            template_id.clone(),
+            identity.clone(),
+            identity.fingerprint().unwrap(),
+        )
+        .unwrap();
+        let blocks_before = state.dag.blocks.len();
+        let rpc = TestState {
+            chain: Arc::new(RwLock::new(state)),
+            storage: Arc::new(storage),
+            runtime: Arc::new(RwLock::new(NodeRuntimeStats::default())),
+        };
+
+        let validated = super::super::block_validate::post_block_validate(
+            State(rpc.clone()),
+            Json(SubmitBlockRequest {
+                block: block.clone(),
+            }),
+        )
+        .await
+        .0
+        .data
+        .unwrap();
+        assert!(!validated.valid);
+        assert!(validated
+            .reason
+            .unwrap()
+            .contains(MONETARY_V3_MINING_INACTIVE));
+
+        let submitted = super::super::mining_submit_protocol::post_mining_submit(
+            State(rpc.clone()),
+            Json(SubmitMinedBlockRequest {
+                template_id: Some(template_id),
+                block,
+            }),
+        )
+        .await
+        .0
+        .data
+        .unwrap();
+        assert!(!submitted.accepted);
+        assert_eq!(submitted.reason_code, "protocol_mismatch");
+        assert!(submitted.reason.contains(MONETARY_V3_MINING_INACTIVE));
+        assert_eq!(rpc.chain.read().await.dag.blocks.len(), blocks_before);
+
+        drop(rpc);
         let _ = std::fs::remove_dir_all(path);
     }
 }

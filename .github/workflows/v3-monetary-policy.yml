@@ -181,7 +181,9 @@ jobs:
             --out ci-evidence/v3-monetary-policy/reachability.json
           jq -e '
             .result == "PASS" and
-            .auditor_version == 17 and
+            .auditor_version == 18 and
+            .claim_boundary.rejects_live_references_to_retired_monetary_adapter == true and
+            (.retired_adapter_live_references | length) == 0 and
             (.monetary_policy_fingerprint | type) == "string" and
             .claim_boundary.proves_static_live_authority_shape == true and
             .claim_boundary.strips_all_cfg_test_items == true and

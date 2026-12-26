@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = "pulsedag.v3-monetary-reachability-evidence.v1"
-AUDITOR_VERSION = 17
+AUDITOR_VERSION = 18
 
 EXPECTED_LEGACY_DEFINITION = "crates/pulsedag-core/src/validation.rs"
 EXPECTED_LEGACY_CALLS = {
@@ -41,6 +41,50 @@ FORBIDDEN_V3_LIVE_MARKERS = [
     "SUBSIDY_HALVING_INTERVAL",
     "validate_coinbase_reward(",
 ]
+
+# The seconds-based monetary-v3 adapter is retired (owner decision, 2026-12-26).
+# Until its modules are deleted, no daemon, miner or RPC production code may name
+# them: a persisted monetary sidecar is refused, never evaluated.
+RETIRED_ADAPTER_CONSUMER_ROOTS = ("apps/", "crates/pulsedag-rpc/", "crates/pulsedag-p2p/")
+RETIRED_ADAPTER_SYMBOLS = [
+    "rebuild_authoritative_state_v3",
+    "materialize_authoritative_state_v3",
+    "materialize_authoritative_pre_candidate_state_v3",
+    "verify_authoritative_state_snapshot_v3",
+    "validate_live_reward_settlement_v3",
+    "derive_live_reward_finality_boundary_v3",
+    "build_monetary_mining_template_v3",
+    "finalize_monetary_mining_template_v3",
+    "accept_monetary_v3_mined_block_atomically",
+    "accept_monetary_v3_p2p_block_atomically",
+    "prepare_monetary_v3_p2p_block_state",
+    "preflight_monetary_v3_p2p_block",
+    "validate_monetary_v3_p2p_staging_envelope",
+    "validate_monetary_v3_p2p_runtime_snapshot",
+    "drive_monetary_v3_p2p_block_with_runtime_persistence",
+    "load_monetary_v3_p2p_runtime_snapshot",
+    "persist_monetary_v3_p2p_runtime_snapshot",
+    "persist_monetary_v3_p2p_block_and_runtime",
+    "persist_monetary_v3_p2p_blocks_and_runtime",
+    "state_replay_v3",
+    "mined_block_v3",
+    "network_block_v3",
+    "network_runtime_v3",
+    "mining_template_v3",
+    "live_reward_settlement_v3",
+]
+RETIRED_ADAPTER_RE = re.compile(r"\b(" + "|".join(RETIRED_ADAPTER_SYMBOLS) + r")\b")
+
+
+def retired_adapter_hits(path: str, text: str) -> list:
+    """Production references to the retired adapter from a live surface."""
+    if not path.startswith(RETIRED_ADAPTER_CONSUMER_ROOTS):
+        return []
+    return [
+        {"path": path, "line": line_for_offset(text, match.start()), "symbol": match.group(1)}
+        for match in RETIRED_ADAPTER_RE.finditer(code_source(text))
+    ]
+
 
 REQUIRED_LIVE_MARKERS = {
     "crates/pulsedag-core/src/state_replay_v3.rs": [
@@ -90,25 +134,26 @@ REQUIRED_LIVE_MARKERS = {
     ],
     "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs": [
         "protocol_monetary_activation_record",
-        "build_monetary_mining_template_v3",
+        "check_monetary_v3_mining_template_activation",
+        "MONETARY_V3_MINING_INACTIVE",
         "ensure_legacy_mining_disabled_when_monetary_v3_active",
         "/mining/template legacy fallback",
     ],
     "crates/pulsedag-rpc/src/handlers/mining_submit_protocol.rs": [
         "protocol_monetary_activation_record",
-        "accept_monetary_v3_mined_block_atomically",
+        "MONETARY_V3_MINING_INACTIVE",
         "ensure_legacy_mining_disabled_when_monetary_v3_active",
         "/mining/submit legacy-v1 fallback",
     ],
     "apps/pulsedagd/src/activated_v2_runtime.rs": [
         "protocol_monetary_activation_record",
         "refusing legacy startup fallback",
-        "validate_monetary_v3_p2p_runtime_snapshot",
+        "refusing activated-v2 runtime restore",
     ],
     "apps/pulsedagd/src/main.rs": [
         "protocol_monetary_activation_record",
-        "load_monetary_v3_p2p_runtime_snapshot",
-        "REWARD_FINALITY_POLICY_VERSION_V3",
+        "enforce_inactive_persisted_monetary_v3_startup",
+        "monetary_sidecar_fail_closed",
     ],
 }
 
@@ -147,23 +192,19 @@ REQUIRED_LIVE_CALLS = {
     ],
     "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs": [
         "protocol_monetary_activation_record",
-        "build_monetary_mining_template_v3",
+        "check_monetary_v3_mining_template_activation",
         "ensure_legacy_mining_disabled_when_monetary_v3_active",
-        "materialize_authoritative_pre_candidate_state_v3",
     ],
     "crates/pulsedag-rpc/src/handlers/mining_submit_protocol.rs": [
         "protocol_monetary_activation_record",
-        "accept_monetary_v3_mined_block_atomically",
         "ensure_legacy_mining_disabled_when_monetary_v3_active",
-        "materialize_authoritative_pre_candidate_state_v3",
     ],
     "apps/pulsedagd/src/activated_v2_runtime.rs": [
         "protocol_monetary_activation_record",
-        "validate_monetary_v3_p2p_runtime_snapshot",
     ],
     "apps/pulsedagd/src/main.rs": [
         "protocol_monetary_activation_record",
-        "load_monetary_v3_p2p_runtime_snapshot",
+        "enforce_inactive_persisted_monetary_v3_startup",
     ],
 }
 
@@ -184,6 +225,9 @@ INNER_CFG_ATTR_RE = re.compile(r"#!\[\s*cfg\s*\(")
 INNER_CFG_ATTR_ATTR_RE = re.compile(r"#!\[\s*cfg_attr\s*\(")
 
 REQUIRED_LOCAL_DEFINITIONS = {
+    "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs": {
+        "check_monetary_v3_mining_template_activation",
+    },
     "crates/pulsedag-core/src/network_block_v3.rs": {
         "validate_monetary_v3_p2p_staging_envelope",
     },
@@ -217,38 +261,6 @@ REQUIRED_AUTHORITY_ARGUMENT_CALLS = [
         "argument_index": 5,
         "tuple_index": 1,
         "required_call": "crate::materialize_authoritative_pre_candidate_state_v3",
-    },
-    {
-        "path": "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs",
-        "function": "post_mining_template",
-        "outer_call": "materialize_activated_v2_mining_overlay_with_materializer",
-        "argument_index": 3,
-        "tuple_index": None,
-        "required_call": "materialize_authoritative_state_v3",
-    },
-    {
-        "path": "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs",
-        "function": "post_mining_template",
-        "outer_call": "materialize_activated_v2_mining_overlay_with_materializer",
-        "argument_index": 4,
-        "tuple_index": None,
-        "required_call": "materialize_authoritative_pre_candidate_state_v3",
-    },
-    {
-        "path": "crates/pulsedag-rpc/src/handlers/mining_submit_protocol.rs",
-        "function": "post_activated_v2_mining_submit",
-        "outer_call": "materialize_activated_v2_mining_overlay_with_materializer",
-        "argument_index": 3,
-        "tuple_index": None,
-        "required_call": "materialize_authoritative_state_v3",
-    },
-    {
-        "path": "crates/pulsedag-rpc/src/handlers/mining_submit_protocol.rs",
-        "function": "post_activated_v2_mining_submit",
-        "outer_call": "materialize_activated_v2_mining_overlay_with_materializer",
-        "argument_index": 4,
-        "tuple_index": None,
-        "required_call": "materialize_authoritative_pre_candidate_state_v3",
     },
 ]
 
@@ -1906,11 +1918,13 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
     imports = []
     aliases = []
     other_refs = []
+    retired_hits = []
 
     for path in rust_source_paths(root):
         raw = path.read_text(encoding="utf-8")
         text = production_source(raw)
         rp = rel(root, path)
+        retired_hits.extend(retired_adapter_hits(rp, text))
         for match in BLOCK_SUBSIDY_IDENT_RE.finditer(text):
             kind = classify_block_subsidy_hit(text, match.start())
             item = {"path": rp, "line": line_for_offset(text, match.start()), "kind": kind}
@@ -1928,6 +1942,9 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
             item = {"path": rp, "line": line_for_offset(text, offset), "kind": "aliased_call"}
             calls.append(item)
             aliases.append(item)
+
+    if retired_hits:
+        errors.append(f"live surfaces reference the retired monetary-v3 adapter: {retired_hits!r}")
 
     if len(definitions) != 1 or definitions[0]["path"] != EXPECTED_LEGACY_DEFINITION:
         errors.append(f"legacy block_subsidy definition drift: observed={definitions!r}")
@@ -2116,6 +2133,7 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
             ],
         },
         "v3_live_forbidden_legacy_authority_hits": forbidden_hits,
+        "retired_adapter_live_references": retired_hits,
         "required_live_guard_checks": marker_checks,
         "required_live_call_checks": call_checks,
         "required_symbol_shadow_checks": shadow_checks,
@@ -2127,6 +2145,7 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
         "claim_boundary": {
             "proves_static_live_authority_shape": True,
             "requires_dynamic_guard_tests": True,
+            "rejects_live_references_to_retired_monetary_adapter": True,
             "strips_all_cfg_test_items": True,
             "handles_cfg_test_comma_items": True,
             "discovers_cfg_test_attributes_from_code_only": True,
@@ -2177,6 +2196,15 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
 
 
 def self_test() -> None:
+    live = "fn f() { pulsedag_core::prepare_monetary_v3_p2p_block_state(b); }\n"
+    assert retired_adapter_hits("crates/pulsedag-rpc/src/x.rs", production_source(live)) == [
+        {"path": "crates/pulsedag-rpc/src/x.rs", "line": 1, "symbol": "prepare_monetary_v3_p2p_block_state"}
+    ]
+    assert retired_adapter_hits("apps/pulsedagd/src/x.rs", production_source("use pulsedag_core::state_replay_v3::*;\n"))
+    assert not retired_adapter_hits("crates/pulsedag-core/src/x.rs", production_source(live))
+    commented = "// prepare_monetary_v3_p2p_block_state\n#[cfg(test)]\nmod t { " + live + "}\n"
+    assert not retired_adapter_hits("crates/pulsedag-rpc/src/x.rs", production_source(commented))
+
     sample = (
         "fn live() { block_subsidy(1); }\n"
         "#[cfg(test)]\n"

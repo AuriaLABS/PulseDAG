@@ -1,8 +1,5 @@
 use anyhow::Result;
-use pulsedag_core::{
-    validate_monetary_v3_p2p_runtime_snapshot, ActivatedV2P2pRuntime, ChainState,
-    ProtocolActivationIdentity,
-};
+use pulsedag_core::{ActivatedV2P2pRuntime, ChainState, ProtocolActivationIdentity};
 use pulsedag_p2p::messages::ProtocolCapabilitiesV1;
 use pulsedag_storage::Storage;
 
@@ -45,43 +42,16 @@ pub fn restore_activated_v2_p2p_runtime_for_startup(
         }
     };
 
-    // A monetary sidecar is never sufficient to activate this path: reaching
-    // here already required explicit matching P2P capabilities. Once present,
-    // however, it selects the v3-aware snapshot verifier and there is no v2
-    // replay fallback for that durable monetary identity.
-    let monetary = storage.protocol_monetary_activation_record()?;
-    let (restored_state, restored_runtime) = if let Some(monetary) = monetary.as_ref() {
-        if monetary.identity != identity {
-            anyhow::bail!(
-                "v3 monetary activation identity does not match activated-v2 startup identity"
-            );
-        }
-        if monetary.reward_finality_policy_version
-            != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-        {
-            anyhow::bail!(
-                "unsupported v3 reward-finality policy {}; implemented live policy is {}",
-                monetary.reward_finality_policy_version,
-                pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-            );
-        }
-        storage.load_monetary_v3_p2p_runtime_snapshot(
-            &identity,
-            &monetary.monetary_cadence_segments,
-            &monetary.reward_finality_policy_version,
-        )?
-    } else {
-        storage.load_activated_v2_p2p_runtime_snapshot(&identity)?
-    };
-
-    if let Some(monetary) = monetary.as_ref() {
-        validate_monetary_v3_p2p_runtime_snapshot(
-            &restored_state,
-            &restored_runtime,
-            &identity,
-            &monetary.monetary_cadence_segments,
-        )?;
+    // The seconds-based monetary-v3 adapter is retired. Matching P2P capabilities
+    // never make a persisted monetary sidecar restorable.
+    if let Some(record) = storage.protocol_monetary_activation_record()? {
+        anyhow::bail!(
+            "persisted monetary-v3 activation {} is INACTIVE; refusing activated-v2 runtime restore",
+            record.binding_fingerprint
+        );
     }
+    let (restored_state, restored_runtime) =
+        storage.load_activated_v2_p2p_runtime_snapshot(&identity)?;
 
     Ok((restored_state, restored_runtime, Some(identity)))
 }
@@ -178,11 +148,19 @@ mod tests {
             )
             .unwrap();
 
-        let error = restore_activated_v2_p2p_runtime_for_startup(&storage, None, state)
+        let error = restore_activated_v2_p2p_runtime_for_startup(&storage, None, state.clone())
             .expect_err("monetary sidecar must never permit legacy startup fallback");
         assert!(error
             .to_string()
             .contains("refusing legacy startup fallback"));
+
+        let capabilities = activated_capabilities(identity);
+        let error =
+            restore_activated_v2_p2p_runtime_for_startup(&storage, Some(&capabilities), state)
+                .expect_err("matching capabilities must not restore a monetary sidecar");
+        assert!(error
+            .to_string()
+            .contains("refusing activated-v2 runtime restore"));
 
         drop(storage);
         let _ = std::fs::remove_dir_all(path);

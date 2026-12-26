@@ -45,29 +45,11 @@ pub async fn post_block_validate<S: RpcStateLike>(
     let pow_accepted_dev = pow.accepted;
 
     let validation = if let Some(record) = monetary_activation.as_ref() {
-        if record.identity.chain_id != simulated.chain_id
-            || record.identity.genesis_hash != simulated.dag.genesis_hash
-        {
-            Err(pulsedag_core::PulseError::InvalidBlock(
-                "v3 monetary activation identity does not match validation state".to_string(),
-            ))
-        } else if record.reward_finality_policy_version
-            != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-        {
-            Err(pulsedag_core::PulseError::InvalidBlock(format!(
-                "unsupported v3 reward-finality policy {}; implemented live policy is {}",
-                record.reward_finality_policy_version,
-                pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-            )))
-        } else {
-            pulsedag_core::prepare_monetary_v3_p2p_block_state(
-                &req.block,
-                &simulated,
-                &record.identity,
-                &record.monetary_cadence_segments,
-            )
-            .map(|_| ())
-        }
+        Err(pulsedag_core::PulseError::InvalidBlock(format!(
+            "{}: persisted monetary-v3 activation {} cannot validate seconds-based blocks",
+            super::monetary_activation_guard::MONETARY_V3_MINING_INACTIVE,
+            record.binding_fingerprint
+        )))
     } else {
         pulsedag_core::accept_block(
             req.block.clone(),
