@@ -26,6 +26,84 @@ struct Frame {
 pub struct PulseHashD8HeaderFrame;
 
 impl PulseHashD8HeaderFrame {
+    fn storage_key(startup: &AuthenticatedD8Startup<'_>, hash: &str) -> Result<String, PulseError> {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid_record("invalid D8 recovery key"));
+        }
+        let pin = hex::encode(startup.payload());
+        Ok(format!("study/d8-block/v1/{pin}/{hash}"))
+    }
+
+    /// Build a single offline cache entry after checking both records.
+    /// The caller owns durability. This does not update the accepted journal.
+    pub fn recovery_batch(
+        block: &pulsedag_core::block_envelope_v3::BlockEnvelopeV3,
+        startup: &AuthenticatedD8Startup<'_>,
+        genesis: &BlockHeaderV3,
+        history: &[BlockHeaderV3],
+        now_ns: u64,
+        budget: pulsedag_core::block_envelope_v3::DormantNativeHybridBodyBudgetV3,
+    ) -> Result<rocksdb::WriteBatch, PulseError> {
+        use pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile;
+
+        let key = Self::storage_key(startup, &block.hash)?;
+        let header = Self::encode(startup, genesis, history, &block.header, now_ns)?;
+        let binding = startup.binding();
+        let profile = CpuProfile::new(binding.chain_id())?;
+        let body = crate::PulseHashHybridEnvelopeFrame::encode_verified(
+            block,
+            &profile,
+            binding,
+            block.header.difficulty,
+            budget,
+        )?;
+        let length = u32::try_from(header.len()).map_err(|e| invalid_record(e.to_string()))?;
+        let mut bytes = Vec::with_capacity(4 + header.len() + body.len());
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&body);
+        let mut batch = rocksdb::WriteBatch::default();
+        batch.put(key, bytes);
+        Ok(batch)
+    }
+
+    /// Read one pinned value, never a header and body from separate DB views.
+    /// Splitting borrows the value and never allocates from the stored length.
+    pub fn recover_cached(
+        db: &rocksdb::DB,
+        expected_hash: &str,
+        startup: &AuthenticatedD8Startup<'_>,
+        genesis: &BlockHeaderV3,
+        history: &[BlockHeaderV3],
+        now_ns: u64,
+        budget: pulsedag_core::block_envelope_v3::DormantNativeHybridBodyBudgetV3,
+    ) -> Result<crate::PulseHashHybridEnvelopeFrame, PulseError> {
+        let key = Self::storage_key(startup, expected_hash)?;
+        let bytes = db
+            .get_pinned(key)
+            .map_err(|e| invalid_record(e.to_string()))?
+            .ok_or_else(|| invalid_record("missing D8 recovery record"))?;
+        let (prefix, payload) = bytes
+            .split_first_chunk::<4>()
+            .ok_or_else(|| invalid_record("truncated D8 recovery prefix"))?;
+        let length = u32::from_le_bytes(*prefix) as usize;
+        let (header, body) = payload
+            .split_at_checked(length)
+            .ok_or_else(|| invalid_record("truncated D8 recovery header"))?;
+        if body.is_empty() || body.len() > crate::MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES {
+            return Err(invalid_record("invalid D8 recovery body length"));
+        }
+        Self::decode_with_body(
+            (header, body),
+            expected_hash,
+            startup,
+            genesis,
+            history,
+            now_ns,
+            budget,
+        )
+    }
+
     /// Recover two separately bounded records from offline storage. The D8
     /// check supplies the target before the hybrid body is verified. This
     /// grants neither UTXO ownership nor accepted-state membership.
@@ -286,6 +364,43 @@ mod tests {
         let mut limited = budget;
         limited.max_transactions = 1;
         assert!(recover(&body, limited).is_err());
+
+        let build = PulseHashD8HeaderFrame::recovery_batch;
+        let batch = build(&first, &startup, &genesis, &[], now, budget).unwrap();
+        assert!(build(&first, &startup, &genesis, &[], now, limited).is_err());
+        let key = PulseHashD8HeaderFrame::storage_key(&startup, &first.hash).unwrap();
+        let read = PulseHashD8HeaderFrame::recover_cached;
+        let load = |db: &rocksdb::DB| read(db, &first.hash, &startup, &genesis, &[], now, budget);
+        let id = std::process::id();
+        let path = std::env::temp_dir().join(format!("pulsedag-d8-{id}-{}", first.hash));
+        std::fs::create_dir(&path).unwrap();
+        {
+            let db = rocksdb::DB::open_default(&path).unwrap();
+            assert!(load(&db).is_err());
+            let mut options = rocksdb::WriteOptions::default();
+            options.set_sync(true);
+            db.write_opt(batch, &options).unwrap();
+        }
+        {
+            let db = rocksdb::DB::open(&rocksdb::Options::default(), &path).unwrap();
+            let recovered = load(&db).unwrap();
+            assert_eq!(recovered.envelope().hash, first.hash);
+            assert_eq!(recovered.envelope().transactions.len(), 2);
+            let mut bytes = db.get(&key).unwrap().unwrap();
+            for end in [0, 3, 4, 4 + raw.len(), bytes.len() - 1] {
+                db.put(&key, &bytes[..end]).unwrap();
+                assert!(load(&db).is_err());
+            }
+            bytes[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+            db.put(&key, &bytes).unwrap();
+            assert!(load(&db).is_err());
+            let foreign = build(&other, &startup, &genesis, &[], now, budget).unwrap();
+            db.write(foreign).unwrap();
+            let other_key = PulseHashD8HeaderFrame::storage_key(&startup, &other.hash).unwrap();
+            db.put(&key, db.get(other_key).unwrap().unwrap()).unwrap();
+            assert!(load(&db).is_err());
+        }
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
