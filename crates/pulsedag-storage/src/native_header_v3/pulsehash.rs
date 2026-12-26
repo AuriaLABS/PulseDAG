@@ -41,7 +41,14 @@ impl PulseHashD8HeaderFrame {
         use pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile;
 
         let (header_bytes, body_bytes) = records;
-        let header = Self::decode(header_bytes, expected_hash, startup, genesis, history, now_ns)?;
+        let header = Self::decode(
+            header_bytes,
+            expected_hash,
+            startup,
+            genesis,
+            history,
+            now_ns,
+        )?;
         let binding = startup.binding();
         let profile = CpuProfile::new(binding.chain_id())?;
         let frame = crate::PulseHashHybridEnvelopeFrame::decode_verified(
