@@ -1,27 +1,27 @@
-# ROADMAP v3.0.0 — Pulse Layer Differentiation
+# ROADMAP v1.0.0 — Pulse Layer Differentiation
 
-Status: **ACTIVE v3.0.0 CANDIDATE ROADMAP**
+Status: **ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP**
 
 Original date: 2026-09-15 UTC  
-Last status reconciliation: 2026-12-18 (Europe/Madrid)
+Last status reconciliation: 2026-12-19 (Europe/Madrid)
 
-This document is the active product/protocol roadmap for the `v3.0.0` candidate line.
+This document is the active product/protocol roadmap for the `v1.0.0` candidate line.
 
-The repository/version bump and v3 CI target are authorized for development. They do **not** authorize a tag, GitHub Release, public-testnet launch, mainnet launch, default high-cadence activation, PulseVM activation, or `contracts_enabled=true`.
+The v1.0.0 repository/version bump and native-v3 CI target are authorized for development. They do **not** authorize a tag, GitHub Release, public-testnet launch, mainnet launch, default high-cadence activation, PulseVM activation, or `contracts_enabled=true`.
 
-PulseDAG has never deployed a public network. There are no predecessor network releases, historical balances or compatibility/migration obligations. The first network is native-v3 public testnet. Applicable prototype regressions remain useful but do not establish native acceptance. All launch evidence must be bound to the exact candidate SHA.
+PulseDAG 1.0.0 is the software release line. Native-v3 is the sole supported network protocol (initial and only). PulseDAG has never deployed a public network. There are no predecessor network releases, historical balances or compatibility/migration obligations. The first network is native-v3 public testnet. Applicable prototype regressions remain useful but do not establish native acceptance. All launch evidence must be bound to the exact candidate SHA.
 
-Physical NVIDIA/AMD acceptance is not a v3.0.0 GO prerequisite under #781/#794; production GPU claims remain separately gated.
+Physical NVIDIA/AMD acceptance is not a v1.0.0 GO prerequisite under #781/#794; production GPU claims remain separately gated.
 
 ## First-network post-quantum milestone — 2026-12-03
 
-First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (internal PQC technical/security review; external human audit optional per owner decision 2026-12-11), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence; no launch or activation is authorized.
+First-network PQC ([#1601](https://github.com/AuriaLABS/PulseDAG/issues/1601), PQ-01–PQ-14): mandatory Ed25519 AND ML-DSA-65 authorization from genesis, canonical binary encoding, wallet and coinbase `pulseq1`, native monetary replay, independently pinned hybrid checkpoints, bounded resource policy and local/CI five-daemon recovery with >=32 blocks and real hybrid transfers. PQ-01–08, PQ-10–11 are T0 blockers; PQ-09 (hybrid P2P), PQ-12 (internal PQC technical/security review; external human audit optional per owner decision 2026-12-11), PQ-13 (quantum mining risk assessment), PQ-14 (release signatures) are pre-mainnet work. No historical migration or classical-only fallback. All checks require exact-candidate evidence. This milestone does not authorize public-network launch or activation of any feature beyond its separately approved scope.
 
 See [PQC implementation plan](POST_QUANTUM_CRYPTOGRAPHY.md).
 
 ## Mandatory independent native PoW — owner decision 2026-12-05
 
-[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The owner selected **PulseHash matrix v1.1, Q64 work and D=8 retarget damping** on 2026-12-16. The owner [approved activation](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. Technical review and the runtime switch remain open. Claude leads the existing candidate design/reference work; ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
+[POW-01 / #1628](https://github.com/AuriaLABS/PulseDAG/issues/1628) is a new P0/T0 public-testnet prerequisite. PulseDAG will replace KHeavyHash before genesis, with no public compatibility, fallback or dual-algorithm admission. The owner selected **PulseHash matrix v1.1, Q64 work and D=8 retarget damping** on 2026-12-16. The owner [approved activation](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. Activation is approved by the owner. Implementation review, the runtime switch and exact-candidate evidence remain open. Claude leads the existing candidate design/reference work; ChatGPT scope is dependency inventory, independent review/vectors, native consensus/mining integration and CI. Coordinate one shared versioned specification; do not overwrite or duplicate the existing candidate.
 
 | Proposed checkpoint | POW-01 deliverable |
 | --- | --- |
@@ -38,7 +38,7 @@ Existing mandatory hybrid authorization and monetary/persistence work continue. 
 
 ## Current engineering evidence — 2026-12-18
 
-Technical evidence baseline: `main@bc68c86e4379298c578da2c95f5ad1d3430a162b`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
+Technical evidence baseline: `main@47b741847fe599fcd7868693120ad0bfabb2509d` (integration inventory updated 2026-12-20); workflow counts below apply to the individual cited candidates, not a fully validated release head. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
 
 | Front | Verified status and scope | Remaining acceptance |
 | --- | --- | --- |
@@ -54,7 +54,11 @@ The active conditional delivery target remains **2027-03-31** (April contingency
 
 **Integrated experiment on 18 December.** [#1770](https://github.com/AuriaLABS/PulseDAG/pull/1770) merged after 39/39 PR workflows. The bounded replay compares two pre-maturity reward schedules. At position 32 the signed study histories differ by 732,593,794 issued atoms between policies despite matching spendable balances. [#1410](https://github.com/AuriaLABS/PulseDAG/issues/1410) records the owner's choice for integration. Only selected and blue positions earn rewards and advance the 7,200-interval maturity clock.
 
-**Offline validation (candidate PRs, not yet integrated at this revision).** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) passed the two-solution race and process exits on both sides of synchronous persistence on x86-64 and ARM64. Its HTTP test uses the same work in a separate process. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) removes a Python oracle dependency. The [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash) still require migration. The studies do not establish live admission or change [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
+**Integrated offline validation.** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) (9/9 PR workflows) covers the two-solution race and exits before and after synchronous persistence; [#1775](https://github.com/AuriaLABS/PulseDAG/pull/1775) (8/8) connects separate loopback fixture processes and verifies the winning receipt against the reopened RocksDB tip. [#1777](https://github.com/AuriaLABS/PulseDAG/pull/1777) (37/37 after a P2P rerun) covers the first two maturities and a signed spend in memory from zero issuance. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) (14/14 PR, 7/7 push) removes the offline oracle dependency, not the [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash).
+
+The [GD-08 decision #1810](https://github.com/AuriaLABS/PulseDAG/pull/1810) approves selected/blue-only economic time and settlement (red bodies still require full validation). [#1792](https://github.com/AuriaLABS/PulseDAG/pull/1792) verifies a separate K=32 zero-issuance maturity/spend and RocksDB reopen study (45/45 PR workflows). [#1798](https://github.com/AuriaLABS/PulseDAG/pull/1798) issues two jobs from audited study state and the actual winning nonce in both K=3 and K=32 loopback profiles (46/46 PR workflows). [#1826](https://github.com/AuriaLABS/PulseDAG/pull/1826) binds the isolated maturity writer's validated transitions to the audited accepted base (24/24 PR workflows). None establishes the production monetary writer, general multiparent admission, actual power-loss durability or public mining.
+
+[#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) integrated bounded P2P recovery after saturation (25/25 PR workflows; push validation remains separate); [#1782](https://github.com/AuriaLABS/PulseDAG/pull/1782) integrated the evidence collector on 23 December (9/9 PR workflows at `151e03158dd916c026c48e4a310be761fbccd2cd`); #1684 remains open for recovery and intermittent-delivery diagnosis. [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains NO-GO.
 
 ## Parallel engineering objectives — 2026-12-05
 
@@ -87,7 +91,7 @@ The original 2026-12-06/08/15/20 checkpoints and December 31 public launch targe
 | 2027-03-26 | Exact integrated security, packaging, operator and T0 review; all PQ-01..08/10..11 and other launch gates independently evidenced. |
 | 2027-03-31 | Conditional public testnet target, only following explicit GO_PUBLIC_TESTNET on #781. April contingency if evidence slips. |
 
-This estimate assumes sustained engineering availability and parallel work with review capacity; neither staffing nor CI duration is guaranteed. Re-estimate weekly and move milestones rather than waive invariants. Complete PQ-09/12/13/14 and remaining M0 evidence during public testnet; mainnet cannot precede >=30 meaningful consecutive public-testnet days and separate GO_V3_MAINNET. A late May–June 2027 planning window is illustrative, not a commitment. No private deployed network, no classical-only public fallback, monetary mining OFF and contracts INACTIVE until applicable authorization (contracts stay INACTIVE throughout v3.0.0).
+This estimate assumes sustained engineering availability and parallel work with review capacity; neither staffing nor CI duration is guaranteed. Re-estimate weekly and move milestones rather than waive invariants. Complete PQ-09/12/13/14 and remaining M0 evidence during public testnet; mainnet cannot precede >=30 meaningful consecutive public-testnet days and separate GO_V3_MAINNET. A late May–June 2027 planning window is illustrative, not a commitment. No private deployed network, no classical-only public fallback, monetary mining OFF and contracts INACTIVE until applicable authorization (contracts stay INACTIVE throughout v1.0.0).
 
 ## Public testnet before mainnet — no mandatory private rehearsal (owner decision 2026-11-08)
 
@@ -97,10 +101,10 @@ This estimate assumes sustained engineering availability and parallel work with 
 - **Testnet-only runtime:** implement a reviewed explicit network-identity-bound monetary-v3 testnet profile, with its own genesis, chain ID, signing/address domain, datastores, bootnodes, wallet keys and endpoints. Retain mainnet denial until a later distinct #781 decision; reject cross-network peers, signatures, sidecars and accidental activation. Do not bypass existing fail-closed startup guards simply by changing config.
 - **Testing policy:** test coins are worthless and never migrate to mainnet; published resets, chain upgrades and incident procedures are permissible on testnet, and material resets interrupt any uninterrupted acceptance clock. Testnet users must be told it is experimental. Publish node/miner/wallet interfaces, monitoring and a security contact appropriate to public exposure.
 - **Launch state:** `GO_PUBLIC_TESTNET` must be tied to exact source/artifact/config/network identity and operations responsibility. Initial genuine monetary block production, signed transfer/reward reconciliation and multi-node convergence are **post-GO public-testnet tests**. No private monetary rehearsal is required or authorized by this planning change.
-- **Contracts:** all v3.0 public network deployment/execution/state transitions and contract RPC remain **INACTIVE** and fail closed. The bounded core can remain under development while testnet runs; `CONTRACT_IMPLEMENTATION_READY` (#1333) is mandatory for final mainnet GO, not for opening testnet.
+- **Contracts:** all v1.0 public network deployment/execution/state transitions and contract RPC remain **INACTIVE** and fail closed. The bounded core can remain under development while testnet runs; `CONTRACT_IMPLEMENTATION_READY` (#1333) is mandatory for final mainnet GO, not for opening testnet.
 - **Current state:** public testnet **NO-GO**, mainnet **NO-GO**. `monetary_v3` startup currently rejects; changing the roadmap does **not** deploy a testnet, turn on mining or waive CI/security. Require a tested testnet-only activation path before real testnet startup.
 
-Track public-testnet delivery on #1418 and approval on #781; use `docs/runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md` (PR #1417).
+Track public-testnet delivery on #1418 and approval on #781; use `docs/runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md` (PR #1417).
 
 ## Pre-mainnet smart-contract readiness with full v3.0 non-activation (decision 2026-10-21)
 
@@ -109,27 +113,27 @@ Track public-testnet delivery on #1418 and approval on #781; use `docs/runbooks/
 - [ ] Freeze versioned **core** scope (canonical Contract Transaction v3, bounded PulseScript compiler, deterministic VM, required contract state/resource/fee handling and defined offline integration), with explicit exclusions for optional Based Apps, PulseProgs, generic ZK and unrelated advanced extensions.
 - [ ] Finish the core implementation and run deterministic positive/negative, cross-implementation, performance-budget, reorg/restart/pruning, parallel-conflict and fuzz/security suites **in offline or explicitly isolated development harnesses**.
 - [ ] Build the exact release candidate reproducibly and record core version, artifact/tree hashes, readiness evidence and any documented limitations; `READY` remains **NOT PROVEN** until these checks pass.
-- [ ] Keep `contracts_enabled=false` **mandatory** for all v3.0 mining/consensus modes, including isolated pre-mainnet monetary-v3 mining. No ordinary CLI flag, config, stored sidecar, replay, restart, peer, contract-bearing block or public RPC may activate a contract.
+- [ ] Keep `contracts_enabled=false` **mandatory** for all v1.0 mining/consensus modes, including isolated pre-mainnet monetary-v3 mining. No ordinary CLI flag, config, stored sidecar, replay, restart, peer, contract-bearing block or public RPC may activate a contract.
 - [ ] Prove **non-interference** across active UTXO/DAG replay, native PoW/work, accepted block ordering, reward/fees, state roots, mining-template/P2P, node startup, RPC, wallet and package behavior by comparing contract-inactive candidate to a verified baseline with the same non-contract inputs.
-- [ ] Complete core readiness and inactive-boundary acceptance before #781 **mainnet** GO; public testnet requires the independently proven INACTIVE boundary but may start before the bounded core is implementation-ready. Contract *activation*, public deploy/execute endpoints and general VM consensus remain **out of v3.0.0** and require a later separately versioned upgrade and dedicated GO.
+- [ ] Complete core readiness and inactive-boundary acceptance before #781 **mainnet** GO; public testnet requires the independently proven INACTIVE boundary but may start before the bounded core is implementation-ready. Contract *activation*, public deploy/execute endpoints and general VM consensus remain **out of v1.0.0** and require a later separately versioned upgrade and dedicated GO.
 
 The previously accepted option to ship **partially implemented core contracts** is superseded. However, unfinished **optional** proof/application extensions are not misrepresented as part of a complete core. If mandatory core readiness cannot be proven by release freeze, the status is DELAY/NO-GO or an explicit separately recorded scope decision, not a fabricated readiness pass.
 
 ## Thesis
 
-PulseDAG 3.0 is the Pulse Layer: high-cadence UTXO money, a DAG-derived clock, bounded covenant templates, and verifiable settlement. L1 does not execute unbounded applications.
+PulseDAG 1.0 is the Pulse Layer: high-cadence UTXO money, a DAG-derived clock, bounded covenant templates, and verifiable settlement. L1 does not execute unbounded applications.
 
-Activation intent for the v3.0 candidate genesis:
+Activation intent for the v1.0.0 candidate genesis:
 
 - `contracts_enabled=false` remains mandatory;
 - `covenants_enabled` may be true only for the frozen template set defined here;
-- **Live** PulseVM/PulseScript execution and generic ZK verification stay out of 3.0; the **dormant core implementation** of bounded PulseScript/VM is required READY before mainnet (#1333), with separately versioned activation later.
+- **Live** PulseVM/PulseScript execution and generic ZK verification stay out of release 1.0.0; the **dormant core implementation** of bounded PulseScript/VM is required READY before mainnet (#1333), with separately versioned activation later.
 
 ## Non-negotiable principles
 
 - Consensus determinism and fail-closed validation remain primary.
 - Miner remains external. No pool, vardiff, share accounting, or payout logic in `pulsedagd` or the official miner.
-- CPU mining is the launch-supported production mining path for v3.0.0. NVIDIA/AMD GPU code may remain present, but physical GPU production support stays unadvertised and `GPU_MINING_NVIDIA_PASS` / `GPU_MINING_AMD_PASS` remain `NOT_CLAIMED` until separate physical validation is completed.
+- CPU mining is the launch-supported production mining path for v1.0.0. NVIDIA/AMD GPU code may remain present, but physical GPU production support stays unadvertised and `GPU_MINING_NVIDIA_PASS` / `GPU_MINING_AMD_PASS` remain `NOT_CLAIMED` until separate physical validation is completed.
 - Freeze native transaction/signing and UTXO semantics before testnet; reject unsupported formats.
 - No EVM compatibility claim.
 - No default high cadence without the measured envelope in Task P8 and the network acceptance program below.
@@ -140,7 +144,7 @@ Activation intent for the v3.0 candidate genesis:
 
 These are active v3 work items. Each item remains independently gated and must not be inferred active from code presence alone.
 
-Fail-closed matchers now exist on `main` for P1–P8 (PulseClock through measured envelope, plus explorer/wallet pulse views). Default admission stays inactive. That is not a 3.0 genesis, not `covenants_enabled=true`, and not a public-testnet clock start.
+Fail-closed matchers now exist on `main` for P1–P8 (PulseClock through measured envelope, plus explorer/wallet pulse views). Default admission stays inactive. That is not a 1.0 genesis, not `covenants_enabled=true`, and not a public-testnet clock start.
 
 ### Task P1 — PulseClock
 
@@ -167,7 +171,7 @@ Use the frozen native transaction format and explicit activation; unsupported pr
 
 ### Task P3 — Covenant template freeze (no general VM)
 
-3.0 may activate only versioned, statically bounded templates:
+1.0 may activate only versioned, statically bounded templates:
 
 | Template | Purpose |
 |---|---|
@@ -178,7 +182,7 @@ Use the frozen native transaction format and explicit activation; unsupported pr
 | `channel_v1` | off-chain state with on-DAG settle |
 | `colored_utxo_v1` | native colored asset, one color per UTXO |
 
-Out of 3.0 genesis: PulseVM, PulseScript, multidimensional gas as a general VM economy, PDT-721 / PDT-1155, generic proof-system activation.
+Out of 1.0 genesis: PulseVM, PulseScript, multidimensional gas as a general VM economy, PDT-721 / PDT-1155, generic proof-system activation.
 
 Templates must be deterministic, resource-bounded, and unable to touch host time, network, filesystem, or randomness.
 
@@ -186,7 +190,7 @@ Templates must be deterministic, resource-bounded, and unable to touch host time
 
 L1 provides ordering, data/commitment availability, and settlement.
 
-Minimum 3.0 profile:
+Minimum 1.0 profile:
 
 - versioned application namespace;
 - bounded data/state commitment in outputs or a data envelope;
@@ -194,7 +198,7 @@ Minimum 3.0 profile:
 - challenge window measured in pulses;
 - no hidden sequencer (any operator must be declared by the app profile).
 
-Validity proofs and a general PulseProg runtime stay post-3.0.
+Validity proofs and a general PulseProg runtime stay post-1.0.
 
 ### Task P5 — Reproducible chain product
 
@@ -214,7 +218,7 @@ A third party can lie about history; the receipt cannot.
 
 ### Task P7 — Official user surface
 
-3.0 is incomplete without:
+1.0 is incomplete without:
 
 - non-custodial wallet (extension and/or Desktop) for tx v2, `submission_id`, vault covenants, and PulseClock;
 - explorer that renders the DAG (parents, blue/red, selected parent, pulse), not only a linear block list;
@@ -231,7 +235,7 @@ Collect cadence evidence (`~1s`, `500ms`, `250ms`) to publish:
 - `finality_depth(pulse)` under stated honest-hashrate assumptions;
 - versioned `k` with an explicit activation rule. Silent `k` changes are forbidden.
 
-## Explicitly out of 3.0.0
+## Explicitly out of 1.0.0
 
 - Enabling **execution or deployment** of the general contract VM in the same genesis as first public mainnet identity; having a completed, verified but INACTIVE implementation in release artifacts is allowed only with proven non-interference.
 - EVM compatibility.
@@ -269,11 +273,11 @@ The following requirements consolidate the former scale/resilience work. Scope a
 
 Bounded contract core readiness before mainnet is governed by #1333. Preserve canonical contract transaction serialization/signatures/domain binding and resource limits; reproducible typed PulseScript compilation, exact integer/overflow semantics and golden vectors; deterministic VM with instruction/memory/stack/call/state limits, no host I/O/time/randomness; canonical read/write conflicts and rollback, deterministic fee/state accounting, replay, fuzzing and differential security tests. Contract state, events, fees and RPC must not interfere with the active monetary network.
 
-Covenant/application features require explicit independent scope and admission rules; nothing here authorizes contract execution, deployment, state transitions or public contract RPC in v3.0.0. Optional Based Apps, PulseProgs, ZK verification, advanced assets/token standards and public programmable-fee/contract runtime are later-version research or activation work. Future activation needs version/domain and proof limits, resource metering, supply/state replay, bounded APIs, adversarial tests, separately approved network activation, rollback and dedicated burn-in. No previous-version prerequisite release exists.
+Covenant/application features require explicit independent scope and admission rules; nothing here authorizes contract execution, deployment, state transitions or public contract RPC in v1.0.0. Optional Based Apps, PulseProgs, ZK verification, advanced assets/token standards and public programmable-fee/contract runtime are later-version research or activation work. Future activation needs version/domain and proof limits, resource metering, supply/state replay, bounded APIs, adversarial tests, separately approved network activation, rollback and dedicated burn-in. No previous-version prerequisite release exists.
 
 ## Acceptance demo (planning bar, not a release gate)
 
-The v3.0 candidate is not differentiated until a short demo can show:
+The v1.0.0 candidate is not differentiated until a short demo can show:
 
 1. two non-conflicting transactions land in parallel blocks and both apply;
 2. a vault covenant moves only after N pulses and is visible in the explorer;
@@ -283,9 +287,9 @@ The v3.0 candidate is not differentiated until a short demo can show:
 
 ## Authorization
 
-This document governs the active v3.0.0 candidate line.
+This document governs the active PulseDAG 1.0.0 candidate line.
 
-- `VERSION` and Cargo workspace identity are `v3.0.0` / `3.0.0`.
+- `VERSION` and Cargo workspace identity are `v1.0.0` / `1.0.0`; the sole supported network protocol is native-v3.
 - It does not start public-testnet operation or authorize either public-network launch. The 30-day testnet evidence clock starts only after an authorized and evidenced public testnet is running.
 - It does not activate smart contracts or high cadence merely because the repository now has v3 identity.
 - Every launch-affecting claim must be backed by exact-SHA v3 evidence.

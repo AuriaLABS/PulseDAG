@@ -33,10 +33,10 @@ The `release-binaries` workflow publishes two standalone binary families per tar
 - External miner: `pulsedag-miner-<tag>-<target>.tar.gz` (Linux/macOS) or `.zip` (Windows)
 
 Illustrative candidate filenames only (not published artifacts or an approved tag):
-- `pulsedagd-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz`
-- `pulsedag-miner-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz`
-- `pulsedagd-v3.0.0-testnet.1-x86_64-pc-windows-msvc.zip`
-- `pulsedag-miner-v3.0.0-testnet.1-x86_64-pc-windows-msvc.zip`
+- `pulsedagd-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz`
+- `pulsedag-miner-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz`
+- `pulsedagd-v1.0.0-testnet.1-x86_64-pc-windows-msvc.zip`
+- `pulsedag-miner-v1.0.0-testnet.1-x86_64-pc-windows-msvc.zip`
 
 Each archive contains a single top-level folder matching the archive stem, with exactly one binary inside (`pulsedagd` or `pulsedag-miner`).
 
@@ -87,8 +87,8 @@ Per-archive JSON manifests now include:
 From a release download directory:
 
 ```bash
-sha256sum -c pulsedagd-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c pulsedag-miner-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c pulsedagd-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c pulsedag-miner-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz.sha256
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
@@ -107,11 +107,11 @@ cat INSTALL-VERIFY.md
 Then unpack and stage:
 
 ```bash
-tar -xzf pulsedagd-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz
-./pulsedagd-v3.0.0-testnet.1-x86_64-unknown-linux-gnu/pulsedagd --version
+tar -xzf pulsedagd-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz
+./pulsedagd-v1.0.0-testnet.1-x86_64-unknown-linux-gnu/pulsedagd --version
 
-tar -xzf pulsedag-miner-v3.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz
-./pulsedag-miner-v3.0.0-testnet.1-x86_64-unknown-linux-gnu/pulsedag-miner --help
+tar -xzf pulsedag-miner-v1.0.0-testnet.1-x86_64-unknown-linux-gnu.tar.gz
+./pulsedag-miner-v1.0.0-testnet.1-x86_64-unknown-linux-gnu/pulsedag-miner --help
 ```
 
 ## Repeatable local development smoke flow (node + miner)

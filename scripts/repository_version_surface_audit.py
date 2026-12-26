@@ -152,11 +152,16 @@ def main() -> int:
         failures,
     )
 
-    if version != "v3.0.0":
-        failures.append(f"unsupported first-network candidate identity: {version}")
+    if version != "v1.0.0":
+        failures.append(f"unsupported software release identity: {version}")
     require_markers(
-        Path("docs/ROADMAP_V3_0_0.md"),
-        ["v3.0.0", "ACTIVE v3.0.0 CANDIDATE ROADMAP", "contracts_enabled=false"],
+        Path("docs/ROADMAP_V1_0_0.md"),
+        [
+            "v1.0.0",
+            "ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP",
+            "Native-v3 is the sole supported network protocol",
+            "contracts_enabled=false",
+        ],
         failures,
     )
     require_markers(
@@ -208,6 +213,13 @@ def main() -> int:
                 "configs/private-testnet/node.env.example",
                 "configs/private-testnet/seed.env.example",
                 "docs/checklists/V2_3_0_PRIVATE_TESTNET_RELEASE_CLOSEOUT.md",
+                "docs/runbooks/V2_3_0_NETNS_REHEARSAL.md",
+                "docs/runbooks/V2_3_0_PRIVATE_TESTNET_REHEARSAL.md",
+                "scripts/p2p_sync_rpc_baselines_v1_0_0.py",
+                "scripts/p2p_sync_rpc_baselines_v2_3_0.py",
+                "docs/benchmarks/P2P_SYNC_RPC_BASELINE_METHODOLOGY_V2_3_0.md",
+                "docs/benchmarks/P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE_V2_3_0.md",
+                "scripts/p2p_sync_rpc_baselines_v3_0_0.py",
                 "docs/release/V2_3_0_RELEASE_APPROVAL_RECORD.md",
                 "docs/release/V2_3_0_RELEASE_DECISION.md",
                 "scripts/LEGACY_COMPATIBILITY_V2_3_0.md",

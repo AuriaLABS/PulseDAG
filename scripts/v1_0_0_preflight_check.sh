@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-expected_version="${PULSEDAG_REHEARSAL_VERSION:-v3.0.0}"
-expected_version_slug="${PULSEDAG_REHEARSAL_VERSION_SLUG:-v3_0_0}"
+expected_version="${PULSEDAG_REHEARSAL_VERSION:-v1.0.0}"
+expected_version_slug="${PULSEDAG_REHEARSAL_VERSION_SLUG:-v1_0_0}"
 fail=0
 checks=0
 passes=0
@@ -38,7 +38,7 @@ done
 if (( env_fail != 0 )); then
   if [[ -n "${OUT_DIR:-}" ]]; then
     mkdir -p "$OUT_DIR"
-    printf '%s\n' '# v3.0.0 rehearsal preflight' '- failure_class: environment' '- result: FAIL' > "$OUT_DIR/preflight-summary.md"
+    printf '%s\n' '# v1.0.0 rehearsal preflight' '- failure_class: environment' '- result: FAIL' > "$OUT_DIR/preflight-summary.md"
   fi
   exit 2
 fi
@@ -46,19 +46,19 @@ fi
 version="$(tr -d '\r' < VERSION)"
 cargo_version="$(awk '/^[[:space:]]*version[[:space:]]*=/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml | tr -d '\r')"
 
-echo "Expected v3 rehearsal version: $expected_version"
+echo "Expected software rehearsal version: $expected_version"
 echo "Git commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-check "requested identity is v3.0.0" test "$expected_version" = "v3.0.0"
-check "VERSION == v3.0.0" test "$version" = "v3.0.0"
-check "Cargo workspace version == 3.0.0" test "$cargo_version" = "3.0.0"
-check "v3 version slug == v3_0_0" test "$expected_version_slug" = "v3_0_0"
+check "requested identity is v1.0.0" test "$expected_version" = "v1.0.0"
+check "VERSION == v1.0.0" test "$version" = "v1.0.0"
+check "Cargo workspace version == 1.0.0" test "$cargo_version" = "1.0.0"
+check "release version slug == v1_0_0" test "$expected_version_slug" = "v1_0_0"
 
 required_files=(
   docs/VERSION_MATRIX.md
-  docs/ROADMAP_V3_0_0.md
-  docs/ROADMAP_V3_0_LONG_LIVED_CORE.md
-  scripts/v3_0_0_preflight_check.sh
+  docs/ROADMAP_V1_0_0.md
+  docs/ROADMAP_V1_0_LONG_LIVED_CORE.md
+  scripts/v1_0_0_preflight_check.sh
   scripts/v3_compact_relay_5n4m_rehearsal.sh
   scripts/v3_compact_relay_multinode_evidence.py
 )
@@ -66,19 +66,19 @@ for file in "${required_files[@]}"; do
   check "exists: $file" test -f "$file"
 done
 
-check "README identifies v3.0.0" grep -Fq '# PulseDAG v3.0.0' README.md
-check "version matrix identifies active v3 candidate" grep -Fq 'Active candidate construction' docs/VERSION_MATRIX.md
+check "README identifies v1.0.0" grep -Fq '# PulseDAG v1.0.0' README.md
+check "version matrix identifies active v1.0.0 candidate" grep -Fq 'Active candidate construction' docs/VERSION_MATRIX.md
 check "contracts remain disabled" grep -Fq '`contracts_enabled=false`' docs/VERSION_MATRIX.md
 check "public testnet remains unapproved" grep -Fq '`public_testnet_ready=false`' docs/VERSION_MATRIX.md
 check "public testnet clock remains stopped" grep -Fq '`thirty_day_public_testnet_clock_started=false`' docs/VERSION_MATRIX.md
 
 checks=$((checks + 1))
-if grep -Eiq 'public testnet (is|now) live|mainnet (is|now) live|v3\.0(\.0)? (is )?ready|ready for v3\.0(\.0)?' README.md docs/VERSION_MATRIX.md; then
-  echo "FAIL: unsupported v3 launch/readiness claim detected" >&2
+if grep -Eiq 'public testnet (is|now) live|mainnet (is|now) live|(v1\.0(\.0)?|v3\.0(\.0)?) (is )?ready|ready for (v1\.0(\.0)?|v3\.0(\.0)?)' README.md docs/VERSION_MATRIX.md; then
+  echo "FAIL: unsupported launch/readiness claim detected" >&2
   fail=1
 else
   passes=$((passes + 1))
-  echo "PASS: no unsupported v3 launch/readiness claim"
+  echo "PASS: no unsupported launch/readiness claim"
 fi
 
 checks=$((checks + 1))
@@ -94,7 +94,7 @@ if [[ -n "${OUT_DIR:-}" ]]; then
   mkdir -p "$OUT_DIR"
   result="PASS"; [[ "$fail" -eq 0 ]] || result="FAIL"
   cat > "$OUT_DIR/preflight-summary.md" <<EOF
-# v3.0.0 rehearsal preflight
+# v1.0.0 rehearsal preflight
 
 - expected_version: $expected_version
 - expected_version_slug: $expected_version_slug

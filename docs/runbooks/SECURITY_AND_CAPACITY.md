@@ -1,15 +1,15 @@
-# PulseDAG v2.3.0 Security and Capacity Operations
+# PulseDAG security and capacity operations
 
 ## Purpose
 
-Provide bounded operator procedures for RPC abuse, disk pressure, node identity rotation, credential exposure, and monitoring-network access. These procedures apply to the private testnet only.
+Provide bounded operator procedures for RPC abuse, disk pressure, node identity rotation, credential exposure, and monitoring-network access. These are operator safety requirements for the first native-v3 network; concrete commands, metrics and endpoints require exact-candidate verification. No network activation is authorized.
 
 ## Baseline security posture
 
-- Node RPC binds to loopback.
+- Node management/admin RPC binds to loopback or the explicitly approved private management surface. Public-safe read-only RPC, if authorized, uses a reviewed TLS edge.
 - The Prometheus exporter is the only monitoring endpoint exposed to the private monitoring network.
 - Administrative RPC remains disabled unless explicitly required, authenticated, time-bounded, and approved.
-- `PULSEDAG_API_PROFILE=private_operator` and RPC rate limiting remain enabled.
+- Keep mandatory RPC rate limiting and fail-closed access policy; use only the authenticated candidate's approved API profile, never a prototype profile.
 - Node identities, operator tokens, wallet material, and miner secrets live outside the source tree.
 - Managed directories are operator-owned and not group/world writable.
 
@@ -37,7 +37,7 @@ Provide bounded operator procedures for RPC abuse, disk pressure, node identity 
 ### Validation
 
 - `/health`, `/status`, and `/sync/status` recover without stale/degraded flags;
-- request rate returns to the expected private-testnet baseline;
+- request rate returns to the expected exact-candidate baseline;
 - no unauthorized admin action occurred;
 - monitoring exporter collection returns to success;
 - configuration and firewall changes are recorded.
@@ -84,7 +84,7 @@ Declare SEV-1 for confirmed remote administrative compromise or credential expos
 - storage replay gap is zero;
 - node restarts and sync consistency passes;
 - height and peer convergence resume;
-- external mining is reattached only after integrity checks.
+- external mining is reattached only after integrity checks and applicable authorization.
 
 Use `docs/runbooks/SNAPSHOT_RESTORE.md` and `docs/runbooks/REBUILD_FROM_SNAPSHOT_AND_DELTA.md` when storage integrity is uncertain.
 
@@ -105,15 +105,15 @@ Do not rotate identity merely to hide a connectivity problem. Diagnose DNS, fire
 1. Declare/record the maintenance or incident decision.
 2. Stop the external miner attached to the node.
 3. Collect pre-rotation evidence.
-4. Stop the node with the Task 09 lifecycle controller.
+4. Stop the node with the candidate's approved lifecycle procedure.
 5. Back up the old identity into restricted incident custody when investigation requires preservation; otherwise destroy it according to policy.
 6. Generate a new identity using the supported node identity mechanism.
 7. Set owner-only permissions and verify the configured persistent path.
 8. Update inventory/DNS/peer allowlists that explicitly reference the old identity.
-9. Run Task 07 preflight.
+9. Run the candidate's approved preflight.
 10. Start the node and verify peer discovery, chain ID, sync consistency, and convergence.
 11. Collect post-rotation evidence and record old/new public peer identifiers without storing private key bytes.
-12. Reattach the external miner only after node consistency is established.
+12. Reattach the external miner only after node consistency is established and applicable authorization remains valid.
 
 ### Failure response
 
@@ -151,6 +151,8 @@ A security/capacity action is complete only when:
 - node consistency and peer convergence pass;
 - monitoring collection is restored;
 - evidence is redacted and checksummed;
-- incident severity and final private-testnet state are reviewed;
+- incident severity and final affected-network/action disposition are reviewed;
 - no public-testnet or release-readiness claim was introduced;
-- the 30-day public-testnet clock remains not started and is never backdated by an operational action.
+- no operational action starts or backdates the 30-day public-testnet clock.
+
+Historical prototype procedure: [immutable Git reference](https://github.com/AuriaLABS/PulseDAG/blob/c95b8fb7da720acb149dce24eb9ac90565df821f/docs/runbooks/V2_3_0_SECURITY_AND_CAPACITY.md).

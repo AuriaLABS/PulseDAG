@@ -6,7 +6,7 @@ Authority: [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) (only public
 Execution: [#1418](https://github.com/AuriaLABS/PulseDAG/issues/1418).
 Integration: [#794](https://github.com/AuriaLABS/PulseDAG/issues/794).
 
-Planning baseline (2026-12-04): [revised milestones](../ROADMAP_V3_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) target public testnet by 2027-03-31, conditionally, with April contingency. No change to T0, T1, M0 or explicit GO requirements.
+Planning baseline (2026-12-04): [revised milestones](../ROADMAP_V1_0_0.md#rebaselined-first-network-delivery-targets--2026-12-04) target public testnet by 2027-03-31, conditionally, with April contingency. No change to T0, T1, M0 or explicit GO requirements.
 
 ## Sequence
 
@@ -55,7 +55,7 @@ Each item is checked only with verifiable evidence from the specific candidate. 
 
 Only **after** mainnet GO may operators start mainnet and record first genuine production block, publish endpoint identities and final release checksums. Keep public testnet active for future upgrades.
 
-- [ ] **M0-PQ (#1601):** PQ-09, PQ-12, PQ-13, PQ-14 completed: hybrid authenticated P2P, internal PQC-specific security review with findings resolved and residual-risk disclosure (external human audit optional under the 2026-12-11 PQ-12 decision), quantum PoW risk analysis and release signatures; extended public testnet PQC load/recovery evidence. No claim of full-network PQC without evidence.
+- [ ] **M0-PQ (#1601):** PQ-09, PQ-12, PQ-13, PQ-14 completed: hybrid authenticated P2P, internal PQC-specific security review with reproducible exact-candidate evidence, launch-blocking findings resolved and re-tested, and residual-risk disclosure (external human audit optional under the 2026-12-11 PQ-12 decision), quantum PoW risk analysis and release signatures; extended public testnet PQC load/recovery evidence. No claim of full-network PQC without evidence.
 
 ## STOP / NO-GO policy
 

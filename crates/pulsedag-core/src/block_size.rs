@@ -279,6 +279,18 @@ pub fn block_budget_prefix_len(base: &Block, candidates: &[Transaction]) -> usiz
 /// that no longer fits the count or size budget; everything after it waits
 /// for a later block.
 pub fn select_within_block_budget(base: &Block, candidates: &[Transaction]) -> Vec<Transaction> {
+    select_within_block_budget_if(base, candidates, |_| true)
+}
+
+/// Apply an additional candidate-local eligibility check after the wire and
+/// remaining-budget checks. A rejected candidate uses no budget. Its children
+/// are evaluated against the caller's working state rather than implicitly
+/// accepted or rejected based on the mempool alone.
+pub(crate) fn select_within_block_budget_if(
+    base: &Block,
+    candidates: &[Transaction],
+    mut eligible: impl FnMut(&Transaction) -> bool,
+) -> Vec<Transaction> {
     let mut size = block_consensus_size(base);
     let mut count = base.transactions.len();
     let mut skipped = std::collections::HashSet::<&str>::new();
@@ -301,6 +313,9 @@ pub fn select_within_block_budget(base: &Block, candidates: &[Transaction]) -> V
         else {
             break;
         };
+        if !eligible(transaction) {
+            continue;
+        }
         let next_size = size + added;
         count += 1;
         size = next_size;

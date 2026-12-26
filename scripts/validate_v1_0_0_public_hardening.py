@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed validator for the active PulseDAG v3.0.0 public-safety preparation."""
+"""Fail-closed validator for the active PulseDAG v1.0.0 public-safety preparation."""
 from __future__ import annotations
 
 import re
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def fail(message: str) -> None:
-    raise SystemExit(f"v3.0.0 public hardening validation failed: {message}")
+    raise SystemExit(f"v1.0.0 public hardening validation failed: {message}")
 
 
 def text(path: str) -> str:
@@ -183,11 +183,11 @@ def validate_public_template_assignments(body: str, path: str) -> dict[str, str]
 
 
 def main() -> None:
-    if text("VERSION").strip() != "v3.0.0":
-        fail("VERSION is not v3.0.0")
+    if text("VERSION").strip() != "v1.0.0":
+        fail("VERSION is not v1.0.0")
     cargo = text("Cargo.toml")
-    if 'version = "3.0.0"' not in cargo:
-        fail("Cargo workspace version is not 3.0.0")
+    if 'version = "1.0.0"' not in cargo:
+        fail("Cargo workspace version is not 1.0.0")
 
     security = require(
         "SECURITY.md",
@@ -236,29 +236,29 @@ def main() -> None:
     )
     templates_readme = require(
         "configs/public-testnet/README.md",
-        "v3.0.0",
+        "v1.0.0",
         "pre-GO templates",
         "PULSEDAG_P2P_ENABLED=false",
         "GO_PUBLIC_TESTNET",
         "__TASK31_FREEZE_REQUIRED__",
-        "validate_v3_0_0_public_hardening.py",
+        "validate_v1_0_0_public_hardening.py",
         "no mandatory private live network",
         "legacy/ghostdag_v1",
         "native-v3",
     )
     public_runbook = require(
-        "docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md",
-        "v3.0.0",
+        "docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md",
+        "PulseDAG 1.0.0",
         "PRE-GO / NOT LAUNCHED",
         "no mandatory private live network",
         "first live native-v3 monetary-mining network",
         "GO_PUBLIC_TESTNET",
         "PULSEDAG_THIRTY_DAY_PUBLIC_TESTNET_CLOCK_STARTED=true",
-        "Smart contracts remain INACTIVE throughout public testnet and mainnet v3.0.0",
+        "Smart contracts remain INACTIVE throughout public testnet and mainnet using software release 1.0.0 and protocol v3",
     )
     for path, body in (
         ("configs/public-testnet/README.md", templates_readme),
-        ("docs/runbooks/V3_0_0_PUBLIC_TESTNET_PREP.md", public_runbook),
+        ("docs/runbooks/V1_0_0_PUBLIC_TESTNET_PREP.md", public_runbook),
     ):
         for obsolete_gate in (
             "After the private burn-in",
@@ -276,21 +276,21 @@ def main() -> None:
         "contracts_enabled=false",
     )
     require(
-        "docs/ROADMAP_V3_0_0.md",
-        "ACTIVE v3.0.0 CANDIDATE ROADMAP",
+        "docs/ROADMAP_V1_0_0.md",
+        "ACTIVE PULSEDAG 1.0.0 CANDIDATE ROADMAP",
         "contracts_enabled=true",
     )
     require(
         "docs/dashboard/README.md",
-        "ops/observability/v3.0.0/",
+        "ops/observability/v1.0.0/",
         "public_safe",
         "GET /metrics",
         "GET /status",
         "GET /mempool",
     )
     require(
-        "ops/observability/v3.0.0/metrics-inventory.json",
-        '"release_line":"v3.0.0"',
+        "ops/observability/v1.0.0/metrics-inventory.json",
+        '"release_line":"v1.0.0"',
         '"/metrics"',
         '"/status"',
         '"/mempool"',
@@ -299,22 +299,22 @@ def main() -> None:
         "pulsedag_rpc_liveness_current_degraded",
     )
     require(
-        "ops/observability/v3.0.0/alert-rules.yml",
+        "ops/observability/v1.0.0/alert-rules.yml",
         "PulseDAGSelectedTipMismatch",
         "PulseDAGSnapshotVerificationStableFailure",
         "PulseDAGPeerIsolation",
         "PulseDAGMiningSubmitActorTimeout",
     )
     require(
-        "ops/observability/v3.0.0/prometheus-scrape.example.yml",
-        "pulsedag-v3.0.0",
+        "ops/observability/v1.0.0/prometheus-scrape.example.yml",
+        "pulsedag-v1.0.0",
         "network: private-testnet-v3.0.0",
         "alert-rules-operations.yml",
     )
     require(
         "scripts/private_testnet/runtime_metrics_exporter.py",
-        'DEFAULT_INVENTORY = Path("ops/observability/v3.0.0/metrics-inventory.json")',
-        '"v3.0.0"',
+        'DEFAULT_INVENTORY = Path("ops/observability/v1.0.0/metrics-inventory.json")',
+        '"v1.0.0"',
     )
 
     require(
@@ -352,7 +352,7 @@ def main() -> None:
         if forbidden in public_safe:
             fail(f"public_safe route block unexpectedly contains {forbidden}")
 
-    print("PASS: v3.0.0 public hardening remains fail-closed and pre-GO")
+    print("PASS: v1.0.0 public hardening remains fail-closed and pre-GO")
 
 
 if __name__ == "__main__":

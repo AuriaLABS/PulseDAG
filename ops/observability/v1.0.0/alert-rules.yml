@@ -1,9 +1,9 @@
 groups:
-  - name: pulsedag-v3.0.0-release-candidate
+  - name: pulsedag-v1.0.0-release-candidate
     interval: 15s
     rules:
       - alert: PulseDAGExporterDown
-        expr: up{job="pulsedag-v3.0.0"} == 0
+        expr: up{job="pulsedag-v1.0.0"} == 0
         for: 2m
         labels: {severity: critical, surface: observability}
         annotations:

@@ -46,7 +46,7 @@ impl StartupProtocolMode {
     }
 }
 
-/// A compiled offline VM is not permission to run contracts on v3.0.0 nodes.
+/// A compiled offline VM is not permission to run contracts on PulseDAG 1.0.0 (protocol v3) nodes.
 /// Reject malformed environment values rather than silently interpreting them as false.
 fn validate_inactive_contract_env(raw: Option<&str>) -> Result<()> {
     let Some(raw) = raw else {
@@ -55,17 +55,17 @@ fn validate_inactive_contract_env(raw: Option<&str>) -> Result<()> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "0" | "false" | "no" | "off" => Ok(()),
         "1" | "true" | "yes" | "on" => bail!(
-            "{CONTRACTS_ENABLED_ENV}=true is forbidden for v3.0.0 daemon startup, even with an executable-contracts build (identity: {}, compiled: {})",
+            "{CONTRACTS_ENABLED_ENV}=true is forbidden for PulseDAG 1.0.0 (protocol v3) daemon startup, even with an executable-contracts build (identity: {}, compiled: {})",
             contracts_compile_identity(),
             contracts_compile_time_executable()
         ),
         _ => bail!(
-            "invalid {CONTRACTS_ENABLED_ENV}: expected false/0/no/off (v3.0.0 contracts are INACTIVE)"
+            "invalid {CONTRACTS_ENABLED_ENV}: expected false/0/no/off (PulseDAG 1.0.0 (protocol v3) contracts are INACTIVE)"
         ),
     }
 }
 
-/// Fail closed for every v3.0.0 daemon profile; offline contract tests remain available.
+/// Fail closed for every PulseDAG 1.0.0 (protocol v3) daemon profile; offline contract tests remain available.
 pub fn enforce_inactive_contracts_for_task31() -> Result<()> {
     match std::env::var(CONTRACTS_ENABLED_ENV) {
         Ok(raw) => validate_inactive_contract_env(Some(&raw)),
@@ -335,7 +335,9 @@ mod tests {
         for enabled in ["true", "TRUE", "1", "yes", "on"] {
             let err = validate_inactive_contract_env(Some(enabled))
                 .expect_err("v3 daemon must refuse contract enablement in all build profiles");
-            assert!(err.to_string().contains("forbidden for v3.0.0"));
+            assert!(err
+                .to_string()
+                .contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
         }
         for disabled in ["", "false", "FALSE", "0", "no", "off"] {
             validate_inactive_contract_env(Some(disabled)).unwrap();
@@ -349,7 +351,9 @@ mod tests {
         std::env::set_var(CONTRACTS_ENABLED_ENV, "true");
         let err = enforce_inactive_contracts_for_task31()
             .expect_err("daemon must reject contract execution even in feature-on builds");
-        assert!(err.to_string().contains("forbidden for v3.0.0"));
+        assert!(err
+            .to_string()
+            .contains("forbidden for PulseDAG 1.0.0 (protocol v3)"));
         std::env::remove_var(CONTRACTS_ENABLED_ENV);
         enforce_inactive_contracts_for_task31().unwrap();
     }
