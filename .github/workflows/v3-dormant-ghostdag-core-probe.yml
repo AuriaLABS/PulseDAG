@@ -407,7 +407,10 @@ jobs:
               }
               assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc, settlement_tests, local}
               maturity = projection.with_suffix("") / "maturity.rs"
-              assert consumers("FirstMaturity") == {projection, maturity, journal, local}
+              # The explicit FirstMaturity helper remains private to the gated journal tests.
+              assert consumers("FirstMaturity") == {projection, maturity, journal, journal_test, local}
+              # The sealed full-body writer must not acquire any live caller.
+              assert consumers("AuthenticatedPulseHashMaturityJournal") == {storage_root, journal, journal_test}
               assert consumers("checked_worker_job") == {maturity, local}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
