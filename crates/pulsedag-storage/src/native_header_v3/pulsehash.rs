@@ -26,6 +26,38 @@ struct Frame {
 pub struct PulseHashD8HeaderFrame;
 
 impl PulseHashD8HeaderFrame {
+    /// Recover two separately bounded records from offline storage. The D8
+    /// check supplies the target before the hybrid body is verified. This
+    /// grants neither UTXO ownership nor accepted-state membership.
+    pub fn decode_with_body(
+        records: (&[u8], &[u8]),
+        expected_hash: &str,
+        startup: &AuthenticatedD8Startup<'_>,
+        genesis: &BlockHeaderV3,
+        history: &[BlockHeaderV3],
+        now_ns: u64,
+        budget: pulsedag_core::block_envelope_v3::DormantNativeHybridBodyBudgetV3,
+    ) -> Result<crate::PulseHashHybridEnvelopeFrame, PulseError> {
+        use pulsedag_core::pow_v3::pulsehash_cpu_study::CpuProfile;
+
+        let (header_bytes, body_bytes) = records;
+        let header = Self::decode(header_bytes, expected_hash, startup, genesis, history, now_ns)?;
+        let binding = startup.binding();
+        let profile = CpuProfile::new(binding.chain_id())?;
+        let frame = crate::PulseHashHybridEnvelopeFrame::decode_verified(
+            body_bytes,
+            &profile,
+            binding,
+            header.difficulty,
+            budget,
+        )?;
+        let block = frame.envelope();
+        if block.hash != expected_hash || block.header != header {
+            return Err(invalid_record("D8 header and hybrid envelope differ"));
+        }
+        Ok(frame)
+    }
+
     pub fn encode(
         startup: &AuthenticatedD8Startup<'_>,
         genesis: &BlockHeaderV3,
@@ -148,6 +180,105 @@ mod tests {
         };
         header.nonce = nonce;
         header
+    }
+
+    #[test]
+    fn d8_header_restore_binds_signed_body() {
+        use pulsedag_core::{
+            block_envelope_v3::{
+                inspect_dormant_native_hybrid_witness_root_v3, BlockEnvelopeV3,
+                DormantNativeHybridBodyBudgetV3,
+            },
+            encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+            pqc::pq_address_from_commitment_v1,
+            tx_v3::{compute_txid_v3, signing_message_v3, TRANSACTION_VERSION_V3},
+            tx_v3_bin::compute_reward_claim_id_v3_bin,
+            types::{OutPoint, Transaction, TxInput, TxOutput},
+        };
+
+        let (pin, genesis, root) = fixture(3);
+        let startup = authenticate(&pin);
+        let binding = startup.binding();
+        let chain = binding.chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let budget = DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
+        let now = TIME + 250_000_000;
+        let mut claim = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![],
+            outputs: vec![TxOutput {
+                address: pq_address_from_commitment_v1(&[34; 32]),
+                amount: 0,
+            }],
+            fee: 0,
+            nonce: 1,
+        };
+        claim.txid = compute_reward_claim_id_v3_bin(&claim, binding).unwrap();
+        let seed = [48; 32];
+        let ed = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+        let (pq, secret) = ml_dsa_65::keygen_from_seed(&[49; 32]);
+        let mut spend = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: OutPoint {
+                    txid: "55".repeat(32),
+                    index: 0,
+                },
+                public_key: encode_hybrid_public_key_v1(&ed, &pq).unwrap(),
+                signature: String::new(),
+            }],
+            outputs: vec![TxOutput {
+                address: pq_address_from_commitment_v1(&[51; 32]),
+                amount: 1,
+            }],
+            fee: 0,
+            nonce: 2,
+        };
+        let message = signing_message_v3(&spend, binding).unwrap();
+        let sig = sign_hybrid(&seed, &secret, &message).unwrap();
+        let signature = encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap();
+        spend.inputs[0].signature = signature;
+        spend.txid = compute_txid_v3(&spend, binding).unwrap();
+        let transactions = vec![claim, spend];
+        let mut header = child(&genesis, vec![root], now, 1, 1, INITIAL);
+        header.merkle_root =
+            inspect_dormant_native_hybrid_witness_root_v3(&transactions, binding, budget).unwrap();
+        let seal = |candidate| {
+            let header = mine(&profile, candidate);
+            BlockEnvelopeV3 {
+                chain_id: chain.into(),
+                hash: compute_block_hash_v3(&header, chain).unwrap(),
+                header,
+                transactions: transactions.clone(),
+            }
+        };
+        let first = seal(header.clone());
+        header.state_root = "44".repeat(32);
+        let other = seal(header);
+        let encode = crate::PulseHashHybridEnvelopeFrame::encode_verified;
+        let body = encode(&first, &profile, binding, INITIAL, budget).unwrap();
+        let swapped = encode(&other, &profile, binding, INITIAL, budget).unwrap();
+        let write = PulseHashD8HeaderFrame::encode;
+        let raw = write(&startup, &genesis, &[], &first.header, now).unwrap();
+        let recover = |bytes: &[u8], cap| {
+            PulseHashD8HeaderFrame::decode_with_body(
+                (&raw, bytes),
+                &first.hash,
+                &startup,
+                &genesis,
+                &[],
+                now,
+                cap,
+            )
+        };
+        let frame = recover(&body, budget).unwrap();
+        assert_eq!(frame.envelope().transactions.len(), 2);
+        assert!(recover(&swapped, budget).is_err());
+        let mut limited = budget;
+        limited.max_transactions = 1;
+        assert!(recover(&body, limited).is_err());
     }
 
     #[test]

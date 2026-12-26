@@ -306,6 +306,7 @@ jobs:
           grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rechecks_context_and_pin ... ok' "$log"
           grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rejects_rehashed_wrong_target_and_old_work ... ok' "$log"
           grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_requires_both_branches ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_binds_signed_body ... ok' "$log"
 
       - name: PulseHash hybrid storage frames
         run: |
