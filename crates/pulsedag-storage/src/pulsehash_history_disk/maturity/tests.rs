@@ -648,9 +648,7 @@ fn first_mature_spend_survives_atomic_reopen() {
 
     // Exercise the new sealed full-body writer at both actual process-exit
     // boundaries without removing the historical retained-nonce crash tests.
-    drop(
-        AuthenticatedPulseHashMaturityJournal::create(&sealed_path, replay(), &startup).unwrap(),
-    );
+    drop(AuthenticatedPulseHashMaturityJournal::create(&sealed_path, replay(), &startup).unwrap());
     for index in 0..suffix.len() {
         for stage in [BEFORE_BATCH, AFTER_SYNC] {
             let status = Command::new(std::env::current_exe().unwrap())
@@ -850,10 +848,13 @@ fn check_authenticated_writer<'a>(
     assert!(journal.accepted_base(&startup).is_err());
     assert!(journal.accepted_base(&startup).is_err());
     drop(journal);
-    assert!(
-        AuthenticatedPulseHashMaturityJournal::recover(path, opening.clone(), &history, &startup)
-            .is_err()
-    );
+    assert!(AuthenticatedPulseHashMaturityJournal::recover(
+        path,
+        opening.clone(),
+        &history,
+        &startup
+    )
+    .is_err());
     // Deleting just the independent pin and renaming the database must
     // not turn sealed records into the historical unsealed format.
     fs::rename(path.join(SEALED_STORE), path.join(STORE)).unwrap();
@@ -861,9 +862,7 @@ fn check_authenticated_writer<'a>(
     // An unsealed historical store cannot be adopted by a sealed recovery.
     fs::remove_dir_all(path).unwrap();
     drop(PulseHashMaturityJournal::create(path, opening.clone()).unwrap());
-    assert!(
-        AuthenticatedPulseHashMaturityJournal::recover(path, opening, &[], &startup).is_err()
-    );
+    assert!(AuthenticatedPulseHashMaturityJournal::recover(path, opening, &[], &startup).is_err());
     fs::remove_dir_all(path).unwrap();
 }
 
