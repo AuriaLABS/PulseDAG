@@ -166,9 +166,8 @@ mod tests {
         let hash = compute_block_hash_v3(&next, chain).unwrap();
         let prior = std::slice::from_ref(&first);
         let bytes = PulseHashD8HeaderFrame::encode(&startup, &genesis, prior, &next, now).unwrap();
-        let read = |raw: &[u8]| {
-            PulseHashD8HeaderFrame::decode(raw, &hash, &startup, &genesis, prior, now)
-        };
+        let read =
+            |raw: &[u8]| PulseHashD8HeaderFrame::decode(raw, &hash, &startup, &genesis, prior, now);
         let restored = read(&bytes).unwrap();
         assert_eq!(compute_block_hash_v3(&restored, chain).unwrap(), hash);
         let (other, _, _) = fixture(4);
@@ -177,7 +176,15 @@ mod tests {
         assert!(decode(&bytes, &hash, &other, &genesis, prior, now).is_err());
         assert!(decode(&bytes, &hash, &startup, &genesis, &[], now).is_err());
         assert!(decode(&bytes, &first.parents[0], &startup, &genesis, prior, now).is_err());
-        assert!(decode(&bytes, &hash, &startup, &genesis, prior, now - 2_000_000_000).is_err());
+        assert!(decode(
+            &bytes,
+            &hash,
+            &startup,
+            &genesis,
+            prior,
+            now - 2_000_000_000
+        )
+        .is_err());
         assert!(read(&[]).is_err());
         let limit = super::super::MAX_NATIVE_V3_HEADER_RESTORE_RECORD_BYTES;
         assert!(read(&vec![0; limit + 1]).is_err());
