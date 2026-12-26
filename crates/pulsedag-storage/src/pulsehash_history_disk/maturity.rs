@@ -10,6 +10,7 @@ use pulsedag_core::{
     native_gd08_hybrid_ordinary_trial_v3::pulsehash::maturity::{
         Boundary, FirstMaturity, ReplayCommitments,
     },
+    pulsehash_startup_study::AuthenticatedD8Startup,
     types::Transaction,
 };
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
@@ -240,6 +241,17 @@ impl PulseHashMaturityBase {
     pub fn commitments(&self) -> &ReplayCommitments {
         &self.commitments
     }
+
+    fn require_startup(&self, startup: &AuthenticatedD8Startup<'_>) -> Result<(), String> {
+        let binding = startup.binding();
+        if self.commitments.chain != binding.chain_id()
+            || self.commitments.genesis != hex::encode(binding.genesis_hash())
+            || !self.commitments.eligible_only
+        {
+            return Err("maturity startup identity differs from audited replay".to_owned());
+        }
+        Ok(())
+    }
 }
 
 // Private, non-serializable capability. Only the journal's evaluator paths
@@ -390,6 +402,18 @@ impl<'a> PulseHashMaturityJournal<'a> {
         self.with_audit(|state| Ok(state.base()))
     }
 
+    /// Check the local D8 identity against the independently audited base.
+    pub fn authenticated_accepted_base(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<PulseHashMaturityBase, String> {
+        self.with_audit(|state| {
+            let base = state.base();
+            base.require_startup(startup)?;
+            Ok(base)
+        })
+    }
+
     /// Return the generation, history and order as one audited view.
     pub fn commitments(&self) -> Result<ReplayCommitments, String> {
         self.with_audit(|state| Ok(state.view.commitments(state.generation)))
@@ -421,13 +445,33 @@ impl<'a> PulseHashMaturityJournal<'a> {
         timestamp_ns: u64,
         transactions: Vec<Transaction>,
     ) -> Result<PulseHashMaturityJob, String> {
+        self.with_audit(|state| Self::build_job_at(state, timestamp_ns, transactions))
+    }
+
+    /// Authenticated variant for the local issuer. The exact replay identity
+    /// and eligible-only policy must match before deriving any work.
+    pub fn build_authenticated_job(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<PulseHashMaturityJob, String> {
         self.with_audit(|state| {
-            let draft = state
-                .view
-                .build_draft(timestamp_ns, transactions)
-                .map_err(message)?;
-            PulseHashMaturityJob::checked(state, &draft)
+            state.base().require_startup(startup)?;
+            Self::build_job_at(state, timestamp_ns, transactions)
         })
+    }
+
+    fn build_job_at(
+        state: &State<'a>,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<PulseHashMaturityJob, String> {
+        let draft = state
+            .view
+            .build_draft(timestamp_ns, transactions)
+            .map_err(message)?;
+        PulseHashMaturityJob::checked(state, &draft)
     }
 
     /// The same lock covers audit, the independent job check, monetary
@@ -439,22 +483,46 @@ impl<'a> PulseHashMaturityJournal<'a> {
         nonce: u64,
     ) -> Result<Boundary, PulseHashNonceError> {
         self.publish(&job.base, PulseHashNonceError::Stale, |state| {
-            if submitted_id != job.id
-                || state
-                    .view
-                    .prepare_job_id(state.generation, &job.draft)
-                    .map_err(message)?
-                    != job.id
-            {
-                return Err(PulseHashNonceError::Stale);
-            }
-            let mut block = job.draft.clone();
-            block.header.nonce = nonce;
-            block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
-            state
-                .advance(Step::Extend, &block, encode(&block)?)
-                .map_err(|_| PulseHashNonceError::Invalid)
+            Self::apply_nonce(state, job, submitted_id, nonce)
         })
+    }
+
+    /// Recheck the local authenticated D8 identity under the exclusive
+    /// writer lock, before evaluating or persisting the retained job.
+    pub fn submit_authenticated_nonce(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        job: &PulseHashMaturityJob,
+        submitted_id: &str,
+        nonce: u64,
+    ) -> Result<Boundary, PulseHashNonceError> {
+        self.publish(&job.base, PulseHashNonceError::Stale, |state| {
+            state.base().require_startup(startup)?;
+            Self::apply_nonce(state, job, submitted_id, nonce)
+        })
+    }
+
+    fn apply_nonce(
+        state: &mut State<'a>,
+        job: &PulseHashMaturityJob,
+        submitted_id: &str,
+        nonce: u64,
+    ) -> Result<(), PulseHashNonceError> {
+        if submitted_id != job.id
+            || state
+                .view
+                .prepare_job_id(state.generation, &job.draft)
+                .map_err(message)?
+                != job.id
+        {
+            return Err(PulseHashNonceError::Stale);
+        }
+        let mut block = job.draft.clone();
+        block.header.nonce = nonce;
+        block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
+        state
+            .advance(Step::Extend, &block, encode(&block)?)
+            .map_err(|_| PulseHashNonceError::Invalid)
     }
 
     /// The caller can propose a child and identify its base. Only the

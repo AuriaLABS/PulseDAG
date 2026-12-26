@@ -1,6 +1,6 @@
 # Public testnet checklist — T0 entry and T1 follow-up
 
-PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-candidate evidence. The [launch runbook](runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) control the decisions. There is no mandatory private live monetary rehearsal.
+PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-candidate evidence. The [launch runbook](runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md) and [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) control the decisions. There is no mandatory private live monetary rehearsal.
 
 ## T0 — before public testnet GO
 
@@ -29,4 +29,4 @@ PRE-GO as of 2026-12-17. All checkboxes below remain unchecked pending exact-can
 
 ## Separate mainnet gate
 
-A T1 pass or 30 days of operation never authorizes mainnet or contracts. Meet every M0 gate, including distinct mainnet identity, final production security and bounded contract core READY but INACTIVE; contracts stay INACTIVE throughout v3.0.0. Separate GO_V3_MAINNET required.
+A T1 pass or 30 days of operation never authorizes mainnet or contracts. Meet every M0 gate, including distinct mainnet identity, final production security and bounded contract core READY but INACTIVE; contracts stay INACTIVE throughout software release 1.0.0 using protocol v3. Separate GO_V3_MAINNET required.

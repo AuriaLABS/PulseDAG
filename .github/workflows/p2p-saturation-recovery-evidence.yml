@@ -16,6 +16,8 @@ on:
       - crates/pulsedag-core/**
       - crates/pulsedag-rpc/**
       - Cargo.lock
+      - scripts/p2p_saturation_recovery_evidence.py
+      - scripts/test_p2p_saturation_recovery_evidence.py
       - .github/workflows/p2p-saturation-recovery-evidence.yml
   push:
     branches: [main]
@@ -25,6 +27,8 @@ on:
       - crates/pulsedag-core/**
       - crates/pulsedag-rpc/**
       - Cargo.lock
+      - scripts/p2p_saturation_recovery_evidence.py
+      - scripts/test_p2p_saturation_recovery_evidence.py
       - .github/workflows/p2p-saturation-recovery-evidence.yml
   workflow_dispatch:
     inputs:
@@ -58,6 +62,8 @@ jobs:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Check evidence collection and failure cases
+        run: python3 -B scripts/test_p2p_saturation_recovery_evidence.py
       - name: Install pinned Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -83,9 +89,15 @@ jobs:
           passed=0
           for i in $(seq 1 "$RUNS"); do
             echo "::group::run $i/$RUNS"
-            if PULSEDAG_E2E_KEEP=1 cargo test --locked --release -p pulsedagd \
+            scratch=$(mktemp -d)
+            status=0
+            TMPDIR="$scratch" PULSEDAG_E2E_KEEP=1 cargo test --locked --release -p pulsedagd \
                  --test saturation_shedding_daemon_e2e -- --ignored --nocapture --test-threads=1 \
-                 > "$evidence/run-$i.log" 2>&1; then
+                 > "$evidence/run-$i.log" 2>&1 || status=$?
+            # Record observations even if cargo failed. Both checks must pass.
+            python3 -B scripts/p2p_saturation_recovery_evidence.py "$scratch" "$evidence" "$i" || status=$?
+            rm -rf -- "$scratch"
+            if [[ "$status" == 0 ]]; then
               passed=$((passed + 1))
               echo "run $i: PASS"
             else
@@ -93,12 +105,6 @@ jobs:
             fi
             tail -n 60 "$evidence/run-$i.log"
             echo "::endgroup::"
-            # Keep each run's daemon logs, not their databases.
-            find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'pulsedag-saturation-e2e-*' -type d | while read -r dir; do
-              mkdir -p "$evidence/run-$i-nodes"
-              find "$dir" -name '*.log' -exec cp --parents {} "$evidence/run-$i-nodes" \; || true
-              rm -rf "$dir"
-            done
           done
           printf '{"source_sha":"%s","runs":%s,"passed":%s,"public_testnet_ready":false}\n' \
             "$(git rev-parse HEAD)" "$RUNS" "$passed" | tee "$evidence/summary.json"

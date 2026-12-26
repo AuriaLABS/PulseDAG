@@ -2,7 +2,7 @@
 
 Status: **HISTORICAL — FINAL FOR THE v2.2.10 PROTOTYPE ONLY**
 
-This is not the first-network v3.0.0 specification. The owner selected PulseHash matrix v1.1 / Q64 / D=8 on 2026-12-16. See the [selection review](POW_PULSEHASH_SELECTION_REVIEW.md) and [replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). Canonical migration remains pending; KHeavyHash must not be used by the first public network.
+This is not the software-release 1.0.0 proof-of-work specification for protocol v3. The owner selected PulseHash matrix v1.1 / Q64 / D=8 on 2026-12-16. See the [selection review](POW_PULSEHASH_SELECTION_REVIEW.md) and [replacement plan](NATIVE_POW_REPLACEMENT_PLAN.md). Canonical migration remains pending; KHeavyHash must not be used by the first public network.
 
 ## 1) Active PoW (single consensus truth)
 

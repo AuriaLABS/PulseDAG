@@ -73,6 +73,31 @@ pub(super) fn replay(
     divisor: i64,
     check_pow: impl Fn(&BlockHeaderV3) -> Result<bool, &'static str>,
 ) -> Result<CandidateGhostdagEvaluation, &'static str> {
+    if input.is_empty() {
+        return Err("budget");
+    }
+    replay_inner(
+        chain_id,
+        frozen_genesis_hash,
+        genesis_header,
+        input,
+        precision,
+        divisor,
+        check_pow,
+    )
+}
+
+// A genesis-only history is valid for an unmined preview, not for the
+// existing mined-history study entry point above.
+fn replay_inner(
+    chain_id: &str,
+    frozen_genesis_hash: &str,
+    genesis_header: &BlockHeaderV3,
+    input: &[BlockHeaderV3],
+    precision: u32,
+    divisor: i64,
+    check_pow: impl Fn(&BlockHeaderV3) -> Result<bool, &'static str>,
+) -> Result<CandidateGhostdagEvaluation, &'static str> {
     let computed = compute_block_hash_v3(genesis_header, chain_id).map_err(|_| "genesis")?;
     if computed != frozen_genesis_hash || genesis_header.height != 0 {
         return Err("untrusted root");
@@ -99,9 +124,6 @@ pub(super) fn replay(
         }
         PULSEHASH_STUDY_K
     };
-    if input.is_empty() {
-        return Err("budget");
-    }
     let genesis_id = frozen_genesis_hash.to_owned();
     let mut headers = BTreeMap::from([(genesis_id.clone(), genesis_header.clone())]);
     let mut keys = vec![(0, genesis_id)];
@@ -211,7 +233,17 @@ pub fn preview_pulsehash_d8_template_study(
     {
         return Err(invalid("settlement template budget"));
     }
-    let history = derive_pulsehash_d8_ghostdag_study(profile, genesis, genesis_header, input)?;
+    if chain != K32_SETTLEMENT_CHAIN && input.len() >= 32 {
+        return Err(invalid("study template budget"));
+    }
+    let history = if input.is_empty() {
+        replay_inner(chain, genesis, genesis_header, input, 64, 8, |_| {
+            Err("unexpected non-genesis proof")
+        })
+        .map_err(invalid)?
+    } else {
+        derive_pulsehash_d8_ghostdag_study(profile, genesis, genesis_header, input)?
+    };
     let genesis = genesis.to_owned();
     let mut headers = BTreeMap::from([(genesis.clone(), genesis_header.clone())]);
     for header in input {
