@@ -30,13 +30,18 @@ The following procedures preserve transferable operational requirements. Validat
 - [Restart and recovery suite](CHAOS_RESTART_RECOVERY_SUITE.md)
 - [Fast boot and fallback](FAST_BOOT_AND_FALLBACK.md)
 
+## Operational safety requirements
+
+- [Node operations](NODE_OPERATIONS.md)
+- [Incident response](INCIDENT_RESPONSE.md)
+- [Security and capacity](SECURITY_AND_CAPACITY.md)
+
+These requirements do not supply native deployment commands or authorize launch.
+
 ## Transitional development references
 
 Retained prototype procedures are not active operator instructions or compatibility requirements. Their useful incident, security, storage and upgrade safeguards must survive replacement. Do not deploy their old network profiles or start their historical miner/lifecycle commands.
 
-- `V2_3_0_PRIVATE_TESTNET_OPERATIONS.md`
-- `V2_3_0_INCIDENT_RESPONSE.md`
-- `V2_3_0_SECURITY_AND_CAPACITY.md`
 - `STAGING_UPGRADE.md`
 - `STAGING_ROLLBACK.md`
 - Redacted incident evidence collector: `scripts/private_testnet/collect_incident_evidence.py`.

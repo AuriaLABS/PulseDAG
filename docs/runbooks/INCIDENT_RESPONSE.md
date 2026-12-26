@@ -1,8 +1,8 @@
-# PulseDAG v2.3.0 Incident Response
+# PulseDAG incident response
 
 ## Purpose
 
-Define one private-testnet incident model for severity, ownership, evidence, communications, containment, recovery, and closure. This document governs operational incidents only and does not authorize public-testnet readiness or launch.
+Define one first-network incident model for severity, ownership, evidence, communications, containment, recovery, and closure. This document governs incident preparation and response only; it does not authorize any public network. Use approved exact-candidate commands only; until GO, do not activate monetary mining or contracts.
 
 ## Roles
 
@@ -28,9 +28,9 @@ Examples:
 - private key, operator token, or signing material exposure;
 - unrecoverable storage corruption affecting multiple nodes;
 - active remote administrative compromise;
-- any condition requiring the private testnet to stop producing blocks.
+- any condition requiring authorized block production to stop.
 
-Response target: acknowledge immediately, freeze risky writes/mining, preserve evidence, and establish an incident channel. A SEV-1 is an automatic private-testnet no-go until reviewed and closed.
+Response target: acknowledge immediately, freeze risky writes/mining, preserve evidence, and establish an incident channel. A SEV-1 is an automatic NO-GO for the affected network/action until reviewed and closed.
 
 ### SEV-2 — Major service degradation
 
@@ -84,7 +84,7 @@ Do not silently downgrade severity. Any downgrade requires a timestamped rationa
 
 ### 2. Preserve evidence
 
-Before destructive action, run:
+Before destructive action, collect redacted evidence through the approved candidate interfaces. The following transitional collector example is not a native deployment instruction; validate its endpoint coverage and redaction against the exact candidate before using it:
 
 ```bash
 python3 scripts/private_testnet/collect_incident_evidence.py \
@@ -126,11 +126,11 @@ Document every command before execution for SEV-1/SEV-2 incidents unless immedia
 | P2P / partition | peers, topology, propagation, exporter status | `docs/runbooks/P2P_RECOVERY.md` |
 | Sync / missing parents | lag, consistency, selected-height gap, backlog | `docs/runbooks/RECOVERY_ORCHESTRATION.md` |
 | Snapshot / replay | snapshot state, replay gap, persisted count | `docs/runbooks/REBUILD_FROM_SNAPSHOT_AND_DELTA.md` |
-| Upgrade / rollback | lifecycle state, current/previous release, health | `docs/runbooks/V2_3_0_PRIVATE_TESTNET_OPERATIONS.md` |
-| RPC abuse | request pressure, rate limit, degraded/stale response | `docs/runbooks/V2_3_0_SECURITY_AND_CAPACITY.md` |
-| Disk pressure | filesystem use, snapshots, logs, prune policy | `docs/runbooks/V2_3_0_SECURITY_AND_CAPACITY.md` |
-| Identity exposure | identity path, access history, peer impact | `docs/runbooks/V2_3_0_SECURITY_AND_CAPACITY.md` |
-| Mining | template/submit responses, PoW health, miner logs | `docs/runbooks/V2_3_0_PRIVATE_TESTNET_OPERATIONS.md` |
+| Upgrade / rollback | lifecycle state, current/previous release, health | `docs/runbooks/NODE_OPERATIONS.md` |
+| RPC abuse | request pressure, rate limit, degraded/stale response | `docs/runbooks/SECURITY_AND_CAPACITY.md` |
+| Disk pressure | filesystem use, snapshots, logs, prune policy | `docs/runbooks/SECURITY_AND_CAPACITY.md` |
+| Identity exposure | identity path, access history, peer impact | `docs/runbooks/SECURITY_AND_CAPACITY.md` |
+| Mining | template/submit responses, PoW health, miner logs | `docs/runbooks/NODE_OPERATIONS.md` |
 
 ### 5. Recover
 
@@ -140,7 +140,7 @@ Recovery must have explicit preconditions and a rollback path. After the action:
 - confirm expected peer reconnection and selected-height convergence;
 - confirm snapshot/replay integrity;
 - confirm exporter collection and alert recovery;
-- reattach the external miner only after node consistency is established;
+- reattach the external miner only after node consistency is established and applicable authorization remains valid;
 - capture a second evidence bundle for comparison.
 
 ### 6. Communicate
@@ -166,7 +166,7 @@ Closure requires:
 - follow-up issues with owners and deadlines;
 - reviewer approval;
 - confirmation that no secret was retained in incident artifacts;
-- explicit private-testnet GO/NO-GO state.
+- explicit affected-network/action disposition (not launch authority).
 
 ## Incident record template
 
@@ -187,14 +187,14 @@ Recovery:
 Validation:
 Evidence paths/checksums:
 Follow-up issues/owners:
-Final private-testnet state: GO | NO-GO | LIMITED
+Final incident disposition: RESOLVED | NO-GO | LIMITED
 Closed at (UTC):
 Reviewer:
 ```
 
 ## Automatic no-go conditions
 
-The private testnet remains no-go when any of the following is unresolved:
+The affected network/action remains NO-GO when any of the following is unresolved:
 
 - SEV-1 integrity/security incident;
 - inconsistent chain or storage state;
@@ -203,4 +203,6 @@ The private testnet remains no-go when any of the following is unresolved:
 - repeated convergence failure;
 - missing evidence for a destructive recovery action.
 
-No incident decision starts or backdates the public-testnet 30-day clock.
+No incident decision starts or backdates the 30-day public-testnet clock or authorizes launch. #781 remains the sole launch decision record.
+
+Historical prototype procedure: [immutable Git reference](https://github.com/AuriaLABS/PulseDAG/blob/c95b8fb7da720acb149dce24eb9ac90565df821f/docs/runbooks/V2_3_0_INCIDENT_RESPONSE.md).
