@@ -2,6 +2,8 @@
 //! The caller fixes the authenticated fork and one explicit hypothesis.
 //! Only verified pairs above a shared 7,200 tip can be compared here.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3;
 use crate::header_v3::compute_block_hash_v3;

@@ -101,6 +101,7 @@ pub mod reward_settlement_v3;
 pub mod selection;
 pub mod selection_v2;
 pub mod snapshot_transfer;
+pub mod spend_authorization_v3;
 pub mod state;
 pub mod state_replay_v2;
 pub mod state_replay_v3;

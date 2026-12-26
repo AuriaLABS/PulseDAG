@@ -1,6 +1,8 @@
 //! Test-only hybrid GD-08 corpus, its negative cases and the JSON export
 //! compared in CI with `scripts/native_v3_gd08_utxo_accounting_oracle.py`.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3,
@@ -87,7 +89,16 @@ fn opening_row(tag: u8, owner: &Signer, amount: u64) -> Utxo {
 
 /// Output 0 of `tx`, as it becomes live at `height`.
 fn coin(tx: &Transaction, height: u64) -> Utxo {
-    outputs(tx, height).unwrap().remove(0).1
+    Utxo {
+        outpoint: OutPoint {
+            txid: tx.txid.clone(),
+            index: 0,
+        },
+        address: tx.outputs[0].address.clone(),
+        amount: tx.outputs[0].amount,
+        coinbase: false,
+        height,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
