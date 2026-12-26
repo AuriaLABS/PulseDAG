@@ -1,4 +1,4 @@
-# pulsedag-miner — v3.0.0 development candidate
+# pulsedag-miner — v1.0.0 development candidate
 
 **First-network status:** selected PulseHash matrix v1.1/Q64/D=8, offline CPU study integrated; canonical native monetary mining not active. The v2.4.0 commands and archive examples below are historical development references only. Do not use them against a public network, and do not assume any legacy backend can mine PulseHash.
 
@@ -99,4 +99,4 @@ This validates packaged standalone artifacts and a short node-plus-external-mine
 
 ## Release boundary
 
-The active repository target is `v3.0.0`, with decision `PENDING_EXACT_CANDIDATE_EVIDENCE`. The v2.4.0 examples do not describe approved native public mining. Testnet-only deployment is contingent on #781. Tag creation and GitHub Release publication are not authorized, and this guide does not authorize a public-testnet launch, Day 0, default high cadence or smart contracts.
+The active repository target is `v1.0.0`, with decision `PENDING_EXACT_CANDIDATE_EVIDENCE`. The v2.4.0 examples do not describe approved native public mining. Testnet-only deployment is contingent on #781. Tag creation and GitHub Release publication are not authorized, and this guide does not authorize a public-testnet launch, Day 0, default high cadence or smart contracts.

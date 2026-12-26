@@ -176,7 +176,7 @@ impl ProtocolMonetaryActivationRecordV2 {
         Ok(())
     }
 
-    /// Construct the canonical v3.0.0 production monetary sidecar contract.
+    /// Construct the canonical v1.0.0 production monetary sidecar contract for protocol v3.
     ///
     /// This helper deliberately leaves chain ID and genesis identity as explicit
     /// caller inputs for #1049, while requiring every other protocol field to

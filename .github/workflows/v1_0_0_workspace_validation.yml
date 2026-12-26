@@ -107,8 +107,8 @@ jobs:
           git rev-parse HEAD | tee ci-evidence/workspace/candidate-sha.txt
           printf 'VERSION=' | tee ci-evidence/workspace/version.txt
           cat VERSION | tee -a ci-evidence/workspace/version.txt
-          test "$(tr -d '\r\n' < VERSION)" = "v3.0.0"
-          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "3.0.0"
+          test "$(tr -d '\r\n' < VERSION)" = "v1.0.0"
+          test "$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)" = "1.0.0"
           cargo metadata --format-version 1 --no-deps > ci-evidence/workspace/cargo-metadata.json
           jq -r '.packages[] | select(.source == null) | .name' ci-evidence/workspace/cargo-metadata.json \
             | sort -u | tee ci-evidence/workspace/workspace-packages.txt
@@ -391,7 +391,7 @@ jobs:
           }
           result = 'PASS' if all(v == 'success' for v in checks.values()) and test_results.get('result') == 'PASS' else 'FAIL'
           manifest = {
-              'gate': 'v3.0.0-workspace-validation',
+              'gate': 'v1.0.0-workspace-validation',
               'candidate_commit': commit,
               'result': result,
               'checks': checks,
@@ -419,7 +419,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v3_0_0_workspace_validation_${{ github.run_id }}
+          name: v1_0_0_workspace_validation_${{ github.run_id }}
           path: ci-evidence/workspace
           if-no-files-found: error
           retention-days: 90

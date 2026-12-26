@@ -8,7 +8,7 @@ rule_files:
   - alert-rules-operations.yml
 
 scrape_configs:
-  - job_name: pulsedag-v3.0.0
+  - job_name: pulsedag-v1.0.0
     metrics_path: /metrics
     scheme: http
     static_configs:
@@ -43,7 +43,7 @@ scrape_configs:
           node: node-4
           role: node
 
-  - job_name: pulsedag-v3.0.0-host
+  - job_name: pulsedag-v1.0.0-host
     metrics_path: /metrics
     scheme: http
     static_configs:

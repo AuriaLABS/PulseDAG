@@ -12,6 +12,6 @@ This historical directory name does not define a network, release target or supp
 
 Immutable release directories and checksum verification; atomic activation and rollback; exclusive lock; no shell interpretation of environment files; verified ownership and permissions; DNS validation; persistent identities; PID reuse protection; bounded scoped network faults; preserved management and recovery access; no secret collection; deterministic redacted evidence and explicit incomplete/failure status. Preserve the existing isolated fixture tests while replacing the underlying harnesses. These safeguards apply to first-network tooling without requiring a predecessor protocol.
 
-Current authorities: [first-network baseline](../../docs/FIRST_NETWORK_BASELINE.md), [testnet-first launch](../../docs/runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md), [runbook index](../../docs/runbooks/INDEX.md), [security](../../SECURITY.md). No script may set public readiness, start the 30-day clock, enable mining, or activate contracts.
+Current authorities: [first-network baseline](../../docs/FIRST_NETWORK_BASELINE.md), [testnet-first launch](../../docs/runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md), [runbook index](../../docs/runbooks/INDEX.md), [security](../../SECURITY.md). No script may set public readiness, start the 30-day clock, enable mining, or activate contracts.
 
 Historical operator examples are available at [the pre-retirement commit](https://github.com/AuriaLABS/PulseDAG/blob/b97280e434d357bcc8336a19a73137a5ce90c7dd/scripts/private_testnet/README.md), not in active instructions.

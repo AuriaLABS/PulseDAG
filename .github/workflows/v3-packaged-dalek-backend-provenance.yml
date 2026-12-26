@@ -142,13 +142,13 @@ jobs:
             mkdir -p "$evidence/$bin-package"
             python scripts/release/package_release_artifacts.py \
               --binary "$binary" --output-dir "$evidence/$bin-package" \
-              --tag v3.0.0-candidate-no-go --bin-name "$bin" \
+              --tag v1.0.0-candidate-no-go --bin-name "$bin" \
               --repository "$GITHUB_REPOSITORY" --commit "$CANDIDATE_SHA" \
               --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
               "${package_features[@]}"
             python scripts/release/verify_release_artifacts.py \
               --artifacts-dir "$evidence/$bin-package" \
-              --expected-tag v3.0.0-candidate-no-go --expect-binaries "$bin" \
+              --expected-tag v1.0.0-candidate-no-go --expect-binaries "$bin" \
               --expect-targets "$EXPECTED_TARGET" --smoke --smoke-timeout-secs 10
             python - "$binary" "$bin" <<'PY'
           import hashlib
