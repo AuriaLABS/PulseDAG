@@ -38,7 +38,7 @@ Existing mandatory hybrid authorization and monetary/persistence work continue. 
 
 ## Current engineering evidence — 2026-12-18
 
-Technical evidence baseline: `main@bc68c86e4379298c578da2c95f5ad1d3430a162b`. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
+Technical evidence baseline: `main@47b741847fe599fcd7868693120ad0bfabb2509d` (integration inventory updated 2026-12-20); workflow counts below apply to the individual cited candidates, not a fully validated release head. Integrated means merged within the stated scope; test/experimental evidence does not establish native public monetary admission.
 
 | Front | Verified status and scope | Remaining acceptance |
 | --- | --- | --- |
@@ -54,7 +54,11 @@ The active conditional delivery target remains **2027-03-31** (April contingency
 
 **Integrated experiment on 18 December.** [#1770](https://github.com/AuriaLABS/PulseDAG/pull/1770) merged after 39/39 PR workflows. The bounded replay compares two pre-maturity reward schedules. At position 32 the signed study histories differ by 732,593,794 issued atoms between policies despite matching spendable balances. [#1410](https://github.com/AuriaLABS/PulseDAG/issues/1410) records the owner's choice for integration. Only selected and blue positions earn rewards and advance the 7,200-interval maturity clock.
 
-**Offline validation (candidate PRs, not yet integrated at this revision).** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) passed the two-solution race and process exits on both sides of synchronous persistence on x86-64 and ARM64. Its HTTP test uses the same work in a separate process. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) removes a Python oracle dependency. The [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash) still require migration. The studies do not establish live admission or change [#781](https://github.com/AuriaLABS/PulseDAG/issues/781).
+**Integrated offline validation.** [#1771](https://github.com/AuriaLABS/PulseDAG/pull/1771) (9/9 PR workflows) covers the two-solution race and exits before and after synchronous persistence; [#1775](https://github.com/AuriaLABS/PulseDAG/pull/1775) (8/8) connects separate loopback fixture processes and verifies the winning receipt against the reopened RocksDB tip. [#1777](https://github.com/AuriaLABS/PulseDAG/pull/1777) (37/37 after a P2P rerun) covers the first two maturities and a signed spend in memory from zero issuance. [#1772](https://github.com/AuriaLABS/PulseDAG/pull/1772) (14/14 PR, 7/7 push) removes the offline oracle dependency, not the [active mining paths](NATIVE_POW_REPLACEMENT_PLAN.md#where-the-mining-protocol-still-uses-kheavyhash).
+
+The [GD-08 decision #1810](https://github.com/AuriaLABS/PulseDAG/pull/1810) approves selected/blue-only economic time and settlement (red bodies still require full validation). [#1792](https://github.com/AuriaLABS/PulseDAG/pull/1792) verifies a separate K=32 zero-issuance maturity/spend and RocksDB reopen study (45/45 PR workflows). [#1798](https://github.com/AuriaLABS/PulseDAG/pull/1798) issues two jobs from audited study state and the actual winning nonce in both K=3 and K=32 loopback profiles (46/46 PR workflows). [#1826](https://github.com/AuriaLABS/PulseDAG/pull/1826) binds the isolated maturity writer's validated transitions to the audited accepted base (24/24 PR workflows). None establishes the production monetary writer, general multiparent admission, actual power-loss durability or public mining.
+
+[#1830](https://github.com/AuriaLABS/PulseDAG/pull/1830) integrated bounded P2P recovery after saturation (25/25 PR workflows; push validation remains separate); [#1782](https://github.com/AuriaLABS/PulseDAG/pull/1782) integrated the evidence collector on 23 December (9/9 PR workflows at `151e03158dd916c026c48e4a310be761fbccd2cd`); #1684 remains open for recovery and intermittent-delivery diagnosis. [#781](https://github.com/AuriaLABS/PulseDAG/issues/781) remains NO-GO.
 
 ## Parallel engineering objectives — 2026-12-05
 

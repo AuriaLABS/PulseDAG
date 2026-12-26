@@ -8,11 +8,12 @@ use std::{
 };
 
 use pulsedag_core::{
+    genesis_v3::dormant_native_genesis_envelope_v3_ns,
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
     hybrid_authorization::sign_hybrid,
     ml_dsa_65,
     pqc::{encode_hybrid_public_key_v1, encode_hybrid_signature_v1},
-    pulsehash_startup_study::StartupPin,
+    pulsehash_startup_study::{D8StartupPin, StartupPin},
     ChainBindingV3,
 };
 use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
@@ -20,6 +21,8 @@ use rocksdb::{Options, WriteOptions, DB};
 use serde_json::{json, Value};
 
 const ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
+const WORK_RULE: &str = "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6";
+const GENESIS_TIME: u64 = 1_800_000_000_000_000_001;
 const ED_PUBLIC: &str = "772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc519502237d6ef";
 
 const PARENT: &str = "3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec";
@@ -46,10 +49,10 @@ fn check_command(path: &Path, flag: &str, history_args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn write_signed(path: &Path, pin: &StartupPin, pq_secret: &[u8]) {
-    let signature = sign_hybrid(&[73; 32], pq_secret, pin.payload()).unwrap();
+fn write_signed(path: &Path, payload: &[u8], pq_secret: &[u8]) {
+    let signature = sign_hybrid(&[73; 32], pq_secret, payload).unwrap();
     let wire = json!({
-        "payload": hex::encode(pin.payload()),
+        "payload": hex::encode(payload),
         "signature": encode_hybrid_signature_v1(&signature.ed25519, &signature.ml_dsa_65).unwrap(),
     });
     fs::write(path.join("signed.json"), serde_json::to_vec(&wire).unwrap()).unwrap();
@@ -67,9 +70,11 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     let config_hex = row["config"].as_str().unwrap();
     let raw = |value: &str| hex::decode(value).unwrap().try_into().unwrap();
     let algorithm = raw(ALGORITHM);
+    let work = raw(WORK_RULE);
     let config = raw(config_hex);
     let binding = ChainBindingV3::new(chain, raw(genesis)).unwrap();
-    let trusted = StartupPin::new(binding, algorithm, config).unwrap();
+    let trusted =
+        D8StartupPin::new(binding.clone(), algorithm, work, config, GENESIS_TIME).unwrap();
     let (pq_public, pq_secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
     let authority =
         encode_hybrid_public_key_v1(&hex::decode(ED_PUBLIC).unwrap(), &pq_public).unwrap();
@@ -77,7 +82,9 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         "chain_id": chain,
         "genesis": genesis,
         "algorithm_digest": ALGORITHM,
+        "work_rule_digest": WORK_RULE,
         "config_digest": config_hex,
+        "genesis_timestamp_ns": GENESIS_TIME,
         "authority": authority,
     });
 
@@ -93,8 +100,32 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
         serde_json::to_vec(&local_json).unwrap(),
     )
     .unwrap();
-    write_signed(&dir, &trusted, &pq_secret);
+    write_signed(&dir, trusted.payload(), &pq_secret);
     let accepted = check(&dir, &[]);
+
+    let old = StartupPin::new(binding, algorithm, config).unwrap();
+    write_signed(&dir, old.payload(), &pq_secret);
+    let old_domain = check(&dir, &[]);
+    assert!(!old_domain.status.success());
+    assert!(String::from_utf8_lossy(&old_domain.stderr).contains("failed local pin authentication"));
+    write_signed(&dir, trusted.payload(), &pq_secret);
+    for field in ["work_rule_digest", "genesis_timestamp_ns"] {
+        let mut changed = local_json.clone();
+        changed[field] = if field == "work_rule_digest" {
+            json!("77".repeat(32))
+        } else {
+            json!(GENESIS_TIME + 1)
+        };
+        fs::write(dir.join("pin.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
+        let rejected = check(&dir, &[]);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("local identity or genesis pin"));
+    }
+    fs::write(
+        dir.join("pin.json"),
+        serde_json::to_vec(&local_json).unwrap(),
+    )
+    .unwrap();
 
     let history_args = ["history.json", PARENT];
     let write_history = |nonce| {
@@ -147,6 +178,40 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     let history = PulseHashD8RpcHistory::from_rocksdb(&db_path, 1, chain, genesis, PARENT).unwrap();
     let candidate: BlockHeaderV3 = serde_json::from_str(HEADER).unwrap();
     let job = history.prepare_job(&candidate).unwrap();
+    let commitment = hex::encode(history.history_commitment(1).unwrap());
+    let mut proposal = candidate.clone();
+    proposal.nonce = u64::MAX;
+    proposal.blue_score = 0;
+    proposal.difficulty = 0;
+    fs::write(
+        dir.join("template.json"),
+        serde_json::to_vec(&proposal).unwrap(),
+    )
+    .unwrap();
+    let single = check_command(
+        &dir,
+        "--check-pulsehash-rocksdb",
+        &["history-db", PARENT, "1", "template.json", &commitment],
+    );
+    assert!(single.status.success(), "{single:?}");
+    let result: Value = serde_json::from_slice(&single.stdout).unwrap();
+    assert_eq!(
+        result["template"],
+        serde_json::to_value(&candidate).unwrap()
+    );
+    proposal.state_root = "invalid".to_owned();
+    fs::write(
+        dir.join("template.json"),
+        serde_json::to_vec(&proposal).unwrap(),
+    )
+    .unwrap();
+    let invalid_root = check_command(
+        &dir,
+        "--check-pulsehash-rocksdb",
+        &["history-db", PARENT, "1", "template.json", &commitment],
+    );
+    assert!(!invalid_root.status.success());
+    assert!(String::from_utf8_lossy(&invalid_root.stderr).contains("commitment roots"));
     let mut solved = candidate;
     solved.nonce = 1;
     assert!(job.accepts_submission(chain, &solved));
@@ -256,9 +321,11 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     let old_merge_generation = check_template(PARENT, "4", parents_commitment);
     let stale_merge_template = check_template(merge_id, "5", merge_commitment);
 
-    let wrong = ChainBindingV3::new(chain, [0x55; 32]).unwrap();
-    let foreign_genesis = StartupPin::new(wrong, algorithm, config).unwrap();
-    write_signed(&dir, &foreign_genesis, &pq_secret);
+    let foreign = dormant_native_genesis_envelope_v3_ns(chain, GENESIS_TIME + 1).unwrap();
+    let wrong = ChainBindingV3::new(chain, raw(&foreign.hash)).unwrap();
+    let foreign_genesis =
+        D8StartupPin::new(wrong, algorithm, work, config, GENESIS_TIME + 1).unwrap();
+    write_signed(&dir, foreign_genesis.payload(), &pq_secret);
     let rejected = check(&dir, &[]);
 
     fs::write(dir.join("signed.json"), vec![b' '; 16 * 1024 + 1]).unwrap();

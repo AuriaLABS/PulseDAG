@@ -11,10 +11,13 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/candidate_context_v3.rs
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
+      - apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs
+      - apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
@@ -72,10 +75,13 @@ on:
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/k32.rs
       - crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/candidate_context_v3.rs
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
+      - apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs
+      - apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8.rs
       - apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs
       - crates/pulsedag-core/src/block_envelope_v3.rs
@@ -174,10 +180,33 @@ jobs:
           ).read_text(encoding="utf-8")
           assert rpc_test.read_text(encoding="utf-8").startswith('#![cfg(feature = "pulsehash-study")]\n')
 
+          # The authenticated D=8 wrappers landed in #1842/#1843. Admit only
+          # their exact feature-gated references, never the whole context module.
+          candidate_context = core / "candidate_context_v3.rs"
+          remaining = candidate_context.read_text(encoding="utf-8")
+          for name, references in (
+              ("preflight_authenticated_pulsehash_d8_candidate", (
+                  "        native_ghostdag_policy_candidate_v3::derive_pulsehash_d8_ghostdag_study,",
+              )),
+              ("preview_authenticated_pulsehash_d8_template", (
+                  ") -> Result<crate::native_ghostdag_policy_candidate_v3::PulseHashD8TemplateStudy, PulseError> {",
+                  "        native_ghostdag_policy_candidate_v3::preview_pulsehash_d8_template_study,",
+              )),
+          ):
+              gate = '#[cfg(feature = "pulsehash-study")]\npub fn ' + name + "("
+              before, found_gate, tail = remaining.partition(gate)
+              body, close, after = tail.partition("\n}\n")
+              assert found_gate and close, f"missing gated D=8 wrapper: {name}"
+              actual = tuple(line for line in body.splitlines() if candidate_module in line)
+              assert actual == references, f"unexpected dormant references in {name}: {actual}"
+              remaining = before + after
+          assert candidate_module not in remaining, "dormant candidate reference outside gated D=8 wrappers"
+
           settlement_tests = core / "native_gd08_hybrid_ordinary_trial_v3/pulsehash/settlement_tests.rs"
           module = settlement_tests.parent.with_suffix(".rs").read_text(encoding="utf-8")
           assert '#[cfg(test)]\nmod settlement_tests;' in module
           expected = {
+              candidate_context,
               settlement_tests,
               pow_study,
               core / "native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs",
@@ -356,6 +385,12 @@ jobs:
               assert consumers("PulseHashMaturityJob") == {storage_root, journal, bridge}
               assert consumers("PulseHashMaturityJournal") == {storage_root, journal, journal_test, maturity_rpc, bridge}
               allowed_hybrid.update({journal, journal_test, maturity_rpc})
+              worker = Path("apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs")
+              local = worker.with_suffix("") / "local.rs"
+              assert worker.read_text().startswith('#![cfg(feature = "pulsehash-study")]\n')
+              assert '#[path = "pulsehash_d8_loopback/local.rs"]\nmod local;' in worker.read_text()
+              assert "CpuProfile::new(&work.chain_id)" not in worker.read_text()
+              allowed_hybrid.add(local)
               assert hybrid_consumers <= allowed_hybrid, (
                   f"unexpected hybrid GD-08 trial caller: {sorted(map(str, hybrid_consumers - allowed_hybrid))}"
               )
@@ -370,9 +405,10 @@ jobs:
                   fork / "mixed/k32.rs",
                   core / "native_gd08_order_kernel_v3.rs", mixed, exchange, projection,
               }
-              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc, settlement_tests}
+              assert consumers("start_first_maturity_study") == {projection, hybrid_trial_tests, journal_test, maturity_rpc, settlement_tests, local}
               maturity = projection.with_suffix("") / "maturity.rs"
-              assert consumers("FirstMaturity") == {projection, maturity, journal}
+              assert consumers("FirstMaturity") == {projection, maturity, journal, local}
+              assert consumers("checked_worker_job") == {maturity, local}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
           assert not (gd08_consumers - allowed_gd08_consumers), (
