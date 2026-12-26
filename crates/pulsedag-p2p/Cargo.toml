@@ -3,6 +3,11 @@ name = "pulsedag-p2p"
 version.workspace = true
 edition = "2021"
 
+[features]
+default = []
+# Offline migration only; no daemon, Swarm codec or accepted-state activation.
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
+
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
 serde = { version = "1", features = ["derive"] }

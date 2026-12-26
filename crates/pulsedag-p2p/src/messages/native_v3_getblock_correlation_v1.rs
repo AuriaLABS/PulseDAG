@@ -22,8 +22,9 @@ use super::direct_getblock_v1::{
     encode_direct_getblock_request, DirectGetBlockRequestV1, DirectGetBlockWireError,
     DIRECT_GETBLOCK_PROTOCOL_V1,
 };
+use super::native_v3_candidate_staging::CandidateStaging;
 use super::native_v3_getblock_candidate_v1::{
-    decode_native_v3_getblock_candidate_response, NativeV3GetBlockCandidateResponse,
+    decode_with_staging, NativeV3GetBlockCandidateResponse,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +179,46 @@ impl<I: Copy + Eq + Hash> NativeV3GetBlockCorrelationBookV1<I> {
         raw: &[u8],
         now: Instant,
     ) -> Result<NativeV3GetBlockCandidateResponse, NativeV3GetBlockCorrelationError> {
+        self.complete_with_staging(
+            actual_transport_id,
+            authenticated_responder,
+            raw,
+            now,
+            &CandidateStaging::Historical,
+        )
+    }
+
+    /// Same one-shot Noise ticket, but an explicitly authenticated D8 decoder.
+    /// A failed D8 response is consumed; it is never retried as historical work.
+    #[cfg(feature = "pulsehash-study")]
+    pub fn complete_d8_from_noise(
+        &mut self,
+        actual_transport_id: &I,
+        authenticated_responder: &PeerId,
+        raw: &[u8],
+        now: Instant,
+        startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    ) -> Result<NativeV3GetBlockCandidateResponse, NativeV3GetBlockCorrelationError> {
+        if self.chain_id != startup.binding().chain_id() {
+            return Err(NativeV3GetBlockCorrelationError::InvalidChainIdentity);
+        }
+        self.complete_with_staging(
+            actual_transport_id,
+            authenticated_responder,
+            raw,
+            now,
+            &CandidateStaging::authenticated_d8(startup),
+        )
+    }
+
+    fn complete_with_staging(
+        &mut self,
+        actual_transport_id: &I,
+        authenticated_responder: &PeerId,
+        raw: &[u8],
+        now: Instant,
+        staging: &CandidateStaging,
+    ) -> Result<NativeV3GetBlockCandidateResponse, NativeV3GetBlockCorrelationError> {
         let slot = self
             .pending
             .get(actual_transport_id)
@@ -193,12 +234,13 @@ impl<I: Copy + Eq + Hash> NativeV3GetBlockCorrelationBookV1<I> {
             .pending
             .remove(actual_transport_id)
             .ok_or(NativeV3GetBlockCorrelationError::UnknownTransportId)?;
-        decode_native_v3_getblock_candidate_response(
+        decode_with_staging(
             raw,
             &slot.request,
             &self.chain_id,
             &self.local_peer.to_string(),
             &authenticated_responder.to_string(),
+            staging,
         )
         .map_err(NativeV3GetBlockCorrelationError::Wire)
     }
