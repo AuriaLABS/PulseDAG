@@ -80,6 +80,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study/hybrid.rs"
       - "crates/pulsedag-storage/Cargo.toml"
       - "crates/pulsedag-storage/src/native_envelope_v3.rs"
+      - "crates/pulsedag-storage/src/native_header_v3.rs"
+      - "crates/pulsedag-storage/src/native_header_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
@@ -295,6 +297,16 @@ jobs:
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$pair" \
             -- --ignored --exact 2>&1 | tee -a "$log"
           grep -Fxq "test $pair ... ok" "$log"
+
+      - name: Authenticated D8 header restore
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/d8-header-restore.txt
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib native_header_v3::pulsehash::tests:: 2>&1 | tee "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rechecks_context_and_pin ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rejects_rehashed_wrong_target_and_old_work ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_requires_both_branches ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_binds_signed_body ... ok' "$log"
 
       - name: PulseHash hybrid storage frames
         run: |
