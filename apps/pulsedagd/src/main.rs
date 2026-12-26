@@ -10,7 +10,10 @@ mod fast_sync_bootstrap;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
 #[cfg(feature = "pulsehash-study")]
+mod native_v3_identity_check;
+#[cfg(feature = "pulsehash-study")]
 mod pulsehash_startup_check;
+mod reconstructed_resubmit;
 mod startup_protocol;
 
 use std::{
@@ -2392,6 +2395,8 @@ fn usage() -> &'static str {
 fn print_help_and_exit() {
     println!("{}", usage());
     #[cfg(feature = "pulsehash-study")]
+    println!("{}", native_v3_identity_check::USAGE);
+    #[cfg(feature = "pulsehash-study")]
     println!(
         "offline profile check: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON"
     );
@@ -2404,6 +2409,28 @@ fn print_version_and_exit() {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    // Intercept this flag even without the study feature: Config ignores
+    // unknown CLI options, so otherwise a preflight could start legacy.
+    if cli_args
+        .iter()
+        .any(|arg| arg == "--check-native-v3-identity")
+    {
+        #[cfg(feature = "pulsehash-study")]
+        return native_v3_identity_check::run(&cli_args);
+        #[cfg(not(feature = "pulsehash-study"))]
+        anyhow::bail!("native-v3 identity preflight requires the pulsehash-study feature");
+    }
+    // The existing signed-pin diagnostics must fail closed in a normal build
+    // too. Do not let an omitted feature route them into Config and storage.
+    #[cfg(not(feature = "pulsehash-study"))]
+    if cli_args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--check-pulsehash-startup" | "--check-pulsehash-rocksdb"
+        )
+    }) {
+        anyhow::bail!("PulseHash startup check requires the pulsehash-study feature");
+    }
     if cli_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
@@ -3001,6 +3028,11 @@ async fn main() -> Result<()> {
             // does not stay pinned on unknowns once block traffic stops.
             let mut v2_pending_deferred = false;
             let mut v2_pending_last_refresh_unix: u64 = 0;
+            // Reconstructed compact blocks the inbound budget may have shed;
+            // resubmitted at most once a second until delivered.
+            let mut reconstructed_resubmit =
+                reconstructed_resubmit::ReconstructedResubmitQueue::default();
+            let mut reconstructed_resubmit_last_unix: u64 = 0;
             loop {
                 let maybe_event =
                     match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
@@ -3009,6 +3041,30 @@ async fn main() -> Result<()> {
                         Err(_) => None,
                     };
                 let now = now_unix();
+                if now > reconstructed_resubmit_last_unix {
+                    reconstructed_resubmit_last_unix = now;
+                    if let Some(ref p2p_handle) = p2p {
+                        for (peer, block) in reconstructed_resubmit.take_due(now) {
+                            if let Err(error) =
+                                p2p_handle.submit_reconstructed_compact_block_v1(&peer, &block)
+                            {
+                                warn!(
+                                    peer = %peer,
+                                    block_hash = %block.hash,
+                                    error = %error,
+                                    "failed resubmitting undelivered reconstructed compact block; kept for the next second"
+                                );
+                            } else {
+                                info!(
+                                    peer = %peer,
+                                    block_hash = %block.hash,
+                                    resubmitted_total = reconstructed_resubmit.resubmitted_total(),
+                                    "resubmitted reconstructed compact block not yet delivered"
+                                );
+                            }
+                        }
+                    }
+                }
                 if v2_pending_deferred && now > v2_pending_last_refresh_unix {
                     v2_pending_last_refresh_unix = now;
                     let guard = chain.read().await;
@@ -4041,11 +4097,8 @@ async fn main() -> Result<()> {
                             .saturating_add(selection.skipped_without_evidence);
                     }
                     for parent in selection.selected {
-                        if block_requests.should_issue_getblock_for_peers(
-                            &parent,
-                            now_unix(),
-                            active_peers.clone(),
-                        ) {
+                        // Broadcast, so tracked unassigned (see the inbound path).
+                        if block_requests.should_issue_getblock(&parent, now_unix()) {
                             if let Some(ref p2p) = p2p {
                                 match p2p.request_block_for_dependency(&parent) {
                                     Ok(Some(id)) => {
@@ -5202,6 +5255,7 @@ async fn main() -> Result<()> {
                         }
                     }
                     InboundEvent::Block { peer_id, block } => {
+                        reconstructed_resubmit.note_delivered(&block.hash);
                         let local_height = {
                             let guard = chain.read().await;
                             guard.dag.best_height
@@ -6127,12 +6181,17 @@ async fn main() -> Result<()> {
                                                 .saturating_add(1);
                                         false
                                     }
-                                    ActivatedV2MissingParentFetchRoute::Generic => block_requests
-                                        .should_issue_getblock_for_peers(
-                                            parent,
-                                            now_unix(),
-                                            active_peer_ids(&p2p),
-                                        ),
+                                    ActivatedV2MissingParentFetchRoute::Generic => {
+                                        // The sender of this block has its parents: ask it first
+                                        // if the broadcast below goes unanswered.
+                                        if let Some(source) = peer_id.as_deref() {
+                                            block_requests.note_dependency_source(source, parent);
+                                        }
+                                        // The first request is a broadcast, not addressed to any
+                                        // peer, so it is tracked unassigned; a timeout then rotates
+                                        // to peer-addressed requests, sender first.
+                                        block_requests.should_issue_getblock(parent, now_unix())
+                                    }
                                     ActivatedV2MissingParentFetchRoute::Suppressed => false,
                                 };
                                 if !admitted {
@@ -6708,12 +6767,17 @@ async fn main() -> Result<()> {
                                                 .saturating_add(1);
                                         false
                                     }
-                                    ActivatedV2MissingParentFetchRoute::Generic => block_requests
-                                        .should_issue_getblock_for_peers(
-                                            parent,
-                                            now_unix(),
-                                            active_peer_ids(&p2p),
-                                        ),
+                                    ActivatedV2MissingParentFetchRoute::Generic => {
+                                        // The sender of this block has its parents: ask it first
+                                        // if the broadcast below goes unanswered.
+                                        if let Some(source) = peer_id.as_deref() {
+                                            block_requests.note_dependency_source(source, parent);
+                                        }
+                                        // The first request is a broadcast, not addressed to any
+                                        // peer, so it is tracked unassigned; a timeout then rotates
+                                        // to peer-addressed requests, sender first.
+                                        block_requests.should_issue_getblock(parent, now_unix())
+                                    }
                                     ActivatedV2MissingParentFetchRoute::Suppressed => false,
                                 };
                                 if !admitted {
@@ -9100,12 +9164,19 @@ async fn main() -> Result<()> {
                                         peer_id: source_peer,
                                         block,
                                     } => {
-                                        if let Err(error) = p2p_handle
+                                        let submitted = p2p_handle
                                             .submit_reconstructed_compact_block_v1(
                                                 &source_peer,
                                                 &block,
-                                            )
-                                        {
+                                            );
+                                        if submitted.is_ok() {
+                                            reconstructed_resubmit.note_submitted(
+                                                &source_peer,
+                                                &block,
+                                                now_unix(),
+                                            );
+                                        }
+                                        if let Err(error) = submitted {
                                             warn!(
                                                 peer = %source_peer,
                                                 block_hash = %block.hash,
@@ -9341,6 +9412,9 @@ async fn main() -> Result<()> {
                         );
                     }
                     InboundEvent::PeerDisconnected(peer) => {
+                        // Parents every previous peer failed may be served by
+                        // the peers that remain; let them be requested again.
+                        block_requests.note_peer_set_changed();
                         if let Some(compact_runtime) = compact_relay_daemon_runtime.as_mut() {
                             compact_runtime.peer_disconnected(&peer);
                             let telemetry = compact_runtime.telemetry();
@@ -9358,6 +9432,7 @@ async fn main() -> Result<()> {
                         );
                     }
                     InboundEvent::PeerConnected(peer) => {
+                        block_requests.note_peer_set_changed();
                         compact_relay_probe_schedule.note_peer_connected(&peer);
                         let peers_connected = p2p
                             .as_ref()

@@ -38,6 +38,17 @@ pub fn apply_transaction(
     }
 
     if !is_coinbase(tx) {
+        // Ordered DAG replay skips transactions with conflicting inputs. Check
+        // every input before removing any, so a skipped multi-input transaction
+        // cannot consume an otherwise unspent output or change its address index.
+        let mut seen_inputs = BTreeSet::new();
+        for input in &tx.inputs {
+            if !seen_inputs.insert(&input.previous_output)
+                || !state.utxo.utxos.contains_key(&input.previous_output)
+            {
+                return Err(PulseError::UtxoNotFound);
+            }
+        }
         for input in &tx.inputs {
             let spent = state
                 .utxo
@@ -200,6 +211,8 @@ pub fn accept_block_to_dag_metadata(
     block: &Block,
     state: &mut ChainState,
 ) -> Result<(), PulseError> {
+    // This lower-level entry point may also receive prevalidated legacy blocks.
+    crate::pow_protocol::check_seconds_pow_chain(&state.chain_id)?;
     let ghostdag_metadata_active = state.dag.consensus_mode.ghostdag_metadata_active();
     let classification = classify_merge_set(block, state);
     let mut committed_block = block.clone();

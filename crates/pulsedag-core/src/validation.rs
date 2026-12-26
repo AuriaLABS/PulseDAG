@@ -271,6 +271,8 @@ pub fn validate_transaction(tx: &Transaction, state: &ChainState) -> Result<(), 
 }
 
 pub fn validate_block(block: &Block, state: &ChainState) -> Result<(), PulseError> {
+    // Replay and state preparation can call validation without the admission precheck.
+    crate::pow_protocol::check_seconds_pow_chain(&state.chain_id)?;
     if state.dag.blocks.contains_key(&block.hash) {
         return Err(PulseError::BlockAlreadyExists);
     }
@@ -377,6 +379,14 @@ pub fn validate_block(block: &Block, state: &ChainState) -> Result<(), PulseErro
     // state-independent structure, commitment, difficulty, and PoW checks so malformed
     // peer blocks cannot force expensive historical work.
     let parent_context = parent_state_context(block, state)?;
+    if state.dag.consensus_mode.ghostdag_metadata_active()
+        && block.header.blue_score
+            != crate::ghostdag::classify_merge_set(block, &parent_context).blue_score
+    {
+        return Err(PulseError::InvalidBlock(
+            "blue score does not match declared parent context".into(),
+        ));
+    }
     validate_created_utxo_outpoints(block, &parent_context)?;
 
     let computed_state_root = compute_post_state_root(block, &parent_context)?;
@@ -463,6 +473,103 @@ pub fn selected_parent_for_state_validation(block: &Block, state: &ChainState) -
     }
 }
 
+/// GhostdagDev block commitments are bound to the complete declared parent past,
+/// not the validator's current tips or live ordered-DAG UTXO. Rebuild accepted
+/// metadata from committed bodies in parent-before-child order, then use the
+/// existing ordered replay rules on that induced DAG. No compact-state shortcut
+/// is sound here: unrelated accepted blocks can change the live UTXO view.
+fn ghostdag_parent_state_context(
+    block: &Block,
+    state: &ChainState,
+    selected_parent: &Hash,
+) -> Result<ChainState, PulseError> {
+    let unavailable = |hash: &Hash| PulseError::ParentStateContextUnavailable {
+        block_hash: block.hash.clone(),
+        parent_hash: hash.clone(),
+    };
+    let mut context = crate::genesis::init_chain_state(state.chain_id.clone());
+    if context.dag.genesis_hash != state.dag.genesis_hash {
+        return Err(unavailable(&state.dag.genesis_hash));
+    }
+    context.dag.consensus_mode = state.dag.consensus_mode;
+    context.dag.selected_parent_policy = state.dag.selected_parent_policy;
+    context.dag.merge_set_k = state.dag.merge_set_k;
+
+    let mut visited = BTreeSet::new();
+    let mut pending = block.header.parents.clone();
+    let mut ancestors = Vec::new();
+    while let Some(hash) = pending.pop() {
+        if !visited.insert(hash.clone()) {
+            continue;
+        }
+        let ancestor = state
+            .dag
+            .blocks
+            .get(&hash)
+            .ok_or_else(|| unavailable(&hash))?;
+        // These are already accepted blocks. Check that the retained bodies
+        // still match their commitments rather than replaying missing/corrupt
+        // history or synthesizing a partial state from a live snapshot.
+        if ancestor.hash != hash
+            || compute_block_hash(&ancestor.header) != hash
+            || ancestor.transactions.is_empty()
+            || compute_merkle_root(&ancestor.transactions) != ancestor.header.merkle_root
+            || ancestor
+                .transactions
+                .iter()
+                .any(|tx| compute_txid(tx) != tx.txid)
+        {
+            return Err(unavailable(&hash));
+        }
+        if hash != context.dag.genesis_hash {
+            if ancestor.header.parents.is_empty() || ancestor.header.height == 0 {
+                return Err(unavailable(&hash));
+            }
+            pending.extend(ancestor.header.parents.iter().cloned());
+            ancestors.push(ancestor);
+        }
+    }
+    if !visited.contains(&context.dag.genesis_hash) {
+        return Err(unavailable(&context.dag.genesis_hash));
+    }
+
+    ancestors.sort_unstable_by(|a, b| {
+        a.header
+            .height
+            .cmp(&b.header.height)
+            .then_with(|| a.hash.cmp(&b.hash))
+    });
+    for ancestor in ancestors {
+        if ancestor.header.parents.iter().any(|parent| {
+            context
+                .dag
+                .blocks
+                .get(parent)
+                .is_none_or(|parent| parent.header.height >= ancestor.header.height)
+        }) {
+            return Err(unavailable(&ancestor.hash));
+        }
+        crate::apply::accept_block_to_dag_metadata(ancestor, &mut context)?;
+        // Metadata insertion derives the score. Never let a rewritten header
+        // stand in for the immutable accepted block during a replay.
+        if context.dag.blocks[&ancestor.hash].header.blue_score != ancestor.header.blue_score {
+            return Err(unavailable(&ancestor.hash));
+        }
+    }
+
+    context.dag.selected_chain =
+        rebuild_selected_chain_from_tip(&context, Some(selected_parent.clone()));
+    if context.dag.selected_chain.first() != Some(&context.dag.genesis_hash)
+        || context.dag.selected_chain.last() != Some(selected_parent)
+    {
+        return Err(unavailable(selected_parent));
+    }
+    crate::ordering::refresh_ordered_dag(&mut context);
+    let rebuilt = crate::apply::rebuild_state_from_ordered_dag(&context)?;
+    crate::apply::commit_rebuilt_state(&mut context, rebuilt);
+    Ok(context)
+}
+
 pub fn parent_state_context(block: &Block, state: &ChainState) -> Result<ChainState, PulseError> {
     let parent_hash = selected_parent_for_state_validation(block, state).ok_or_else(|| {
         PulseError::ParentStateContextUnavailable {
@@ -479,6 +586,10 @@ pub fn parent_state_context(block: &Block, state: &ChainState) -> Result<ChainSt
             block_hash: block.hash.clone(),
             parent_hash: parent_hash.clone(),
         })?;
+
+    if state.dag.consensus_mode.ghostdag_metadata_active() {
+        return ghostdag_parent_state_context(block, state, &parent_hash);
+    }
 
     // The live UTXO set is already the canonical state at the preferred tip. Replaying
     // from genesis is both unnecessary and incorrect after compact pruning, where older

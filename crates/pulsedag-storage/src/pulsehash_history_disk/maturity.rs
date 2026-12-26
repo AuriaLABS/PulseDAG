@@ -10,6 +10,7 @@ use pulsedag_core::{
     native_gd08_hybrid_ordinary_trial_v3::pulsehash::maturity::{
         Boundary, FirstMaturity, ReplayCommitments,
     },
+    pulsehash_startup_study::AuthenticatedD8Startup,
     types::Transaction,
 };
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
@@ -46,6 +47,7 @@ enum Step {
     ReplaceTerminal,
 }
 
+#[derive(Clone)]
 struct State<'a> {
     view: FirstMaturity<'a>,
     opening: Option<FirstMaturity<'a>>,
@@ -71,6 +73,13 @@ impl<'a> State<'a> {
             generation: 1,
             rows,
         })
+    }
+
+    fn base(&self) -> PulseHashMaturityBase {
+        PulseHashMaturityBase {
+            boundary: self.view.boundary().clone(),
+            commitments: self.view.commitments(self.generation),
+        }
     }
 
     fn advance(
@@ -215,12 +224,70 @@ impl<'a> State<'a> {
     }
 }
 
+/// Opaque snapshot token for the isolated D=8 monetary study. A monetary
+/// boundary alone is not an admission base: the generation, identity and
+/// authenticated history/order must also match, even if the tip is unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PulseHashMaturityBase {
+    boundary: Boundary,
+    commitments: ReplayCommitments,
+}
+
+impl PulseHashMaturityBase {
+    pub fn boundary(&self) -> &Boundary {
+        &self.boundary
+    }
+
+    pub fn commitments(&self) -> &ReplayCommitments {
+        &self.commitments
+    }
+
+    fn require_startup(&self, startup: &AuthenticatedD8Startup<'_>) -> Result<(), String> {
+        let binding = startup.binding();
+        if self.commitments.chain != binding.chain_id()
+            || self.commitments.genesis != hex::encode(binding.genesis_hash())
+            || !self.commitments.eligible_only
+        {
+            return Err("maturity startup identity differs from audited replay".to_owned());
+        }
+        Ok(())
+    }
+}
+
+// Private, non-serializable capability. Only the journal's evaluator paths
+// construct it. Never deserialize a transition from RPC or the database.
+struct ValidatedTransition<'a> {
+    base: PulseHashMaturityBase,
+    next: State<'a>,
+}
+
+impl<'a> ValidatedTransition<'a> {
+    fn evaluate<E: From<String>>(
+        current: &State<'a>,
+        base: PulseHashMaturityBase,
+        prepare: impl FnOnce(&mut State<'a>) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let expected = current
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| "generation overflow".to_owned())?;
+        // Never mutate the published state during preparation, even on a
+        // rejected proposal. This bounded study clones the verified view.
+        let mut next = current.clone();
+        prepare(&mut next)?;
+        if next.generation != expected {
+            return Err("invalid transition generation".to_owned().into());
+        }
+        Ok(Self { base, next })
+    }
+}
+
 /// Retained by the issuer. A worker may supply only a job ID and nonce.
 /// The solved block hash is never part of a job.
 pub struct PulseHashMaturityJob {
     id: String,
     draft: BlockEnvelopeV3,
-    base: Boundary,
+    base: PulseHashMaturityBase,
 }
 
 /// Separate a stale worker and invalid proof from failures requiring audit.
@@ -251,7 +318,7 @@ impl PulseHashMaturityJob {
         Ok(Self {
             id,
             draft: draft.clone(),
-            base: state.view.boundary().clone(),
+            base: state.base(),
         })
     }
 
@@ -264,6 +331,10 @@ impl PulseHashMaturityJob {
     }
 
     pub fn base(&self) -> &Boundary {
+        self.base.boundary()
+    }
+
+    pub fn accepted_base(&self) -> &PulseHashMaturityBase {
         &self.base
     }
 }
@@ -326,6 +397,23 @@ impl<'a> PulseHashMaturityJournal<'a> {
         self.with_audit(|state| Ok(state.view.boundary().clone()))
     }
 
+    /// Pin the full base of a proposed transition in one audited read.
+    pub fn accepted_base(&self) -> Result<PulseHashMaturityBase, String> {
+        self.with_audit(|state| Ok(state.base()))
+    }
+
+    /// Check the local D8 identity against the independently audited base.
+    pub fn authenticated_accepted_base(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<PulseHashMaturityBase, String> {
+        self.with_audit(|state| {
+            let base = state.base();
+            base.require_startup(startup)?;
+            Ok(base)
+        })
+    }
+
     /// Return the generation, history and order as one audited view.
     pub fn commitments(&self) -> Result<ReplayCommitments, String> {
         self.with_audit(|state| Ok(state.view.commitments(state.generation)))
@@ -357,13 +445,33 @@ impl<'a> PulseHashMaturityJournal<'a> {
         timestamp_ns: u64,
         transactions: Vec<Transaction>,
     ) -> Result<PulseHashMaturityJob, String> {
+        self.with_audit(|state| Self::build_job_at(state, timestamp_ns, transactions))
+    }
+
+    /// Authenticated variant for the local issuer. The exact replay identity
+    /// and eligible-only policy must match before deriving any work.
+    pub fn build_authenticated_job(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<PulseHashMaturityJob, String> {
         self.with_audit(|state| {
-            let draft = state
-                .view
-                .build_draft(timestamp_ns, transactions)
-                .map_err(message)?;
-            PulseHashMaturityJob::checked(state, &draft)
+            state.base().require_startup(startup)?;
+            Self::build_job_at(state, timestamp_ns, transactions)
         })
+    }
+
+    fn build_job_at(
+        state: &State<'a>,
+        timestamp_ns: u64,
+        transactions: Vec<Transaction>,
+    ) -> Result<PulseHashMaturityJob, String> {
+        let draft = state
+            .view
+            .build_draft(timestamp_ns, transactions)
+            .map_err(message)?;
+        PulseHashMaturityJob::checked(state, &draft)
     }
 
     /// The same lock covers audit, the independent job check, monetary
@@ -375,27 +483,55 @@ impl<'a> PulseHashMaturityJournal<'a> {
         nonce: u64,
     ) -> Result<Boundary, PulseHashNonceError> {
         self.publish(&job.base, PulseHashNonceError::Stale, |state| {
-            if submitted_id != job.id
-                || state
-                    .view
-                    .prepare_job_id(state.generation, &job.draft)
-                    .map_err(message)?
-                    != job.id
-            {
-                return Err(PulseHashNonceError::Stale);
-            }
-            let mut block = job.draft.clone();
-            block.header.nonce = nonce;
-            block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
-            state
-                .advance(Step::Extend, &block, encode(&block)?)
-                .map_err(|_| PulseHashNonceError::Invalid)
+            Self::apply_nonce(state, job, submitted_id, nonce)
         })
+    }
+
+    /// Recheck the local authenticated D8 identity under the exclusive
+    /// writer lock, before evaluating or persisting the retained job.
+    pub fn submit_authenticated_nonce(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        job: &PulseHashMaturityJob,
+        submitted_id: &str,
+        nonce: u64,
+    ) -> Result<Boundary, PulseHashNonceError> {
+        self.publish(&job.base, PulseHashNonceError::Stale, |state| {
+            state.base().require_startup(startup)?;
+            Self::apply_nonce(state, job, submitted_id, nonce)
+        })
+    }
+
+    fn apply_nonce(
+        state: &mut State<'a>,
+        job: &PulseHashMaturityJob,
+        submitted_id: &str,
+        nonce: u64,
+    ) -> Result<(), PulseHashNonceError> {
+        if submitted_id != job.id
+            || state
+                .view
+                .prepare_job_id(state.generation, &job.draft)
+                .map_err(message)?
+                != job.id
+        {
+            return Err(PulseHashNonceError::Stale);
+        }
+        let mut block = job.draft.clone();
+        block.header.nonce = nonce;
+        block.hash = compute_block_hash_v3(&block.header, &block.chain_id).map_err(message)?;
+        state
+            .advance(Step::Extend, &block, encode(&block)?)
+            .map_err(|_| PulseHashNonceError::Invalid)
     }
 
     /// The caller can propose a child and identify its base. Only the
     /// evaluator computes the closing state. No rows enter through this API.
-    pub fn submit(&self, base: &Boundary, block: &BlockEnvelopeV3) -> Result<Boundary, String> {
+    pub fn submit(
+        &self,
+        base: &PulseHashMaturityBase,
+        block: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
         self.commit(base, |state| {
             state.advance(Step::Extend, block, encode(block)?)
         })
@@ -405,7 +541,7 @@ impl<'a> PulseHashMaturityJournal<'a> {
     /// equal-work tie rule. An ordinary submission never triggers rollback.
     pub fn replace_terminal(
         &self,
-        base: &Boundary,
+        base: &PulseHashMaturityBase,
         sibling: &BlockEnvelopeV3,
     ) -> Result<Boundary, String> {
         self.commit(base, |state| {
@@ -417,7 +553,7 @@ impl<'a> PulseHashMaturityJournal<'a> {
     /// 7,200 opening. Competing callers must name the current 7,202 tip.
     pub fn replace_pair(
         &self,
-        base: &Boundary,
+        base: &PulseHashMaturityBase,
         first: &BlockEnvelopeV3,
         second: &BlockEnvelopeV3,
     ) -> Result<Boundary, String> {
@@ -426,7 +562,7 @@ impl<'a> PulseHashMaturityJournal<'a> {
 
     fn commit(
         &self,
-        base: &Boundary,
+        base: &PulseHashMaturityBase,
         prepare: impl FnOnce(&mut State<'a>) -> Result<(), String>,
     ) -> Result<Boundary, String> {
         self.publish(base, "stale maturity proposal".to_owned(), prepare)
@@ -434,36 +570,55 @@ impl<'a> PulseHashMaturityJournal<'a> {
 
     fn publish<E: From<String>>(
         &self,
-        base: &Boundary,
+        base: &PulseHashMaturityBase,
         stale: E,
         prepare: impl FnOnce(&mut State<'a>) -> Result<(), E>,
+    ) -> Result<Boundary, E> {
+        self.publish_with(base, stale, prepare, |state, db| state.persist(db))
+    }
+
+    fn publish_with<E: From<String>>(
+        &self,
+        base: &PulseHashMaturityBase,
+        stale: E,
+        prepare: impl FnOnce(&mut State<'a>) -> Result<(), E>,
+        persist: impl FnOnce(&State<'a>, &DB) -> Result<(), String>,
     ) -> Result<Boundary, E> {
         let mut published = self
             .state
             .lock()
             .map_err(|_| "poisoned maturity writer".to_owned())?;
+        // Take the state before audit. A storage error or panic must leave
+        // this handle unavailable, not expose a potentially stale view.
         let current = published
-            .as_ref()
-            .ok_or_else(|| "maturity writer requires audit".to_owned())?;
-        if current.view.boundary() != base {
-            return Err(stale);
-        }
-        let mut state = published
             .take()
             .ok_or_else(|| "maturity writer requires audit".to_owned())?;
-        state.audit(&self.db)?;
-        if let Err(error) = prepare(&mut state) {
-            // All fallible preparation precedes mutation of the writer state.
-            *published = Some(state);
-            return Err(error);
+        current.audit(&self.db)?;
+        let current_base = current.base();
+        if &current_base != base {
+            *published = Some(current);
+            return Err(stale);
+        }
+        let transition = match ValidatedTransition::evaluate(&current, current_base, prepare) {
+            Ok(transition) => transition,
+            Err(error) => {
+                *published = Some(current);
+                return Err(error);
+            }
+        };
+        // The same exclusive writer lock covers validation, base comparison,
+        // sync and publication. Never relabel a stale transition.
+        if &transition.base != base {
+            *published = Some(current);
+            return Err(stale);
         }
         #[cfg(test)]
         tests::stop_if_armed(tests::BEFORE_BATCH);
-        state.persist(&self.db)?;
+        persist(&transition.next, &self.db)?;
         #[cfg(test)]
         tests::stop_if_armed(tests::AFTER_SYNC);
-        let receipt = state.view.boundary().clone();
-        *published = Some(state);
+        let receipt = transition.next.view.boundary().clone();
+        *published = Some(transition.next);
         Ok(receipt)
     }
 }

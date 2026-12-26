@@ -5,17 +5,13 @@ on:
     branches:
       - main
     paths:
-      - crates/pulsedag-p2p/src/lib.rs
-      - crates/pulsedag-p2p/src/sync_state.rs
-      - crates/pulsedag-p2p/src/getblock.rs
+      - 'crates/pulsedag-p2p/src/**'
       - .github/workflows/v1_0_0_direct_peer_accounting.yml
   push:
     branches:
       - main
     paths:
-      - crates/pulsedag-p2p/src/lib.rs
-      - crates/pulsedag-p2p/src/sync_state.rs
-      - crates/pulsedag-p2p/src/getblock.rs
+      - 'crates/pulsedag-p2p/src/**'
       - .github/workflows/v1_0_0_direct_peer_accounting.yml
   workflow_dispatch:
 
@@ -99,9 +95,12 @@ jobs:
         run: |
           set -euo pipefail
           grep -Fq 'fn indirect_gossip_author_does_not_become_a_connected_transport_peer()' \
-            crates/pulsedag-p2p/src/lib.rs
+            crates/pulsedag-p2p/src/tests/inventory_tests.rs
           grep -Fq 'fn real_transport_session_controls_connected_and_selected_sync_surfaces()' \
-            crates/pulsedag-p2p/src/lib.rs
+            crates/pulsedag-p2p/src/tests/inventory_tests.rs
+          log=ci-evidence/v1.0.0-direct-peer-accounting/p2p-suite.log
+          grep -Fxq 'test inventory_tests::indirect_gossip_author_does_not_become_a_connected_transport_peer ... ok' "$log"
+          grep -Fxq 'test inventory_tests::real_transport_session_controls_connected_and_selected_sync_surfaces ... ok' "$log"
           grep -Fq 'active_peer_ids.contains(&peer.peer_id)' crates/pulsedag-p2p/src/lib.rs
           grep -Fq 'direct_transport_required' crates/pulsedag-p2p/src/lib.rs
 

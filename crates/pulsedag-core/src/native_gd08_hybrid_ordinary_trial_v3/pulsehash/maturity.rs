@@ -5,6 +5,7 @@
 use super::*;
 use crate::block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3;
 use crate::header_v3::compute_block_hash_v3;
+use crate::pow_v3::pulsehash_cpu_study::CpuJob;
 use crate::protocol::BLOCK_HEADER_VERSION_V3;
 use crate::retarget_v3::{
     expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
@@ -266,6 +267,29 @@ impl<'a> FirstMaturity<'a> {
             digest.update(value.to_le_bytes());
         }
         Ok(hex::encode(digest.finalize()))
+    }
+
+    /// Only start a worker lane for the independently replayed proposal.
+    /// The caller supplies its local publication generation and nonce-zero
+    /// draft. None of the three fields received over RPC selects the matrix,
+    /// target or body. Borrowing the view keeps it fixed during the search.
+    pub fn checked_worker_job(
+        &self,
+        generation: u64,
+        local: &BlockEnvelopeV3,
+        chain: &str,
+        header: &BlockHeaderV3,
+        id: &str,
+    ) -> Result<CpuJob<'_>, PulseError> {
+        if chain != self.binding.chain_id() || local.chain_id != chain || header != &local.header {
+            return Err(reject("work differs from locally derived chain or header"));
+        }
+        if self.prepare_job_id(generation, local)? != id {
+            return Err(reject(
+                "work differs from locally replayed generation or history",
+            ));
+        }
+        self.profile.prepare(&local.header, self.next_bits()?)
     }
 
     /// Compare two completed, equally long selected branches of this study.
