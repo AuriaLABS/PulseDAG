@@ -74,5 +74,5 @@ jobs:
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants -- --exact --format pretty | tee /tmp/hybrid-descendants.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants ... ok' /tmp/hybrid-descendants.log
           cargo test --locked -p pulsedag-core --lib spend_authorization_v3::tests:: | tee /tmp/spend-authority.log
-          grep -Fq 'test result: ok. 7 passed; 0 failed' /tmp/spend-authority.log
+          grep -Fq 'test result: ok. 9 passed; 0 failed' /tmp/spend-authority.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings

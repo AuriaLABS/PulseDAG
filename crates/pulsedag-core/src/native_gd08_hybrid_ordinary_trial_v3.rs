@@ -19,7 +19,7 @@
 //! The separate pulsehash-study module replays the selected proof from
 //! zero issuance and studies the first two maturities. It has no live callers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "pulsehash-study")]
 use crate::spend_authorization_v3::authorize_spend_v3;
@@ -35,7 +35,7 @@ use crate::{
         DormantGd08Role,
     },
     native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
-    spend_authorization_v3::{SpendApplicationV3, SpendProvenanceV3},
+    spend_authorization_v3::{SpendApplicationV3, SpendPositionV3, SpendProvenanceV3},
     state::UtxoState,
     tx_v3::ChainBindingV3,
     types::{BlockId, OutPoint, Transaction, Utxo},
@@ -103,8 +103,10 @@ fn reject(reason: impl Into<String>) -> PulseError {
 /// Evaluate one explicit hypothesis over an authenticated hybrid corpus.
 ///
 /// Fails closed on any malformed or unauthorized envelope or spend, unknown
-/// input provenance, repeated transaction or output identity, or u64
-/// overflow. Conflicts and policy exclusions are reported, not errors.
+/// input provenance, transaction repeated within one block's past, or u64
+/// overflow. Provenance is judged in each block's own past, so the verdict does
+/// not depend on the order. Conflicts, repetitions across parallel blocks and
+/// policy exclusions are reported, not errors.
 #[allow(clippy::too_many_arguments)]
 pub fn inspect_dormant_native_gd08_hybrid_ordinary_trial(
     binding: &ChainBindingV3,
@@ -210,15 +212,22 @@ fn account_ordinary(
     }
 
     // Pass 1: authorize EVERY spend against its exact historical provenance
-    // (opening rows and outputs of earlier spends in this order, accepted or
+    // (opening rows and outputs of spends in its block's own past, accepted or
     // not) before any accounting. Provenance of a losing output records only
     // its signed address and amount; it is never spendable.
+    let pasts = strict_pasts(envelopes, &order.ordered)?;
     let mut provenance = SpendProvenanceV3::new(binding, live.clone())?;
     let mut authorized = Vec::with_capacity(ordered.len());
     for block in &ordered {
+        let past = &pasts[&block.block_hash];
+        let at = SpendPositionV3 {
+            block: &block.block_hash,
+            height: block.height,
+            in_past: &|hash| past.contains(hash),
+        };
         let spends = ordinary(&envelopes[&block.block_hash])?
             .iter()
-            .map(|tx| provenance.authorize_spend(tx, block.height))
+            .map(|tx| provenance.authorize_spend(tx, at))
             .collect::<Result<Vec<_>, _>>()?;
         authorized.push(spends);
     }
@@ -276,6 +285,27 @@ fn account_ordinary(
         state_root: live_root(&live)?,
         final_rows: live.into_values().collect(),
     })
+}
+
+/// Strict ancestors of every block. `order` is parent-ready and bounded by
+/// `MAX_DORMANT_V3_DAG_HEADERS`.
+fn strict_pasts<'e>(
+    envelopes: &'e BTreeMap<BlockId, BlockEnvelopeV3>,
+    order: &[BlockId],
+) -> Result<BTreeMap<BlockId, BTreeSet<&'e str>>, PulseError> {
+    let mut pasts: BTreeMap<BlockId, BTreeSet<&'e str>> = BTreeMap::new();
+    for hash in order {
+        let mut past = BTreeSet::new();
+        for parent in &envelopes[hash].header.parents {
+            let inherited = pasts
+                .get(parent)
+                .ok_or_else(|| reject("order is not parent-ready"))?;
+            past.extend(inherited.iter().copied());
+            past.insert(parent.as_str());
+        }
+        pasts.insert(hash.clone(), past);
+    }
+    Ok(pasts)
 }
 
 fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {

@@ -167,6 +167,15 @@ fn same_view(a: &View, b: &View) -> bool {
             .all(|(id, coin)| b.get(id).is_some_and(|other| same_record(coin, other)))
 }
 
+/// A linear position: every other block is in its past.
+fn at(block: &str, height: u64) -> SpendPositionV3<'_> {
+    SpendPositionV3 {
+        block,
+        height,
+        in_past: &|_| true,
+    }
+}
+
 fn rejected<T: std::fmt::Debug>(result: Result<T, PulseError>, reason: &str) {
     let error = result.unwrap_err().to_string();
     assert!(error.contains(reason), "expected {reason:?}, got {error}");
@@ -261,13 +270,12 @@ fn apply_is_atomic_and_bound_to_the_authorized_records() {
     let proof = authorize_spend_v3(&tx, &local, &opening).unwrap();
 
     // The same outpoint with any changed field is not the authorized record.
-    for change in 0..4 {
+    for change in 0..3 {
         let mut other = funding.clone();
         match change {
             0 => other.amount += 1,
             1 => other.address = key(0x42).address,
-            2 => other.coinbase = true,
-            _ => other.height += 1,
+            _ => other.coinbase = true,
         }
         let mut live = view(&[&other]);
         rejected(proof.apply(&mut live, 5), "differs from the authorized");
@@ -304,7 +312,7 @@ fn conflict_losers_and_their_descendants_are_authorized_but_never_spendable() {
     let phantom = spend(&coin(7, &alice, 50), &alice, 6);
 
     let mut provenance = SpendProvenanceV3::new(&local, opening.clone()).unwrap();
-    let mut proofs = vec![provenance.authorize_spend(&winner, 2).unwrap()];
+    let mut proofs = vec![provenance.authorize_spend(&winner, at("a", 2)).unwrap()];
     // Losing the order does not excuse an invalid signature or a phantom input.
     for (tx, reason) in [
         (&bad_loser, "hybrid signature does not verify"),
@@ -312,14 +320,14 @@ fn conflict_losers_and_their_descendants_are_authorized_but_never_spendable() {
         (&phantom, "unknown input provenance"),
         (&winner, "duplicate transaction identity"),
     ] {
-        rejected(provenance.authorize_spend(tx, 3), reason);
+        rejected(provenance.authorize_spend(tx, at("b", 3)), reason);
     }
-    proofs.push(provenance.authorize_spend(&loser, 3).unwrap());
+    proofs.push(provenance.authorize_spend(&loser, at("b", 3)).unwrap());
     rejected(
-        provenance.authorize_spend(&bad_child, 4),
+        provenance.authorize_spend(&bad_child, at("c", 4)),
         "hybrid signature does not verify",
     );
-    proofs.push(provenance.authorize_spend(&child, 4).unwrap());
+    proofs.push(provenance.authorize_spend(&child, at("c", 4)).unwrap());
 
     let mut live = opening;
     let outcomes: Vec<_> = proofs
@@ -350,22 +358,22 @@ fn a_body_is_authorized_completely_or_leaves_no_provenance() {
 
     let mut provenance = SpendProvenanceV3::new(&local, view(&[&funding])).unwrap();
     rejected(
-        provenance.authorize_body(&broken, BUDGET),
+        provenance.authorize_body(&broken, &|_| true, BUDGET),
         "hybrid signature does not verify",
     );
     rejected(
-        provenance.authorize_body(&reversed, BUDGET),
+        provenance.authorize_body(&reversed, &|_| true, BUDGET),
         "unknown input provenance",
     );
     assert!(same_view(&provenance.records, &view(&[&funding])));
-    assert_eq!(provenance.seen_txids.len(), 1);
+    assert!(provenance.occurrences.is_empty());
 
-    let proof = provenance.authorize_body(&good, BUDGET).unwrap();
+    let proof = provenance.authorize_body(&good, &|_| true, BUDGET).unwrap();
     assert_eq!(proof.envelope().hash, good.hash);
     assert_eq!(proof.claim().unwrap().txid, good.transactions[0].txid);
     assert_eq!(proof.spends().len(), 2);
     rejected(
-        provenance.authorize_body(&good, BUDGET),
+        provenance.authorize_body(&good, &|_| true, BUDGET),
         "duplicate transaction identity",
     );
 }
@@ -397,22 +405,26 @@ fn a_sealed_body_binds_its_exact_witness_and_its_claim() {
     sealed.transactions[1] = variant;
     let mut provenance = SpendProvenanceV3::new(&local, opening).unwrap();
     rejected(
-        provenance.authorize_body(&sealed, BUDGET),
+        provenance.authorize_body(&sealed, &|_| true, BUDGET),
         "witness root mismatch",
     );
 
     let unclaimed = seal(2, vec![tx.clone()]);
-    assert!(provenance.authorize_body(&unclaimed, BUDGET).is_err());
+    assert!(provenance
+        .authorize_body(&unclaimed, &|_| true, BUDGET)
+        .is_err());
     let tight = DormantNativeHybridBodyBudgetV3 {
         max_hybrid_authorizations: 0,
         ..BUDGET
     };
     let sealed = body(2, &alice, vec![tx]);
     rejected(
-        provenance.authorize_body(&sealed, tight),
+        provenance.authorize_body(&sealed, &|_| true, tight),
         "authorization budget exceeded",
     );
-    let _ = provenance.authorize_body(&sealed, BUDGET).unwrap();
+    let _ = provenance
+        .authorize_body(&sealed, &|_| true, BUDGET)
+        .unwrap();
 }
 
 #[test]
@@ -428,4 +440,84 @@ fn malformed_opening_records_are_rejected() {
         SpendProvenanceV3::new(&local, view(&[&coin(1, &alice, 0)])),
         "malformed opening record",
     );
+}
+
+/// Occurrences at different heights: the child was authorized against one of them and
+/// must still apply when accounting accepted the other.
+#[test]
+fn a_repeated_spend_keeps_its_descendants_valid_at_either_height() {
+    let (alice, local) = (key(0x21), binding());
+    let funding = coin(1, &alice, 100);
+    let opening = view(&[&funding]);
+    let parent = spend(&funding, &alice, 1);
+    let child = spend(&output_of(&parent, 2), &alice, 2);
+    let none = |_: &str| false;
+    let side = |block, height| SpendPositionV3 {
+        block,
+        height,
+        in_past: &none,
+    };
+    let mut provenance = SpendProvenanceV3::new(&local, opening.clone()).unwrap();
+    let first = provenance.authorize_spend(&parent, side("a", 2)).unwrap();
+    rejected(
+        provenance.authorize_spend(&parent, side("a", 2)),
+        "duplicate transaction identity",
+    );
+    // A parallel block cannot see the first occurrence, so it cannot spend it.
+    rejected(
+        provenance.authorize_spend(&child, side("b", 5)),
+        "unknown input provenance",
+    );
+    let second = provenance.authorize_spend(&parent, side("b", 5)).unwrap();
+    let sees_b = |hash: &str| hash == "b";
+    let spender = provenance
+        .authorize_spend(
+            &child,
+            SpendPositionV3 {
+                block: "c",
+                height: 6,
+                in_past: &sees_b,
+            },
+        )
+        .unwrap();
+    for (winner, loser, height) in [(&first, &second, 2), (&second, &first, 5)] {
+        let mut live = opening.clone();
+        assert_eq!(
+            winner.apply(&mut live, height).unwrap(),
+            SpendApplicationV3::Applied { fee: 1 }
+        );
+        assert!(same_view(&live, &view(&[&output_of(&parent, height)])));
+        assert_eq!(
+            loser.apply(&mut live, 9).unwrap(),
+            SpendApplicationV3::UnavailableInput
+        );
+        assert_eq!(
+            spender.apply(&mut live, 6).unwrap(),
+            SpendApplicationV3::Applied { fee: 1 }
+        );
+    }
+}
+
+/// Rolling back one failed body must not erase another block's occurrence.
+#[test]
+fn a_failed_body_keeps_occurrences_of_parallel_blocks() {
+    let (alice, local) = (key(0x21), binding());
+    let funding = coin(1, &alice, 100);
+    let parent = spend(&funding, &alice, 1);
+    let child = spend(&output_of(&parent, 2), &alice, 2);
+    let good = body(2, &alice, vec![parent.clone()]);
+    let broken = body(3, &alice, vec![parent.clone(), tamper(&child, true)]);
+    let last = body(4, &alice, vec![child.clone()]);
+    let mut provenance = SpendProvenanceV3::new(&local, view(&[&funding])).unwrap();
+    let _ = provenance
+        .authorize_body(&good, &|_| false, BUDGET)
+        .unwrap();
+    rejected(
+        provenance.authorize_body(&broken, &|_| false, BUDGET),
+        "hybrid signature does not verify",
+    );
+    let sees_good = |hash: &str| hash == good.hash;
+    let _ = provenance
+        .authorize_body(&last, &sees_good, BUDGET)
+        .unwrap();
 }

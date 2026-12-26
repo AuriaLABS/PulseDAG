@@ -12,7 +12,7 @@
 //!
 //! - that the supplied view is authenticated, mature and final;
 //! - header hash ancestry, proof of work, GD-08 order and blue/red eligibility;
-//! - historical txid uniqueness beyond the provenance it was given;
+//! - block ancestry: [`SpendPositionV3::in_past`] is trusted as given;
 //! - reward settlement, state roots, persistence and serialization of the writer.
 //!
 //! The seconds-based `types::Block` adapter (`state_replay_v3`) is not a consumer. Its
@@ -45,6 +45,17 @@ pub(crate) fn same_record(a: &Utxo, b: &Utxo) -> bool {
         && a.amount == b.amount
         && a.coinbase == b.coinbase
         && a.height == b.height
+}
+
+/// Whether a live record is the one a proof was made for. An ordinary output's txid
+/// commits to its address and amount, but its height depends on which occurrence of a
+/// repeated transaction was accepted, so only a reward's height is compared.
+fn same_authorized_record(live: &Utxo, authorized: &Utxo) -> bool {
+    live.outpoint == authorized.outpoint
+        && live.address == authorized.address
+        && live.amount == authorized.amount
+        && live.coinbase == authorized.coinbase
+        && (!live.coinbase || live.height == authorized.height)
 }
 
 /// Proof that one spend is authorized against the exact input records it carries.
@@ -148,7 +159,7 @@ impl<'a> AuthorizedSpendV3<'a> {
         let mut unavailable = false;
         for record in &self.inputs {
             match live.get(&record.outpoint) {
-                Some(current) if same_record(current, record) => {}
+                Some(current) if same_authorized_record(current, record) => {}
                 Some(_) => return Err(reject("live input differs from the authorized record")),
                 None => unavailable = true,
             }
@@ -196,17 +207,37 @@ impl<'a> AuthorizedBodyV3<'a> {
     }
 }
 
+/// Where a spend appears. `in_past` answers whether a block is a strict ancestor of
+/// `block`; the caller must derive it from authenticated headers.
+#[derive(Clone, Copy)]
+pub struct SpendPositionV3<'p> {
+    pub block: &'p str,
+    pub height: u64,
+    pub in_past: &'p dyn Fn(&str) -> bool,
+}
+
 /// Input records known at a point of one canonical order: the opening view plus the
 /// outputs of every spend authorized so far, **including later conflict losers**.
 ///
 /// It exists so that a losing spend and its descendants are still authorized instead
 /// of being waved through as conflicts. It is never a spendable set: accounting uses
 /// [`AuthorizedSpendV3::apply`] on a separate live set.
+///
+/// A spend is judged only against the opening view, its own block's past and earlier
+/// spends of its own body. Its validity is therefore a property of the block and does
+/// not depend on which tip, and hence which order, is being replayed:
+///
+/// - an input created in a parallel block is unknown provenance in every order;
+/// - a stable txid may repeat across parallel blocks, with the same or another valid
+///   witness. Every occurrence is verified, and accounting lets the first eligible
+///   one win. Repeating a txid of the block's own past, body or opening is an error.
 #[derive(Debug)]
 pub struct SpendProvenanceV3<'a> {
     binding: &'a ChainBindingV3,
     records: BTreeMap<OutPoint, Utxo>,
-    seen_txids: BTreeSet<String>,
+    opening_txids: BTreeSet<String>,
+    /// Blocks carrying each spend seen so far.
+    occurrences: BTreeMap<String, Vec<String>>,
 }
 
 impl<'a> SpendProvenanceV3<'a> {
@@ -215,18 +246,29 @@ impl<'a> SpendProvenanceV3<'a> {
         binding: &'a ChainBindingV3,
         opening: BTreeMap<OutPoint, Utxo>,
     ) -> Result<Self, PulseError> {
-        let mut seen_txids = BTreeSet::new();
+        let mut opening_txids = BTreeSet::new();
         for (outpoint, record) in &opening {
             if outpoint != &record.outpoint || record.amount == 0 {
                 return Err(reject("malformed opening record"));
             }
-            seen_txids.insert(outpoint.txid.clone());
+            opening_txids.insert(outpoint.txid.clone());
         }
         Ok(Self {
             binding,
             records: opening,
-            seen_txids,
+            opening_txids,
+            occurrences: BTreeMap::new(),
         })
+    }
+
+    /// Whether `txid` is in the opening view, the past of `at`, or earlier in its body.
+    fn visible(&self, txid: &str, at: SpendPositionV3<'_>) -> bool {
+        self.opening_txids.contains(txid)
+            || self.occurrences.get(txid).is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| block == at.block || (at.in_past)(block))
+            })
     }
 
     /// Authorize the next spend of the order and record its outputs. On error the
@@ -234,30 +276,28 @@ impl<'a> SpendProvenanceV3<'a> {
     pub fn authorize_spend(
         &mut self,
         tx: &'a Transaction,
-        height: u64,
+        at: SpendPositionV3<'_>,
     ) -> Result<AuthorizedSpendV3<'a>, PulseError> {
-        if self.seen_txids.contains(&tx.txid) {
+        if self.visible(&tx.txid, at) {
             return Err(reject("duplicate transaction identity"));
         }
-        if tx
-            .inputs
-            .iter()
-            .any(|input| !self.records.contains_key(&input.previous_output))
-        {
+        if tx.inputs.iter().any(|input| {
+            !self.records.contains_key(&input.previous_output)
+                || !self.visible(&input.previous_output.txid, at)
+        }) {
             return Err(reject("unknown input provenance"));
         }
+        // A repeated txid is verified again: its witness may differ.
         let authorized = authorize_spend_v3(tx, self.binding, &self.records)?;
-        let created = authorized.created(height)?;
-        if created
-            .iter()
-            .any(|coin| self.records.contains_key(&coin.outpoint))
-        {
-            return Err(reject("output identity reused"));
+        // The txid was recomputed above and commits to every output, so a repeated
+        // occurrence can only describe the records that are already here.
+        for coin in authorized.created(at.height)? {
+            self.records.entry(coin.outpoint.clone()).or_insert(coin);
         }
-        self.seen_txids.insert(tx.txid.clone());
-        for coin in created {
-            self.records.insert(coin.outpoint.clone(), coin);
-        }
+        self.occurrences
+            .entry(tx.txid.clone())
+            .or_default()
+            .push(at.block.to_owned());
         Ok(authorized)
     }
 
@@ -266,6 +306,7 @@ impl<'a> SpendProvenanceV3<'a> {
     pub fn authorize_body(
         &mut self,
         envelope: &'a BlockEnvelopeV3,
+        in_past: &dyn Fn(&str) -> bool,
         budget: DormantNativeHybridBodyBudgetV3,
     ) -> Result<AuthorizedBodyV3<'a>, PulseError> {
         validate_dormant_native_hybrid_witness_envelope_v3(envelope, self.binding, budget)?;
@@ -280,13 +321,18 @@ impl<'a> SpendProvenanceV3<'a> {
         let claim =
             validate_dormant_hybrid_non_genesis_reward_v3(&envelope.transactions, self.binding)
                 .map_err(|error| reject(error.to_string()))?;
+        let at = SpendPositionV3 {
+            block: &envelope.hash,
+            height: envelope.header.height,
+            in_past,
+        };
         let mut spends: Vec<AuthorizedSpendV3<'a>> = Vec::new();
         for tx in &envelope.transactions[1..] {
-            match self.authorize_spend(tx, envelope.header.height) {
+            match self.authorize_spend(tx, at) {
                 Ok(spend) => spends.push(spend),
                 Err(error) => {
                     for spend in &spends {
-                        self.forget(spend.tx);
+                        self.forget(&spend.tx.txid, &envelope.hash);
                     }
                     return Err(error);
                 }
@@ -299,9 +345,16 @@ impl<'a> SpendProvenanceV3<'a> {
         })
     }
 
-    fn forget(&mut self, tx: &Transaction) {
-        self.seen_txids.remove(&tx.txid);
-        self.records.retain(|outpoint, _| outpoint.txid != tx.txid);
+    /// Drop one occurrence, and the outputs once no other block carries the spend.
+    fn forget(&mut self, txid: &str, block: &str) {
+        let Some(blocks) = self.occurrences.get_mut(txid) else {
+            return;
+        };
+        blocks.retain(|carrier| carrier != block);
+        if blocks.is_empty() {
+            self.occurrences.remove(txid);
+            self.records.retain(|outpoint, _| outpoint.txid != txid);
+        }
     }
 }
 
