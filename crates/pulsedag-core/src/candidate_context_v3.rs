@@ -763,9 +763,8 @@ mod authenticated_d8_candidate_tests {
         sealed.state_root = "33".repeat(32);
         let solved = mine(&profile, sealed.clone());
         let hash = compute_block_hash_v3(&solved, chain).unwrap();
-        let check = |h: &BlockHeaderV3, id: &str| {
-            job.check_solution(&startup, &genesis, &[], h, id, now)
-        };
+        let check =
+            |h: &BlockHeaderV3, id: &str| job.check_solution(&startup, &genesis, &[], h, id, now);
         assert!(check(&solved, &hash).is_ok());
         assert!(check(&solved, &root).is_err());
         let unsealed = job.header();
