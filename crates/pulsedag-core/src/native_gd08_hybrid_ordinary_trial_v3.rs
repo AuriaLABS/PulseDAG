@@ -289,7 +289,7 @@ fn account_ordinary(
 
 /// Strict ancestors of every block. `order` is parent-ready and bounded by
 /// `MAX_DORMANT_V3_DAG_HEADERS`.
-fn strict_pasts<'e>(
+pub(crate) fn strict_pasts<'e>(
     envelopes: &'e BTreeMap<BlockId, BlockEnvelopeV3>,
     order: &[BlockId],
 ) -> Result<BTreeMap<BlockId, BTreeSet<&'e str>>, PulseError> {
@@ -308,7 +308,7 @@ fn strict_pasts<'e>(
     Ok(pasts)
 }
 
-fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
+pub(crate) fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
     let mut state = UtxoState::default();
     for (outpoint, coin) in live {
         state

@@ -77,7 +77,8 @@ production monetary authority yet.
 hybrid spend validator. The dormant mempool index and the GD-08 replay consume its
 proof types, which cannot be built without verifying ownership, conservation, the
 stable txid and both D9 signatures. `SpendProvenanceV3::authorize_body` is the entry
-intended for the GD-08 production writer. It adds no runtime consumer.
+used by the general GD-08 transition in `gd08_ledger_v3.rs`. Neither adds a runtime
+consumer.
 
 The seconds-based `types::Block` monetary adapter (`state_replay_v3`) still verifies
 Ed25519-only v2 transfers and stays rejected at startup. Do not move it to v3

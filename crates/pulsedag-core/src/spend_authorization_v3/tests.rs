@@ -22,14 +22,14 @@ const BUDGET: DormantNativeHybridBodyBudgetV3 =
 
 type View = BTreeMap<OutPoint, Utxo>;
 
-struct Key {
+pub(crate) struct Key {
     ed: [u8; 32],
     ml: Vec<u8>,
     public_key: String,
-    address: String,
+    pub(crate) address: String,
 }
 
-fn key(seed: u8) -> Key {
+pub(crate) fn key(seed: u8) -> Key {
     let ed = [seed; 32];
     let ed_public = SigningKey::from_bytes(&ed).verifying_key().to_bytes();
     let (ml_public, ml) = ml_dsa_65::keygen_from_seed(&[seed ^ 0x5a; 32]);
@@ -81,7 +81,7 @@ fn output_of(tx: &Transaction, height: u64) -> Utxo {
 }
 
 /// Spend `from` entirely to `owner` with fee 1, signed for `signed_for`.
-fn spend_for(
+pub(crate) fn spend_for(
     from: &Utxo,
     owner: &Key,
     nonce: u64,
@@ -116,7 +116,7 @@ fn spend(from: &Utxo, owner: &Key, nonce: u64) -> Transaction {
 }
 
 /// Break one signature component; both keep their exact canonical size.
-fn tamper(tx: &Transaction, ed25519: bool) -> Transaction {
+pub(crate) fn tamper(tx: &Transaction, ed25519: bool) -> Transaction {
     let mut tx = tx.clone();
     let mut signature = decode_hybrid_signature_v1(&tx.inputs[0].signature).unwrap();
     if ed25519 {

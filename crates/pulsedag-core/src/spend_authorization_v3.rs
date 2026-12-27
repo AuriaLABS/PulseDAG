@@ -231,7 +231,7 @@ pub struct SpendPositionV3<'p> {
 /// - a stable txid may repeat across parallel blocks, with the same or another valid
 ///   witness. Every occurrence is verified, and accounting lets the first eligible
 ///   one win. Repeating a txid of the block's own past, body or opening is an error.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SpendProvenanceV3<'a> {
     binding: &'a ChainBindingV3,
     records: BTreeMap<OutPoint, Utxo>,
@@ -273,11 +273,14 @@ impl<'a> SpendProvenanceV3<'a> {
 
     /// Authorize the next spend of the order and record its outputs. On error the
     /// provenance is unchanged.
-    pub fn authorize_spend(
+    pub fn authorize_spend<'t>(
         &mut self,
-        tx: &'a Transaction,
+        tx: &'t Transaction,
         at: SpendPositionV3<'_>,
-    ) -> Result<AuthorizedSpendV3<'a>, PulseError> {
+    ) -> Result<AuthorizedSpendV3<'t>, PulseError>
+    where
+        'a: 't,
+    {
         if self.visible(&tx.txid, at) {
             return Err(reject("duplicate transaction identity"));
         }
@@ -303,12 +306,15 @@ impl<'a> SpendProvenanceV3<'a> {
 
     /// Authorize a complete body. Structure, budgets and the witness commitment are
     /// checked before any signature. On error the provenance is unchanged.
-    pub fn authorize_body(
+    pub fn authorize_body<'t>(
         &mut self,
-        envelope: &'a BlockEnvelopeV3,
+        envelope: &'t BlockEnvelopeV3,
         in_past: &dyn Fn(&str) -> bool,
         budget: DormantNativeHybridBodyBudgetV3,
-    ) -> Result<AuthorizedBodyV3<'a>, PulseError> {
+    ) -> Result<AuthorizedBodyV3<'t>, PulseError>
+    where
+        'a: 't,
+    {
         validate_dormant_native_hybrid_witness_envelope_v3(envelope, self.binding, budget)?;
         if envelope.header.height == 0 {
             // The envelope check pins the genesis hash and its empty body.
@@ -326,7 +332,7 @@ impl<'a> SpendProvenanceV3<'a> {
             height: envelope.header.height,
             in_past,
         };
-        let mut spends: Vec<AuthorizedSpendV3<'a>> = Vec::new();
+        let mut spends: Vec<AuthorizedSpendV3<'t>> = Vec::new();
         for tx in &envelope.transactions[1..] {
             match self.authorize_spend(tx, at) {
                 Ok(spend) => spends.push(spend),
@@ -345,6 +351,20 @@ impl<'a> SpendProvenanceV3<'a> {
         })
     }
 
+    /// Make the settlement output of an eligible claim known to later blocks that have
+    /// `block` in their past. It is known, not spendable: until the reward is released
+    /// into the live set, spending it is an unavailable input.
+    pub(crate) fn record_reward(&mut self, coin: &Utxo, block: &str) -> Result<(), PulseError> {
+        let txid = &coin.outpoint.txid;
+        if self.opening_txids.contains(txid) || self.occurrences.contains_key(txid) {
+            return Err(reject("reward identity reused"));
+        }
+        self.records.insert(coin.outpoint.clone(), coin.clone());
+        self.occurrences
+            .insert(txid.clone(), vec![block.to_owned()]);
+        Ok(())
+    }
+
     /// Drop one occurrence, and the outputs once no other block carries the spend.
     fn forget(&mut self, txid: &str, block: &str) {
         let Some(blocks) = self.occurrences.get_mut(txid) else {
@@ -360,4 +380,4 @@ impl<'a> SpendProvenanceV3<'a> {
 
 #[cfg(test)]
 #[path = "spend_authorization_v3/tests.rs"]
-mod tests;
+pub(crate) mod tests;
