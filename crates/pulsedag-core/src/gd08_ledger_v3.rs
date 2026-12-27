@@ -130,7 +130,7 @@ impl<'a> Gd08LedgerV3<'a> {
         Self::from_genesis_with_cadence(binding, genesis, &PRODUCTION_CADENCE_V3)
     }
 
-    fn from_genesis_with_cadence(
+    pub(crate) fn from_genesis_with_cadence(
         binding: &'a ChainBindingV3,
         genesis: &BlockEnvelopeV3,
         cadence: &'a [MonetaryCadenceSegment],
@@ -310,7 +310,7 @@ pub fn replay_gd08_ledger_v3<'a>(
     replay_with_cadence(binding, order, envelopes, &PRODUCTION_CADENCE_V3)
 }
 
-fn replay_with_cadence<'a>(
+pub(crate) fn replay_with_cadence<'a>(
     binding: &'a ChainBindingV3,
     order: &DormantGd08OrderPreview,
     envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
@@ -351,4 +351,4 @@ fn replay_with_cadence<'a>(
 
 #[cfg(test)]
 #[path = "gd08_ledger_v3/tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -271,6 +271,8 @@ jobs:
           disk=pulsehash_history_disk::maturity::tests::k32_settlement_survives_atomic_reopen
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$disk" -- --ignored --exact 2>&1 | tee -a "$log"
           grep -Fxq "test $disk ... ok" "$log"
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib gd08_journal_v3::tests:: -- --include-ignored 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |

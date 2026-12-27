@@ -14,7 +14,7 @@ use DormantGd08Role::{MergeBlue, MergeRed, Selected};
 const CHAIN: &str = "pulsedag-gd08-ledger-test";
 const NS: u64 = 1_800_000_000_000_000_001;
 /// 1,200 economic seconds per position: a reward matures three positions later.
-const FAST: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
+pub(crate) const FAST: [MonetaryCadenceSegment; 1] = [MonetaryCadenceSegment {
     activation_score: 0,
     target_interval_ns: 1_200_000_000_000,
 }];
@@ -86,7 +86,7 @@ fn reward_of(envelope: &BlockEnvelopeV3, amount: u64) -> Utxo {
     }
 }
 
-fn rejected<T: std::fmt::Debug>(result: Result<T, PulseError>, reason: &str) {
+pub(crate) fn rejected<T: std::fmt::Debug>(result: Result<T, PulseError>, reason: &str) {
     let error = result.unwrap_err().to_string();
     assert!(error.contains(reason), "expected {reason:?}, got {error}");
 }
@@ -102,7 +102,7 @@ fn same(a: &Gd08LedgerV3<'_>, b: &Gd08LedgerV3<'_>) -> bool {
             .all(|(x, y)| x.0 == y.0 && x.1.outpoint == y.1.outpoint && x.1.amount == y.1.amount)
 }
 
-fn issue(score: u64) -> u64 {
+pub(crate) fn issue(score: u64) -> u64 {
     subsidy_atoms_for_score(score, &FAST).unwrap()
 }
 

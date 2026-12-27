@@ -23,11 +23,15 @@ pub mod errors;
 pub mod explorer_dag_v1;
 pub mod finality_envelope_v1;
 pub mod finality_v2;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod gd08_chain_v3;
 pub mod gd08_ledger_v3;
 pub mod genesis;
 pub mod genesis_v2;
 pub mod genesis_v3;
 pub mod ghostdag;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod ghostdag_index_v3;
 pub mod ghostdag_v1;
 pub mod header_v2;
 pub mod header_v3;
