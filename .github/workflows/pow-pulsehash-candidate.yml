@@ -35,6 +35,14 @@ on:
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
       - "crates/pulsedag-core/src/candidate_context_v3.rs"
+      - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/messages.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_correlation_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_pulsehash_d8_preflight.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_sync_recovery_v1.rs"
+      - "crates/pulsedag-p2p/tests/native_v3_pulsehash_d8_staging.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
@@ -231,6 +239,15 @@ jobs:
                       d8_rejects_wrong_genesis_hash_clock_unsealed_and_oversized_history; do
             grep -Fxq "test candidate_context_v3::authenticated_d8_candidate_tests::$test ... ok" "$log"
           done
+
+      - name: D=8 P2P staging and local ancestry review (no admission)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/p2p-d8-staging.txt
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --test native_v3_pulsehash_d8_staging 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 10 passed;' "$log"
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib native_v3_ 2>&1 | tee -a "$log"
+          cargo test --locked -p pulsedag-p2p --no-default-features --lib native_v3_ 2>&1 | tee -a "$log"
 
       - name: K=32 eligible settlement and legacy work rejection
         run: |
