@@ -35,6 +35,7 @@ on:
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
       - "crates/pulsedag-core/src/candidate_context_v3.rs"
+      - "crates/pulsedag-core/src/pre_nonce_template_v3.rs"
       - "crates/pulsedag-p2p/Cargo.toml"
       - "crates/pulsedag-p2p/src/messages.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
@@ -235,6 +236,7 @@ jobs:
           log=ci-evidence/pulsehash/authenticated-d8-candidate.txt
           cargo test --locked -p pulsedag-core --features pulsehash-study --lib candidate_context_v3::authenticated_d8_candidate_tests 2>&1 | tee "$log"
           for test in d8_authenticated_template_bootstrap_and_mined_preflight_agree \
+                      d8_handoff_rejects_another_valid_solution_and_pin \
                       d8_authenticated_template_rejects_foreign_or_unavailable_context \
                       d8_first_child_and_multiparent_arrival_are_deterministic \
                       d8_rejects_legacy_only_work_and_forged_target_score_or_context \
