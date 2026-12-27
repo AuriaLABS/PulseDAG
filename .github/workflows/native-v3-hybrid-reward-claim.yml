@@ -47,6 +47,14 @@ jobs:
               assert "\nmod mixed;\n" in fork.with_suffix(".rs").read_text(encoding="utf-8")
               study_lines = mixed.read_text(encoding="utf-8").splitlines()
 
+          # The D9 authority validates claims; only its unit tests may build them. The
+          # hybrid UTXO spend workflow pins every consumer of these modules.
+          authorization = core / "spend_authorization_v3.rs"
+          unit_tests = []
+          for module in (authorization,):
+              path = f"{module.stem}/tests.rs"
+              assert f'#[cfg(test)]\n#[path = "{path}"]\n' in module.read_text(encoding="utf-8")
+              unit_tests.append(str(module.parent / path))
           for symbol, alias in (
               ("validate_dormant_hybrid_reward_claim_v3", None),
               ("build_dormant_hybrid_reward_claim_v3", "reward"),
@@ -61,7 +69,10 @@ jobs:
                       f"{symbol} as {alias},"
                   ]
                   expected.add(str(mixed))
+              if symbol == "build_dormant_hybrid_reward_claim_v3":
+                  expected.update(unit_tests)
               if symbol == "validate_dormant_hybrid_non_genesis_reward_v3":
+                  expected.add(str(authorization))
                   trial = core / "native_gd08_hybrid_ordinary_trial_v3.rs"
                   assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in trial.read_text(encoding="utf-8")
                   expected.add(str(trial.with_suffix("") / "pulsehash.rs"))

@@ -335,9 +335,14 @@ jobs:
               "#[cfg(test)]\nmod tests {"
           )
           assert frame_tests and "inspect_dormant_native_hybrid_witness_root_v3" not in frame_production
+          # Production-shaped D9 authority (#1601), still without a runtime caller:
+          # the hybrid UTXO spend workflow pins every consumer of this module.
+          authorization = core / "spend_authorization_v3.rs"
+          authorization_tests = authorization.with_suffix("") / "tests.rs"
+          assert '#[cfg(test)]\n#[path = "spend_authorization_v3/tests.rs"]\n' in authorization.read_text()
           for symbol, trial_users in (
-              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test}),
-              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging}),
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test, authorization_tests}),
+              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging, authorization}),
           ):
               if symbol == "inspect_dormant_native_hybrid_witness_root_v3":
                   header = Path("crates/pulsedag-storage/src/native_header_v3/pulsehash.rs")
