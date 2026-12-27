@@ -19,9 +19,12 @@ pub mod fast_sync_multisource_v1;
 pub mod fast_sync_runtime_v1;
 pub mod frontier_reconcile_v1;
 pub mod frontier_response_v1;
+mod native_v3_candidate_staging;
 pub mod native_v3_getblock_candidate_v1;
 pub mod native_v3_getblock_correlation_v1;
 pub mod native_v3_noise_pull_controller_v1;
+#[cfg(feature = "pulsehash-study")]
+pub mod native_v3_pulsehash_d8_preflight;
 pub mod native_v3_sync_recovery_v1;
 mod network_message_decode_v1;
 pub mod protocol_v2;

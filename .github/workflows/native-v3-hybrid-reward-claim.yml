@@ -4,12 +4,14 @@ on:
     branches: [main, feat/pq-w6-pulseq1-bech32m, feat/native-hybrid-reward-claim-v3]
     paths:
       - "crates/pulsedag-core/src/**"
+      - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
       - "Cargo.lock"
       - ".github/workflows/native-v3-hybrid-reward-claim.yml"
   push:
     branches: [main]
     paths:
       - "crates/pulsedag-core/src/**"
+      - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
       - "Cargo.lock"
       - ".github/workflows/native-v3-hybrid-reward-claim.yml"
 permissions:
@@ -63,6 +65,17 @@ jobs:
                   trial = core / "native_gd08_hybrid_ordinary_trial_v3.rs"
                   assert '#[cfg(feature = "pulsehash-study")]\npub mod pulsehash;' in trial.read_text(encoding="utf-8")
                   expected.add(str(trial.with_suffix("") / "pulsehash.rs"))
+                  # D8 staging only validates an incoming claim. Never allow the builder here.
+                  staging = Path("crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs")
+                  gate = '#[cfg(feature = "pulsehash-study")]\n            Self::D8(binding) => {'
+                  before, found, tail = staging.read_text(encoding="utf-8").partition(gate)
+                  arm, end, after = tail.partition("\n            }\n")
+                  assert found and end and symbol not in before and symbol not in after
+                  assert [line.strip() for line in arm.splitlines() if symbol in line] == [
+                      f"reward_settlement_v3::{symbol},",
+                      f"{symbol}(&block.transactions, binding)",
+                  ]
+                  expected.add(str(staging))
               assert set(paths) == expected, f"Unexpected reward references for {symbol}: {paths}"
           PY
       - name: Exact candidate regression
