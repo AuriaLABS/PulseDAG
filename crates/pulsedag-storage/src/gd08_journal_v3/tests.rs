@@ -259,7 +259,8 @@ fn altered_storage_and_other_startups_are_refused() {
     richer["balance"] = 1.into();
     let richer = serde_json::to_vec(&richer).unwrap();
     let spaced = [good[0].1.as_slice(), b" "].concat();
-    let cases: Vec<Vec<(&[u8], Option<&[u8]>)>> = vec![
+    type Change<'a> = (&'a [u8], Option<&'a [u8]>);
+    let cases: Vec<Vec<Change<'_>>> = vec![
         vec![(HEAD_KEY, None)],
         vec![(HEAD_KEY, Some(&richer))],
         vec![(one.as_bytes(), None)],

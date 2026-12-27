@@ -237,7 +237,16 @@ jobs:
           validator = "validate_dormant_native_hybrid_witness_envelope_v3"
           assert found_gate and close and arm.count(validator) == 2
           assert validator not in before and validator not in after
+          # Feature-gated accepted-state index and chain (#1410, #1466).
+          index, chain = core / "ghostdag_index_v3.rs", core / "gd08_chain_v3.rs"
+          index_tests, chain_tests = (m.with_suffix("") / "tests.rs" for m in (index, chain))
+          for module in (index, chain):
+              assert f'#[cfg(any(test, feature = "pulsehash-study"))]\npub mod {module.stem};' in (
+                  core / "lib.rs"
+              ).read_text(encoding="utf-8")
+              assert f'#[cfg(test)]\n#[path = "{module.stem}/tests.rs"]\n' in module.read_text()
           expected = {
+              index, index_tests, chain_tests,
               preflight,
               candidate_context,
               settlement_tests,
@@ -345,7 +354,7 @@ jobs:
           ledger_tests = ledger.with_suffix("") / "tests.rs"
           assert '#[cfg(test)]\n#[path = "gd08_ledger_v3/tests.rs"]\n' in ledger.read_text()
           for symbol, trial_users in (
-              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test, authorization_tests, ledger_tests}),
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test, authorization_tests, ledger_tests, chain, chain_tests}),
               ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging, authorization}),
           ):
               if symbol == "inspect_dormant_native_hybrid_witness_root_v3":
@@ -363,7 +372,7 @@ jobs:
               } | trial_users, "hybrid witness candidate must have no live consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
-              ledger, ledger_tests,
+              ledger, ledger_tests, index, index_tests, chain_tests,
               mixed,
               Path("crates/pulsedag-core/src/lib.rs"),
               Path("crates/pulsedag-core/tests/native_gd08_order_kernel_v3.rs"),
