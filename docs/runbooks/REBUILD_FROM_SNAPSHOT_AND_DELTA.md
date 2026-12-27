@@ -1,4 +1,6 @@
-# Rebuild from Snapshot and Delta (v2.3.0 private testnet)
+# Rebuild from snapshot and delta — regression reference
+
+> **Transitional prototype regression reference only.** The mutating RPC examples and rollback-window numbers below are historical development-harness behavior, not native-v3 policy or public operator instructions. Do not use them against public data; verify the native replacement and exact identity independently.
 
 ## Goal
 
@@ -134,5 +136,5 @@ The final v2.3.0 closeout must retain fresh output from the exact candidate. His
 - `docs/runbooks/SNAPSHOT_RESTORE.md`
 - `docs/runbooks/SNAPSHOT_PRUNE_RESTORE_DRILL.md`
 - `docs/runbooks/RECOVERY_ORCHESTRATION.md`
-- `docs/runbooks/V2_3_0_PRIVATE_TESTNET_OPERATIONS.md`
+- `docs/runbooks/NODE_OPERATIONS.md`
 - [first-network release evidence policy](../RELEASE_EVIDENCE.md)

@@ -4,7 +4,7 @@ Status: **FAIL-CLOSED RECEIPT IN TREE** (CLI not activated)
 
 Date: 2026-09-15 UTC
 Parent issues: #1174, #794
-Source thesis: `ROADMAP_V3_0_0.md` Task P5
+Source thesis: `ROADMAP_V1_0_0.md` Task P5
 Related: `RELEASE_EVIDENCE.md`, `PULSECLOCK_V1.md`
 
 Planning only. Does not authorize a public-testnet claim or a change of Task31 protocol identity.

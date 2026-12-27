@@ -16,6 +16,9 @@ use pulsedag_core::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "pulsehash-study")]
+pub mod pulsehash;
+
 pub const NATIVE_V3_HEADER_RESTORE_RECORD_VERSION: u32 = 2;
 pub const MAX_NATIVE_V3_HEADER_RESTORE_RECORD_BYTES: usize = 32_768;
 

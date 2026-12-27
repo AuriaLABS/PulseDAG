@@ -178,6 +178,40 @@ fn pulsehash_startup_check_exits_before_daemon_config() {
     let history = PulseHashD8RpcHistory::from_rocksdb(&db_path, 1, chain, genesis, PARENT).unwrap();
     let candidate: BlockHeaderV3 = serde_json::from_str(HEADER).unwrap();
     let job = history.prepare_job(&candidate).unwrap();
+    let commitment = hex::encode(history.history_commitment(1).unwrap());
+    let mut proposal = candidate.clone();
+    proposal.nonce = u64::MAX;
+    proposal.blue_score = 0;
+    proposal.difficulty = 0;
+    fs::write(
+        dir.join("template.json"),
+        serde_json::to_vec(&proposal).unwrap(),
+    )
+    .unwrap();
+    let single = check_command(
+        &dir,
+        "--check-pulsehash-rocksdb",
+        &["history-db", PARENT, "1", "template.json", &commitment],
+    );
+    assert!(single.status.success(), "{single:?}");
+    let result: Value = serde_json::from_slice(&single.stdout).unwrap();
+    assert_eq!(
+        result["template"],
+        serde_json::to_value(&candidate).unwrap()
+    );
+    proposal.state_root = "invalid".to_owned();
+    fs::write(
+        dir.join("template.json"),
+        serde_json::to_vec(&proposal).unwrap(),
+    )
+    .unwrap();
+    let invalid_root = check_command(
+        &dir,
+        "--check-pulsehash-rocksdb",
+        &["history-db", PARENT, "1", "template.json", &commitment],
+    );
+    assert!(!invalid_root.status.success());
+    assert!(String::from_utf8_lossy(&invalid_root.stderr).contains("commitment roots"));
     let mut solved = candidate;
     solved.nonce = 1;
     assert!(job.accepts_submission(chain, &solved));

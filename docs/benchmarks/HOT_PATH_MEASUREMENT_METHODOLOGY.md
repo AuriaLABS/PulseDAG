@@ -2,7 +2,7 @@
 
 Date: **2026-04-29**
 
-This methodology extends the existing v2.2.4 baseline harnesses to cover the hot paths that matter most for optimization planning and public-testnet readiness.
+The common baseline harness captures the hot paths that matter most for optimization planning and public-testnet readiness. These are development measurements, not protocol or launch authorization.
 
 ## Guardrails
 
@@ -58,7 +58,7 @@ python3 scripts/p2p_sync_rpc_baselines.py \
 Artifacts are written under:
 
 ```text
-docs/benchmarks/artifacts/v2_2_4_<timestamp>/
+docs/benchmarks/artifacts/baseline_<timestamp>/
 ```
 
 Comparison-critical outputs:
@@ -70,7 +70,7 @@ Comparison-critical outputs:
 - `drill_command_results.json`
 - `BASELINE_REPORT.md`
 
-Use `docs/benchmarks/V2_2_4_P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE.md` for side-by-side A/B/C run reviews.
+Use `docs/benchmarks/P2P_SYNC_RPC_BASELINE_OUTPUT_TEMPLATE.md` for side-by-side A/B/C run reviews.
 
 
 ## Pre-burn-in regression thresholds (v1)

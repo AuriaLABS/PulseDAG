@@ -483,7 +483,7 @@ fn activated_monetary_v3_template_data(
     }
     if chain.contracts.config.enabled {
         return Err(PulseError::InvalidBlock(
-            "v3.0.0 monetary mining requires smart-contract execution to remain inactive"
+            "PulseDAG 1.0.0 protocol-v3 monetary mining requires smart-contract execution to remain inactive"
                 .to_string(),
         ));
     }

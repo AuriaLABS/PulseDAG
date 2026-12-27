@@ -9,7 +9,7 @@ on:
       - 'scripts/private_testnet/task31_packaged_recovery.sh'
       - 'scripts/release/package_release_artifacts.py'
       - 'scripts/release/verify_release_artifacts.py'
-      - 'scripts/v3_0_0_single_node_preflight.sh'
+      - 'scripts/v1_0_0_single_node_preflight.sh'
       - 'apps/pulsedagd/**'
       - 'apps/pulsedag-miner/**'
       - 'crates/pulsedag-core/**'
@@ -26,7 +26,7 @@ on:
       - 'scripts/private_testnet/task31_packaged_recovery.sh'
       - 'scripts/release/package_release_artifacts.py'
       - 'scripts/release/verify_release_artifacts.py'
-      - 'scripts/v3_0_0_single_node_preflight.sh'
+      - 'scripts/v1_0_0_single_node_preflight.sh'
       - 'apps/pulsedagd/**'
       - 'apps/pulsedag-miner/**'
       - 'crates/pulsedag-core/**'
@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           rm -rf dist extracted .task31-packaged-recovery
           mkdir -p dist extracted .task31-packaged-recovery
-          tag="v3.0.0-task31-candidate"
+          tag="v1.0.0-task31-candidate"
           python scripts/release/package_release_artifacts.py \
             --binary target/release/pulsedagd \
             --output-dir dist \

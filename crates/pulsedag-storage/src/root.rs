@@ -48,6 +48,8 @@ pub use native_genesis_v3::{
     NativeV3GenesisRestoreRecordV1, MAX_NATIVE_V3_GENESIS_RESTORE_RECORD_BYTES,
     NATIVE_V3_GENESIS_RESTORE_RECORD_VERSION,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use native_header_v3::pulsehash::PulseHashD8HeaderFrame;
 pub use native_header_v3::{
     NativeV3HeaderRestoreRecordV2, MAX_NATIVE_V3_HEADER_RESTORE_RECORD_BYTES,
     NATIVE_V3_HEADER_RESTORE_RECORD_VERSION,
@@ -69,7 +71,8 @@ pub use protocol_runtime_v2::{
 };
 #[cfg(feature = "pulsehash-study")]
 pub use pulsehash_history_disk::maturity::{
-    PulseHashMaturityBase, PulseHashMaturityJob, PulseHashMaturityJournal, PulseHashNonceError,
+    AuthenticatedPulseHashMaturityJournal, PulseHashMaturityBase, PulseHashMaturityJob,
+    PulseHashMaturityJournal, PulseHashNonceError,
 };
 #[cfg(feature = "pulsehash-study")]
 pub use pulsehash_history_disk::{read_pulsehash_study_history, PulseHashStudyHistoryV1};

@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "pulsedag-core"
-version = "3.0.0"
+version = "1.0.0"
 dependencies = [
  "ed25519-dalek",
  "fips204",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "pulsedag-p2p"
-version = "3.0.0"
+version = "1.0.0"
 dependencies = [
  "libp2p",
  "pulsedag-core",

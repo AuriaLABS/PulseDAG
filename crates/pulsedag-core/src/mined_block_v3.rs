@@ -36,7 +36,7 @@ pub fn prepare_monetary_v3_mined_block_state(
 ) -> Result<ChainState, PulseError> {
     if state.contracts.config.enabled {
         return Err(invalid_monetary_mined_block(
-            "v3.0.0 monetary acceptance requires smart-contract execution to remain inactive",
+            "PulseDAG 1.0.0 (protocol v3) monetary acceptance requires smart-contract execution to remain inactive",
         ));
     }
     validate_mined_block_envelope(block, state, identity)?;
@@ -119,7 +119,7 @@ where
     }
     if state.contracts.config.enabled {
         return Err(invalid_monetary_mined_block(
-            "v3.0.0 monetary acceptance requires smart-contract execution to remain inactive",
+            "PulseDAG 1.0.0 (protocol v3) monetary acceptance requires smart-contract execution to remain inactive",
         ));
     }
 

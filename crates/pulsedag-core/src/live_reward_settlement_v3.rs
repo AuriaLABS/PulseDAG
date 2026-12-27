@@ -12,7 +12,7 @@ fn invalid_live_settlement(message: impl Into<String>) -> PulseError {
     ))
 }
 
-/// Bind the frozen v3.0.0 monetary reward-finality policy to the exact mature
+/// Bind the frozen v1.0.0 release reward-finality policy for protocol v3 to the exact mature
 /// ordered-DAG prefix.
 ///
 /// This policy is intentionally distinct from the general P2P/finality metadata

@@ -136,6 +136,86 @@ pub fn build_dormant_v3_pre_nonce_template(
     })
 }
 
+/// Header-only D8 handoff for offline studies. The caller must independently
+/// validate the body, state transition and current accepted generation.
+#[cfg(feature = "pulsehash-study")]
+pub struct D8HeaderTemplate {
+    header: BlockHeaderV3,
+    selected_parent: BlockId,
+    startup_pin: Vec<u8>,
+}
+
+#[cfg(feature = "pulsehash-study")]
+impl D8HeaderTemplate {
+    /// Resolve a skeleton using local ancestry. Never trust miner-supplied
+    /// difficulty, score or selected-parent metadata.
+    pub fn prepare(
+        startup: &crate::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+        genesis: &BlockHeaderV3,
+        history: &[BlockHeaderV3],
+        mut header: BlockHeaderV3,
+        now_ns: u64,
+    ) -> Result<Self, PulseError> {
+        use crate::candidate_context_v3::preview_authenticated_pulsehash_d8_template;
+
+        if header.blue_score != 0 || header.difficulty != 0 {
+            return Err(invalid("D8 skeleton requires unset score and difficulty"));
+        }
+        let preview = preview_authenticated_pulsehash_d8_template(
+            startup, genesis, history, &header, now_ns,
+        )?;
+        header.blue_score = preview.blue_score;
+        header.difficulty = preview.expected_bits;
+        Ok(Self {
+            header,
+            selected_parent: preview.selected_parent,
+            startup_pin: startup.payload().to_vec(),
+        })
+    }
+
+    pub fn header(&self) -> &BlockHeaderV3 {
+        &self.header
+    }
+
+    pub fn selected_parent(&self) -> &BlockId {
+        &self.selected_parent
+    }
+
+    /// Recheck all branches at submission, including the selected parent.
+    /// A valid proof for a different template must never satisfy this job.
+    pub fn check_solution(
+        &self,
+        startup: &crate::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+        genesis: &BlockHeaderV3,
+        history: &[BlockHeaderV3],
+        solved: &BlockHeaderV3,
+        hash: &str,
+        now_ns: u64,
+    ) -> Result<crate::candidate_context_v3::V3CandidatePreflight, PulseError> {
+        use crate::candidate_context_v3::preflight_authenticated_pulsehash_d8_candidate;
+
+        if self.startup_pin.as_slice() != startup.payload() {
+            return Err(invalid("D8 startup pin changed"));
+        }
+        if solved.state_root.len() != 64 {
+            return Err(invalid("invalid D8 state root length"));
+        }
+        let mut expected = self.header.clone();
+        expected.nonce = solved.nonce;
+        expected.state_root.clone_from(&solved.state_root);
+        if &expected != solved {
+            return Err(invalid("D8 solution belongs to a different template"));
+        }
+        let checked = preflight_authenticated_pulsehash_d8_candidate(
+            startup, genesis, history, solved, hash, now_ns,
+        )?;
+        if checked.selected_parent != self.selected_parent {
+            return Err(invalid("D8 selected parent changed"));
+        }
+        Ok(checked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

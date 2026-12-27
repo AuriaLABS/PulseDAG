@@ -1,6 +1,6 @@
 # Public testnet operational validation criteria (T1)
 
-These retained stricter drill metrics apply on the authorized public native-v3 testnet, after T0 GO. They do not require a separate live private network. The [testnet-first launch runbook](../runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md) and #781 are authoritative for minimum pre-GO entry and independent mainnet decisions.
+These retained stricter drill metrics apply on the authorized public native-v3 testnet, after T0 GO. They do not require a separate live private network. The [testnet-first launch runbook](../runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md) and #781 are authoritative for minimum pre-GO entry and independent mainnet decisions.
 
 Scope guardrails:
 - no consensus changes,

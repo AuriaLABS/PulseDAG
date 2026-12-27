@@ -464,7 +464,7 @@ async fn post_activated_v2_mining_submit<S: RpcStateLike>(
             return rejected_response(
                 &req,
                 "protocol_mismatch",
-                "v3.0.0 monetary activation requires smart-contract execution to remain inactive",
+                "PulseDAG 1.0.0 protocol-v3 monetary activation requires smart-contract execution to remain inactive",
                 None,
             );
         }

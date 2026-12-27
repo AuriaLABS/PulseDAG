@@ -80,6 +80,6 @@ Raw benchmark transcript: `docs/benchmarks/POW_BENCHMARK_OUTPUT_2026-04-24.md`.
 - Re-run the baseline after hardware, kernel, container, or compiler upgrades.
 
 
-## Related non-PoW operator baselines (v2.2.4)
+## Related non-PoW operator baselines
 
-For p2p churn recovery, sync convergence, runtime/status responsiveness, and read-side RPC latency baselines, see `docs/benchmarks/V2_2_4_P2P_SYNC_RPC_BASELINE_METHODOLOGY.md` and `scripts/p2p-sync-rpc-baseline.sh`.
+For p2p churn recovery, sync convergence, runtime/status responsiveness, and read-side RPC latency baselines, see `docs/benchmarks/P2P_SYNC_RPC_BASELINE_METHODOLOGY.md` and `scripts/p2p-sync-rpc-baseline.sh`.

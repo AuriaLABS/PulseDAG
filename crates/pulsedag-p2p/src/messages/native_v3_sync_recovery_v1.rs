@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 
 use libp2p::PeerId;
 use pulsedag_core::{
-    block_envelope_v3::{validate_dormant_native_v3_monetary_body_preflight, BlockEnvelopeV3},
-    genesis_v3::dormant_native_genesis_envelope_v3_ns,
+    block_envelope_v3::BlockEnvelopeV3, genesis_v3::dormant_native_genesis_envelope_v3_ns,
     header_v3::BlockHeaderV3,
     native_topological_evaluation_v3::derive_dormant_native_v3_topological_evaluation,
-    pow_v3::verify_v3_header_pow,
 };
+
+use super::native_v3_candidate_staging::CandidateStaging;
 
 use super::direct_getblock_pending_v1::{
     DIRECT_GETBLOCK_REQUEST_TTL, MAX_DIRECT_GETBLOCK_INFLIGHT_GLOBAL,
@@ -120,6 +120,7 @@ struct Item {
 #[derive(Debug)]
 pub struct NativeV3SyncRecovery {
     chain_id: String,
+    staging: CandidateStaging,
     trusted_genesis_hash: String,
     trusted_genesis_timestamp_ns: u64,
     items: BTreeMap<String, Item>,
@@ -155,11 +156,30 @@ impl NativeV3SyncRecovery {
         }
         Ok(Self {
             chain_id: chain_id.to_string(),
+            staging: CandidateStaging::Historical,
             trusted_genesis_hash: trusted_genesis_hash.to_string(),
             trusted_genesis_timestamp_ns,
             items: BTreeMap::new(),
             accepted_committed_total: 0,
         })
+    }
+
+    /// Fresh offline D=8 recovery. A restart must authenticate the local pin
+    /// again; wire or persisted staging bytes cannot construct this identity.
+    #[cfg(feature = "pulsehash-study")]
+    pub fn new_d8(
+        startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+        genesis_timestamp_ns: u64,
+    ) -> Result<Self, NativeV3SyncError> {
+        let binding = startup.binding();
+        let genesis = binding
+            .genesis_hash()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut recovery = Self::new(binding.chain_id(), genesis_timestamp_ns, &genesis)?;
+        recovery.staging = CandidateStaging::authenticated_d8(startup);
+        Ok(recovery)
     }
 
     /// Untrusted tip inventories only enqueue a bounded candidate hash. They
@@ -216,19 +236,30 @@ impl NativeV3SyncRecovery {
         now: Instant,
         accepted_by_daemon: &impl Fn(&str) -> bool,
     ) -> Result<usize, NativeV3SyncError> {
-        let order = derive_dormant_native_v3_topological_evaluation(
-            &self.chain_id,
-            self.trusted_genesis_timestamp_ns,
-            &self.trusted_genesis_hash,
-            &[tip.to_owned()],
-            complete_headers,
-        )
+        let order = match &self.staging {
+            CandidateStaging::Historical => derive_dormant_native_v3_topological_evaluation(
+                &self.chain_id,
+                self.trusted_genesis_timestamp_ns,
+                &self.trusted_genesis_hash,
+                &[tip.to_owned()],
+                complete_headers,
+            )
+            .map(|order| order.ordered_reachable_headers),
+            #[cfg(feature = "pulsehash-study")]
+            CandidateStaging::D8(binding) => {
+                super::native_v3_pulsehash_d8_preflight::d8_header_order(
+                    binding,
+                    self.trusted_genesis_timestamp_ns,
+                    tip,
+                    complete_headers,
+                )
+            }
+        }
         .map_err(|_| NativeV3SyncError::InvalidHeaderDag)?;
         // Use the same sampled membership decisions for capacity and
         // insertion. Re-querying a changing store could undercount and
         // partially enqueue a DAG before reporting QueueFull.
         let pending: Vec<_> = order
-            .ordered_reachable_headers
             .iter()
             .filter(|hash| hash.as_str() != self.trusted_genesis_hash && !accepted_by_daemon(hash))
             .collect();
@@ -503,12 +534,6 @@ impl NativeV3SyncRecovery {
             let _ = self.dispatch_failed(requested_hash, actual_peer, now);
             return Err(NativeV3SyncError::InvalidCandidate);
         }
-        if validate_dormant_native_v3_monetary_body_preflight(&envelope, &self.chain_id).is_err()
-            || verify_v3_header_pow(&envelope.header, &self.chain_id).is_err()
-        {
-            let _ = self.dispatch_failed(requested_hash, actual_peer, now);
-            return Err(NativeV3SyncError::InvalidCandidate);
-        }
         let bytes = match serde_json::to_vec(&envelope) {
             Ok(raw) => raw.len(),
             Err(_) => {
@@ -520,7 +545,13 @@ impl NativeV3SyncRecovery {
             let _ = self.dispatch_failed(requested_hash, actual_peer, now);
             return Err(NativeV3SyncError::StagingFull);
         }
-        // Authenticate the complete referenced parent set before any cache
+        // Reject oversized typed bodies before witness/proof work. The
+        // decoder independently enforces the same allocation cap on wire bytes.
+        if self.staging.validate(&envelope, &self.chain_id).is_err() {
+            let _ = self.dispatch_failed(requested_hash, actual_peer, now);
+            return Err(NativeV3SyncError::InvalidCandidate);
+        }
+        // Validate the complete referenced parent set before any cache
         // mutation. Never let a malicious candidate allocate beyond the
         // bounded queue, even if a victim would otherwise be evicted.
         let new_parents = envelope
