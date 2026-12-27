@@ -17,7 +17,9 @@ use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
 use serde_json::json;
 
 const STORE: &str = "pulsehash-d8-maturity-study-v2.rocksdb";
+const SEALED_STORE: &str = "pulsehash-d8-maturity-authenticated-study-v1.rocksdb";
 const OPENING: u64 = 7_200;
+const STARTUP_PIN_KEY: &str = "startup/pin";
 const MAX_BODY_BYTES: usize = 64 * 1024;
 type Rows = BTreeMap<String, Vec<u8>>;
 
@@ -27,18 +29,27 @@ fn message(error: impl std::fmt::Display) -> String {
 
 // One complete live view includes both the regular and coinbase outputs.
 // No independent in-memory counter is used to calculate supply.
-fn record(view: &FirstMaturity<'_>, generation: u64) -> Result<Vec<u8>, String> {
+fn record(
+    view: &FirstMaturity<'_>,
+    generation: u64,
+    startup_pin: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     let edge = view.boundary();
     let coins: Vec<_> = view.coins().values().collect();
-    serde_json::to_vec(&json!({
+    let mut value = json!({
         "schema": "pulsehash-d8-maturity-study-v2",
         "commitments": view.commitments(generation),
         "generation": generation,
         "score": edge.score, "tip": edge.tip, "height": edge.height,
         "root": edge.root, "balance": edge.balance, "issued": edge.issued,
         "fees": edge.fees, "reserved": edge.reserved, "coins": coins
-    }))
-    .map_err(message)
+    });
+    if let Some(pin) = startup_pin {
+        // Seal every committed view, not just a removable metadata key.
+        value["schema"] = json!("pulsehash-d8-maturity-authenticated-study-v1");
+        value["startup_pin"] = json!(hex::encode(pin));
+    }
+    serde_json::to_vec(&value).map_err(message)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,14 +69,21 @@ struct State<'a> {
 
 impl<'a> State<'a> {
     fn new(view: FirstMaturity<'a>) -> Result<Self, String> {
+        Self::new_with_pin(view, None)
+    }
+
+    fn new_with_pin(view: FirstMaturity<'a>, pin: Option<&[u8]>) -> Result<Self, String> {
         if view.boundary().score != OPENING || !view.coins().is_empty() {
             return Err("expected the verified view immediately before maturity".into());
         }
-        let bytes = record(&view, 1)?;
-        let rows = Rows::from([
+        let bytes = record(&view, 1, pin)?;
+        let mut rows = Rows::from([
             ("head".into(), bytes.clone()),
             (format!("journal/{OPENING}"), bytes),
         ]);
+        if let Some(pin) = pin {
+            rows.insert(STARTUP_PIN_KEY.into(), pin.to_vec());
+        }
         Ok(Self {
             view,
             opening: None,
@@ -75,10 +93,21 @@ impl<'a> State<'a> {
         })
     }
 
+    fn new_authenticated(
+        view: FirstMaturity<'a>,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<Self, String> {
+        let state = Self::new_with_pin(view, Some(startup.payload()))?;
+        // Authenticate before creating or opening a durable database.
+        state.base().require_sealed_startup(startup)?;
+        Ok(state)
+    }
+
     fn base(&self) -> PulseHashMaturityBase {
         PulseHashMaturityBase {
             boundary: self.view.boundary().clone(),
             commitments: self.view.commitments(self.generation),
+            startup_pin: self.rows.get(STARTUP_PIN_KEY).cloned(),
         }
     }
 
@@ -108,7 +137,11 @@ impl<'a> State<'a> {
             .generation
             .checked_add(1)
             .ok_or("generation overflow")?;
-        let bytes = record(&next, generation)?;
+        let bytes = record(
+            &next,
+            generation,
+            self.rows.get(STARTUP_PIN_KEY).map(Vec::as_slice),
+        )?;
         if step == Step::ReplaceTerminal {
             self.rows.remove(&format!("body/{}", prior.tip));
             self.rows.remove(&format!("member/{}", prior.tip));
@@ -165,7 +198,11 @@ impl<'a> State<'a> {
             .generation
             .checked_add(1)
             .ok_or("generation overflow")?;
-        let records = [record(&release, generation)?, record(&next, generation)?];
+        let pin = self.rows.get(STARTUP_PIN_KEY).map(Vec::as_slice);
+        let records = [
+            record(&release, generation, pin)?,
+            record(&next, generation, pin)?,
+        ];
         // No fallible preparation remains. Both positions belong to the same
         // synchronous batch and share a single publication generation.
         for (key, old) in [("displaced_release", old_first), ("displaced", old_second)] {
@@ -231,6 +268,9 @@ impl<'a> State<'a> {
 pub struct PulseHashMaturityBase {
     boundary: Boundary,
     commitments: ReplayCommitments,
+    // None is reserved for the historical isolated study. A sealed base must
+    // also compare the exact authenticated startup configuration.
+    startup_pin: Option<Vec<u8>>,
 }
 
 impl PulseHashMaturityBase {
@@ -250,7 +290,19 @@ impl PulseHashMaturityBase {
         {
             return Err("maturity startup identity differs from audited replay".to_owned());
         }
+        if let Some(pin) = &self.startup_pin {
+            if pin.as_slice() != startup.payload() {
+                return Err("maturity startup pin differs from durable configuration".into());
+            }
+        }
         Ok(())
+    }
+
+    fn require_sealed_startup(&self, startup: &AuthenticatedD8Startup<'_>) -> Result<(), String> {
+        if self.startup_pin.is_none() {
+            return Err("missing authenticated maturity startup pin".into());
+        }
+        self.require_startup(startup)
     }
 }
 
@@ -349,12 +401,15 @@ pub struct PulseHashMaturityJournal<'a> {
 impl<'a> PulseHashMaturityJournal<'a> {
     /// Start in a new directory only. Never initialize over an existing store.
     pub fn create(path: &Path, opening: FirstMaturity<'a>) -> Result<Self, String> {
-        let state = State::new(opening)?;
+        Self::create_from_state(path, STORE, State::new(opening)?)
+    }
+
+    fn create_from_state(path: &Path, store: &str, state: State<'a>) -> Result<Self, String> {
         fs::create_dir(path).map_err(message)?;
         let mut options = Options::default();
         options.create_if_missing(true);
         options.set_error_if_exists(true);
-        let db = DB::open(&options, path.join(STORE)).map_err(message)?;
+        let db = DB::open(&options, path.join(store)).map_err(message)?;
         state.persist(&db)?;
         Ok(Self {
             db,
@@ -370,10 +425,18 @@ impl<'a> PulseHashMaturityJournal<'a> {
         opening: FirstMaturity<'a>,
         suffix: &[BlockEnvelopeV3],
     ) -> Result<Self, String> {
+        Self::recover_from_state(path, STORE, State::new(opening)?, suffix)
+    }
+
+    fn recover_from_state(
+        path: &Path,
+        store: &str,
+        mut state: State<'a>,
+        suffix: &[BlockEnvelopeV3],
+    ) -> Result<Self, String> {
         if suffix.len() > 4 {
             return Err("maturity suffix exceeds the study limit".into());
         }
-        let mut state = State::new(opening)?;
         let (initial, replacement) = suffix.split_at(suffix.len().min(2));
         for block in initial {
             state.advance(Step::Extend, block, encode(block)?)?;
@@ -384,7 +447,11 @@ impl<'a> PulseHashMaturityJournal<'a> {
             [first, second] => state.replace_pair(first, second)?,
             _ => unreachable!("suffix size checked above"),
         }
-        let db = DB::open(&Options::default(), path.join(STORE)).map_err(message)?;
+        let database_path = path.join(store);
+        if !database_path.is_dir() {
+            return Err("maturity journal namespace missing".into());
+        }
+        let db = DB::open(&Options::default(), database_path).map_err(message)?;
         state.audit(&db)?;
         Ok(Self {
             db,
@@ -620,6 +687,98 @@ impl<'a> PulseHashMaturityJournal<'a> {
         let receipt = transition.next.view.boundary().clone();
         *published = Some(transition.next);
         Ok(receipt)
+    }
+}
+
+/// Opt-in, pin-sealed writer for the isolated two-position D=8 journal.
+/// Separate namespace, record schema and full audited pin prevent legacy
+/// recovery of this format. No method exposes the inner journal, bypasses
+/// the writer lock or registers a route.
+/// The evaluator is still the bounded first-maturity study, not general GD-08.
+/// This boundary accepts full solved bodies only; do not attach the existing
+/// retained-nonce RPC until its job protocol binds the complete startup pin.
+pub struct AuthenticatedPulseHashMaturityJournal<'a> {
+    journal: PulseHashMaturityJournal<'a>,
+}
+
+impl<'a> AuthenticatedPulseHashMaturityJournal<'a> {
+    pub fn create(
+        path: &Path,
+        opening: FirstMaturity<'a>,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<Self, String> {
+        let state = State::new_authenticated(opening, startup)?;
+        let journal = PulseHashMaturityJournal::create_from_state(path, SEALED_STORE, state)?;
+        Ok(Self { journal })
+    }
+
+    pub fn recover(
+        path: &Path,
+        opening: FirstMaturity<'a>,
+        suffix: &[BlockEnvelopeV3],
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<Self, String> {
+        let state = State::new_authenticated(opening, startup)?;
+        // The entire expected row inventory, including the pin, is audited.
+        // Never import an unsealed journal or repair a missing pin on reopen.
+        let journal =
+            PulseHashMaturityJournal::recover_from_state(path, SEALED_STORE, state, suffix)?;
+        Ok(Self { journal })
+    }
+
+    pub fn accepted_base(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+    ) -> Result<PulseHashMaturityBase, String> {
+        self.journal.with_audit(|state| {
+            let base = state.base();
+            base.require_sealed_startup(startup)?;
+            Ok(base)
+        })
+    }
+
+    pub fn submit(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        base: &PulseHashMaturityBase,
+        block: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
+        self.commit(startup, base, |state| {
+            state.advance(Step::Extend, block, encode(block)?)
+        })
+    }
+
+    pub fn replace_terminal(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        base: &PulseHashMaturityBase,
+        sibling: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
+        self.commit(startup, base, |state| {
+            state.advance(Step::ReplaceTerminal, sibling, encode(sibling)?)
+        })
+    }
+
+    pub fn replace_pair(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        base: &PulseHashMaturityBase,
+        first: &BlockEnvelopeV3,
+        second: &BlockEnvelopeV3,
+    ) -> Result<Boundary, String> {
+        self.commit(startup, base, |state| state.replace_pair(first, second))
+    }
+
+    fn commit(
+        &self,
+        startup: &AuthenticatedD8Startup<'_>,
+        base: &PulseHashMaturityBase,
+        prepare: impl FnOnce(&mut State<'a>) -> Result<(), String>,
+    ) -> Result<Boundary, String> {
+        self.journal.commit(base, |state| {
+            state.base().require_sealed_startup(startup)?;
+            prepare(state)
+        })
     }
 }
 

@@ -4,6 +4,7 @@ use pulsedag_core::{
     native_gd08_hybrid_ordinary_trial_v3::{
         pulsehash::start_first_maturity_study, DormantGd08OrdinaryHypothesisV3,
     },
+    pulsehash_startup_study::D8StartupPin,
     ChainBindingV3,
 };
 use serde_json::Value;
@@ -13,6 +14,7 @@ pub(super) const BEFORE_BATCH: i32 = 86;
 pub(super) const AFTER_SYNC: i32 = 87;
 const CHILD_STAGE: &str = "PULSEDAG_MATURITY_CHILD_STAGE";
 const CHILD_INDEX: &str = "PULSEDAG_MATURITY_CHILD_INDEX";
+const CHILD_SEALED: &str = "PULSEDAG_MATURITY_CHILD_SEALED";
 const TEST: &str =
     "pulsehash_history_disk::maturity::tests::first_mature_spend_survives_atomic_reopen";
 
@@ -31,9 +33,37 @@ fn interrupt(index: usize, stage: i32) {
         .args(["--ignored", "--exact", TEST])
         .env(CHILD_INDEX, index.to_string())
         .env(CHILD_STAGE, stage.to_string())
+        .env_remove(CHILD_SEALED)
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(stage));
+}
+
+fn sealed_pin(binding: &ChainBindingV3, ns: u64, config: [u8; 32]) -> D8StartupPin {
+    use sha2::{Digest, Sha256};
+
+    let spec = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
+    let work = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
+    D8StartupPin::new(
+        binding.clone(),
+        Sha256::digest(spec.replace("\r\n", "\n").as_bytes()).into(),
+        Sha256::digest(work.replace("\r\n", "\n").as_bytes()).into(),
+        config,
+        ns,
+    )
+    .unwrap()
+}
+
+fn authenticate_pin(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
+    use ed25519_dalek::SigningKey;
+    use pulsedag_core::{hybrid_authorization::sign_hybrid, ml_dsa_65};
+
+    let ed_seed = [73; 32];
+    let ed = SigningKey::from_bytes(&ed_seed).verifying_key().to_bytes();
+    let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+    let signature = sign_hybrid(&ed_seed, &secret, pin.payload()).unwrap();
+    pin.authenticate(pin.payload(), &ed, &pq, &signature)
+        .unwrap()
 }
 
 fn draft(block: &BlockEnvelopeV3) -> BlockEnvelopeV3 {
@@ -556,12 +586,30 @@ fn first_mature_spend_survives_atomic_reopen() {
     };
     let suffix = &blocks[7201..];
     let interrupted = Path::new(&source).with_extension("interrupted.rocks");
+    let sealed_path = Path::new(&source).with_extension("sealed-interrupted.rocks");
+    let pin = sealed_pin(&binding, ns, [3; 32]);
+    let startup = authenticate_pin(&pin);
+    let sealed_recover = |n| {
+        AuthenticatedPulseHashMaturityJournal::recover(
+            &sealed_path,
+            replay(),
+            &suffix[..n],
+            &startup,
+        )
+    };
     let recover = |n| PulseHashMaturityJournal::recover(&interrupted, replay(), &suffix[..n]);
     if let Ok(value) = std::env::var(CHILD_STAGE) {
         let stage: i32 = value.parse().unwrap();
         let index: usize = std::env::var(CHILD_INDEX).unwrap().parse().unwrap();
         assert!(matches!(stage, BEFORE_BATCH | AFTER_SYNC));
         assert!(index < suffix.len());
+        if std::env::var_os(CHILD_SEALED).is_some() {
+            let journal = sealed_recover(index).unwrap();
+            let base = journal.accepted_base(&startup).unwrap();
+            STOP.set(stage);
+            journal.submit(&startup, &base, &suffix[index]).unwrap();
+            panic!("sealed writer returned instead of terminating");
+        }
         let journal = recover(index).unwrap();
         let job = journal.prepare_job(&draft(&suffix[index])).unwrap();
         STOP.set(stage);
@@ -597,6 +645,35 @@ fn first_mature_spend_survives_atomic_reopen() {
         }
     }
     fs::remove_dir_all(&interrupted).unwrap();
+
+    // Exercise the new sealed full-body writer at both actual process-exit
+    // boundaries without removing the historical retained-nonce crash tests.
+    drop(AuthenticatedPulseHashMaturityJournal::create(&sealed_path, replay(), &startup).unwrap());
+    for index in 0..suffix.len() {
+        for stage in [BEFORE_BATCH, AFTER_SYNC] {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", TEST])
+                .env(CHILD_INDEX, index.to_string())
+                .env(CHILD_STAGE, stage.to_string())
+                .env(CHILD_SEALED, "1")
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(stage));
+            let count = index + usize::from(stage == AFTER_SYNC);
+            let other = if count == index { index + 1 } else { index };
+            assert!(sealed_recover(other).is_err());
+            let journal = sealed_recover(count).unwrap();
+            let base = journal.accepted_base(&startup).unwrap();
+            assert_eq!(edges[count]["tip"], base.boundary().tip);
+            assert_eq!(edges[count]["root"], base.boundary().root);
+            assert_eq!(
+                base.boundary().balance + base.boundary().reserved,
+                base.boundary().issued
+            );
+            assert_eq!(base.commitments().generation, count as u64 + 1);
+        }
+    }
+    fs::remove_dir_all(&sealed_path).unwrap();
 
     let opening = replay();
     let journal = PulseHashMaturityJournal::create(&path, opening).unwrap();
@@ -652,6 +729,141 @@ fn first_mature_spend_survives_atomic_reopen() {
         || PulseHashMaturityJournal::create(&path, replay()).unwrap(),
         |history| PulseHashMaturityJournal::recover(&path, replay(), history),
     );
+    check_authenticated_writer(&path, replay(), suffix, &binding, ns);
+}
+
+fn check_authenticated_writer<'a>(
+    path: &Path,
+    opening: FirstMaturity<'a>,
+    suffix: &[BlockEnvelopeV3],
+    binding: &ChainBindingV3,
+    ns: u64,
+) {
+    let pin = sealed_pin(binding, ns, [3; 32]);
+    let startup = authenticate_pin(&pin);
+    let other_pin = sealed_pin(binding, ns, [4; 32]);
+    let other = authenticate_pin(&other_pin);
+    let genesis = dormant_native_genesis_envelope_v3_ns(binding.chain_id(), ns + 1).unwrap();
+    let foreign_binding = ChainBindingV3::new(
+        binding.chain_id(),
+        hex::decode(genesis.hash).unwrap().try_into().unwrap(),
+    )
+    .unwrap();
+    let foreign_pin = sealed_pin(&foreign_binding, ns + 1, [3; 32]);
+    let foreign = authenticate_pin(&foreign_pin);
+    assert!(
+        AuthenticatedPulseHashMaturityJournal::create(path, opening.clone(), &foreign).is_err()
+    );
+    assert!(!path.exists());
+
+    let journal =
+        AuthenticatedPulseHashMaturityJournal::create(path, opening.clone(), &startup).unwrap();
+    let base = journal.accepted_base(&startup).unwrap();
+    assert!(journal.accepted_base(&other).is_err());
+    assert!(journal.submit(&other, &base, &suffix[0]).is_err());
+    assert!(journal.submit(&foreign, &base, &suffix[0]).is_err());
+    assert!(journal.replace_terminal(&other, &base, &suffix[1]).is_err());
+    assert!(journal
+        .replace_pair(&other, &base, &suffix[0], &suffix[1])
+        .is_err());
+    assert_eq!(journal.accepted_base(&startup).unwrap(), base);
+
+    // Both pins are valid, independently signed configurations of the same
+    // chain/genesis and history. Their opaque accepted bases cannot alias.
+    let other_path = path.with_extension("other-pin.rocks");
+    let other_journal =
+        AuthenticatedPulseHashMaturityJournal::create(&other_path, opening.clone(), &other)
+            .unwrap();
+    let other_base = other_journal.accepted_base(&other).unwrap();
+    assert_eq!(other_base.commitments(), base.commitments());
+    assert_eq!(other_base.boundary(), base.boundary());
+    assert_ne!(other_base, base);
+    assert!(journal
+        .submit(&startup, &other_base, &suffix[0])
+        .unwrap_err()
+        .contains("stale"));
+    drop(other_journal);
+    fs::remove_dir_all(other_path).unwrap();
+
+    journal.submit(&startup, &base, &suffix[0]).unwrap();
+    let release = journal.accepted_base(&startup).unwrap();
+    let mut invalid = suffix[1].clone();
+    invalid.transactions[1].fee += 1;
+    assert!(journal.submit(&startup, &release, &invalid).is_err());
+    assert_eq!(journal.accepted_base(&startup).unwrap(), release);
+    let receipt = thread::scope(|scope| {
+        let a = scope.spawn(|| journal.submit(&startup, &release, &suffix[1]));
+        let b = scope.spawn(|| journal.submit(&startup, &release, &suffix[1]));
+        match (a.join().unwrap(), b.join().unwrap()) {
+            (Ok(edge), Err(e)) | (Err(e), Ok(edge)) => {
+                assert!(e.contains("stale"));
+                edge
+            }
+            result => panic!("expected exactly one sealed receipt, got {result:?}"),
+        }
+    });
+    let prior = journal.accepted_base(&startup).unwrap();
+    assert_eq!(prior.boundary(), &receipt);
+    assert_eq!(
+        journal.journal.db.get(STARTUP_PIN_KEY).unwrap().unwrap(),
+        pin.payload()
+    );
+    drop(journal);
+
+    assert!(PulseHashMaturityJournal::recover(path, opening.clone(), suffix).is_err());
+    assert!(
+        AuthenticatedPulseHashMaturityJournal::recover(path, opening.clone(), suffix, &other)
+            .is_err()
+    );
+    let journal =
+        AuthenticatedPulseHashMaturityJournal::recover(path, opening.clone(), suffix, &startup)
+            .unwrap();
+    assert_eq!(journal.accepted_base(&startup).unwrap(), prior);
+
+    let pins: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/pulsehash_v1_1_maturity_siblings_d8.json"
+    ))
+    .unwrap();
+    let mut lower = suffix[1].clone();
+    lower.transactions.truncate(1);
+    lower.header.merkle_root = pins["merkle_root"].as_str().unwrap().into();
+    lower.header.state_root = pins["lower"]["state_root"].as_str().unwrap().into();
+    lower.header.nonce = pins["lower"]["nonce"].as_u64().unwrap();
+    lower.hash = pins["lower"]["hash"].as_str().unwrap().into();
+    assert!(journal.replace_terminal(&other, &prior, &lower).is_err());
+    assert_eq!(journal.accepted_base(&startup).unwrap(), prior);
+    let edge = journal.replace_terminal(&startup, &prior, &lower).unwrap();
+    assert_eq!(edge.tip, lower.hash);
+    assert_eq!(edge.root, lower.header.state_root);
+    assert_eq!(edge.balance + edge.reserved, edge.issued);
+    assert_eq!(edge.fees, 0);
+    drop(journal);
+
+    let history = [suffix[0].clone(), suffix[1].clone(), lower];
+    let journal =
+        AuthenticatedPulseHashMaturityJournal::recover(path, opening.clone(), &history, &startup)
+            .unwrap();
+    assert_eq!(journal.accepted_base(&startup).unwrap().boundary(), &edge);
+    journal.journal.db.delete(STARTUP_PIN_KEY).unwrap();
+    assert!(journal.accepted_base(&startup).is_err());
+    assert!(journal.accepted_base(&startup).is_err());
+    drop(journal);
+    assert!(AuthenticatedPulseHashMaturityJournal::recover(
+        path,
+        opening.clone(),
+        &history,
+        &startup
+    )
+    .is_err());
+    // Deleting just the independent pin and renaming the database must
+    // not turn sealed records into the historical unsealed format.
+    fs::rename(path.join(SEALED_STORE), path.join(STORE)).unwrap();
+    assert!(PulseHashMaturityJournal::recover(path, opening.clone(), &history).is_err());
+    // An unsealed historical store cannot be adopted by a sealed recovery.
+    fs::remove_dir_all(path).unwrap();
+    drop(PulseHashMaturityJournal::create(path, opening.clone()).unwrap());
+    assert!(AuthenticatedPulseHashMaturityJournal::recover(path, opening, &[], &startup).is_err());
+    fs::remove_dir_all(path).unwrap();
 }
 
 fn check_terminal_switches<'a>(
@@ -970,5 +1182,58 @@ fn two_position_replacement() {
         drop(journal);
         assert!(restore(&history).is_err());
         fs::remove_dir_all(&path).unwrap();
+
+        // The sealed path must also support a genuinely winning two-body
+        // replacement, preserving the pin in both rewritten journal rows.
+        if fee == 1 {
+            let pin = sealed_pin(&binding, ns, [3; 32]);
+            let startup = authenticate_pin(&pin);
+            let other_pin = sealed_pin(&binding, ns, [4; 32]);
+            let other = authenticate_pin(&other_pin);
+            let sealed =
+                AuthenticatedPulseHashMaturityJournal::create(&path, opening.clone(), &startup)
+                    .unwrap();
+            let base = sealed.accepted_base(&startup).unwrap();
+            sealed.submit(&startup, &base, &history[0]).unwrap();
+            let base = sealed.accepted_base(&startup).unwrap();
+            sealed.submit(&startup, &base, &history[1]).unwrap();
+            let base = sealed.accepted_base(&startup).unwrap();
+            assert!(sealed
+                .replace_pair(&other, &base, &history[2], &history[3])
+                .is_err());
+            assert_eq!(sealed.accepted_base(&startup).unwrap(), base);
+            let receipt = sealed
+                .replace_pair(&startup, &base, &history[2], &history[3])
+                .unwrap();
+            assert_eq!(receipt, edge);
+            for score in [OPENING, OPENING + 1, OPENING + 2] {
+                let key = format!("journal/{score}");
+                let row: Value =
+                    serde_json::from_slice(&sealed.journal.db.get(key).unwrap().unwrap()).unwrap();
+                assert_eq!(
+                    row["schema"],
+                    "pulsehash-d8-maturity-authenticated-study-v1"
+                );
+                assert_eq!(row["startup_pin"], hex::encode(pin.payload()));
+            }
+            drop(sealed);
+            assert!(AuthenticatedPulseHashMaturityJournal::recover(
+                &path,
+                opening.clone(),
+                &history[..2],
+                &startup,
+            )
+            .is_err());
+            let sealed = AuthenticatedPulseHashMaturityJournal::recover(
+                &path,
+                opening.clone(),
+                &history,
+                &startup,
+            )
+            .unwrap();
+            assert_eq!(sealed.accepted_base(&startup).unwrap().boundary(), &receipt);
+            drop(sealed);
+            fs::remove_dir_all(&path).unwrap();
+        }
     }
 }
