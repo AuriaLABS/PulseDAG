@@ -149,12 +149,12 @@ fn rewards_release_after_spends_and_carry_their_fees() {
         position.skipped,
         [(spend.txid.clone(), Gd08SkipV3::UnavailableInput)]
     );
-    assert_eq!(position.released, [first.outpoint.clone()]);
+    assert_eq!(position.released, std::slice::from_ref(&first.outpoint));
     assert_eq!((position.fees, ledger.totals().fees), (0, 0));
 
     let paying = block(&binding, &[past[4]], &alice, 0, vec![spend.clone()]);
     let (mut ledger, position) = place(&line.ledgers[4], &paying, Selected, &past).unwrap();
-    assert_eq!(position.accepted, [spend.txid.clone()]);
+    assert_eq!(position.accepted, std::slice::from_ref(&spend.txid));
     assert_eq!((position.score, position.fees), (Some(5), 1));
     assert_eq!(position.subsidy, issue(5));
     assert_eq!(ledger.totals().balance, issue(1) - 1 + issue(2));
@@ -201,7 +201,7 @@ fn red_blocks_are_checked_but_never_settle() {
     );
     // The parallel eligible copy still settles, and is paid once.
     let (after_blue, position) = place(&after_red, &blue, MergeBlue, &past).unwrap();
-    assert_eq!(position.accepted, [spend.txid.clone()]);
+    assert_eq!(position.accepted, std::slice::from_ref(&spend.txid));
     assert_eq!(after_blue.totals().fees, 1);
     assert_eq!(after_blue.totals().score, 5);
 
@@ -331,7 +331,7 @@ fn incremental_ledgers_equal_full_replay_across_a_reorganization() {
         assert!(same(&full, &sealed));
         assert_eq!(positions.len(), 7);
         let paid: Vec<_> = positions.iter().flat_map(|p| p.accepted.clone()).collect();
-        assert_eq!(paid, [winner.txid.clone()]);
+        assert_eq!(paid, std::slice::from_ref(&winner.txid));
         outcomes.push((full.state_root().unwrap(), full.totals()));
         bodies.remove(&side.hash);
         rejected(

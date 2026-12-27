@@ -335,9 +335,18 @@ jobs:
               "#[cfg(test)]\nmod tests {"
           )
           assert frame_tests and "inspect_dormant_native_hybrid_witness_root_v3" not in frame_production
+          # Production-shaped D9 authority (#1601), still without a runtime caller:
+          # the hybrid UTXO spend workflow pins every consumer of this module.
+          authorization = core / "spend_authorization_v3.rs"
+          authorization_tests = authorization.with_suffix("") / "tests.rs"
+          assert '#[cfg(test)]\n#[path = "spend_authorization_v3/tests.rs"]\n' in authorization.read_text()
+          # GD-08 ledger (#1466): same pinned, runtime-free scope as the authority.
+          ledger = core / "gd08_ledger_v3.rs"
+          ledger_tests = ledger.with_suffix("") / "tests.rs"
+          assert '#[cfg(test)]\n#[path = "gd08_ledger_v3/tests.rs"]\n' in ledger.read_text()
           for symbol, trial_users in (
-              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test}),
-              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging}),
+              ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test, authorization_tests, ledger_tests}),
+              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging, authorization}),
           ):
               if symbol == "inspect_dormant_native_hybrid_witness_root_v3":
                   header = Path("crates/pulsedag-storage/src/native_header_v3/pulsehash.rs")
@@ -354,6 +363,7 @@ jobs:
               } | trial_users, "hybrid witness candidate must have no live consumers"
           gd08_consumers = consumers("native_gd08_order_kernel_v3")
           allowed_gd08_consumers = {
+              ledger, ledger_tests,
               mixed,
               Path("crates/pulsedag-core/src/lib.rs"),
               Path("crates/pulsedag-core/tests/native_gd08_order_kernel_v3.rs"),
@@ -412,7 +422,7 @@ jobs:
               assert '#[cfg(feature = "pulsehash-study")]\npub(crate) fn replay_pulsehash_d8(' in hybrid_trial_tests.read_text(encoding="utf-8")
               assert '#[cfg(feature = "pulsehash-study")]\nfn check_recovered_gd08(' in exchange.read_text(encoding="utf-8")
               assert consumers("replay_pulsehash_d8") == {hybrid_trial, hybrid_trial_tests, exchange}
-              allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests, exchange, race}
+              allowed_hybrid = {Path("crates/pulsedag-core/src/lib.rs"), hybrid_trial, hybrid_trial_tests, exchange, race, ledger}
               storage = Path("crates/pulsedag-storage/src")
               journal = storage / "pulsehash_history_disk/maturity.rs"
               journal_test = journal.with_suffix("") / "tests.rs"
