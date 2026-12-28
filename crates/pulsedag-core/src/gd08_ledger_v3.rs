@@ -14,6 +14,7 @@
 //! The caller still owes:
 //!
 //! - PoW, difficulty, ancestry, GHOSTDAG coloring and the GD-08 order and roles;
+//! - that every merged block was already accepted in its own view;
 //! - [`Gd08LedgerV3::require_state_root`] on each block evaluated as a tip;
 //! - persistence, generations and the writer lock (rule 6).
 //!
@@ -32,7 +33,7 @@ use crate::{
         economic_maturity_reached, subsidy_atoms_for_score, total_supply_atoms_for_score,
         MonetaryCadenceSegment, MonetaryV3Error, PRODUCTION_CADENCE_V3,
     },
-    native_gd08_hybrid_ordinary_trial_v3::{live_root, strict_pasts},
+    native_gd08_hybrid_ordinary_trial_v3::live_root,
     native_gd08_order_kernel_v3::{DormantGd08OrderPreview, DormantGd08Role},
     reward_settlement_v3::settlement_outpoint_v3,
     spend_authorization_v3::{SpendApplicationV3, SpendProvenanceV3},
@@ -89,7 +90,8 @@ pub struct Gd08TotalsV3 {
 pub enum Gd08SkipV3 {
     /// The spend is valid but sits in a red block.
     RedPolicy,
-    /// An input was already consumed, is not mature, or its parent did not settle.
+    /// An input was already consumed, is not mature, or its parent did not settle; or
+    /// the spend needs a reward that is worth something else, or nothing, in this order.
     UnavailableInput,
 }
 
@@ -181,9 +183,14 @@ impl<'a> Gd08LedgerV3<'a> {
         }
 
         // Rule 2: the complete body, red and losing spends included, before accounting.
-        let body = self
-            .provenance
-            .authorize_body(envelope, next.in_past, BODY_BUDGET)?;
+        // This order is a spine block's own view, but not a merged block's.
+        let body = if next.role == DormantGd08Role::Selected {
+            self.provenance
+                .authorize_body(envelope, next.in_past, BODY_BUDGET)?
+        } else {
+            self.provenance
+                .authorize_merged_body(envelope, next.in_past, BODY_BUDGET)?
+        };
         let claim = body.claim().ok_or_else(|| reject("missing reward claim"))?;
         let eligible = next.role != DormantGd08Role::MergeRed;
         let mut position = Gd08PositionV3 {
@@ -215,6 +222,13 @@ impl<'a> Gd08LedgerV3<'a> {
             }
         }
 
+        let mut coin = Utxo {
+            outpoint: settlement_outpoint_v3(self.binding.chain_id(), hash, &claim.txid),
+            address: claim.outputs[0].address.clone(),
+            amount: 0,
+            coinbase: true,
+            height: envelope.header.height,
+        };
         if eligible {
             let score = add(self.totals.score, 1)?;
             position.score = Some(score);
@@ -227,19 +241,13 @@ impl<'a> Gd08LedgerV3<'a> {
             // Rule 4: reserve subsidy and fees for this claim.
             let reward = add(position.subsidy, position.fees)?;
             self.totals.reserved = add(self.totals.reserved, reward)?;
+            coin.amount = reward;
             if reward > 0 {
-                let coin = Utxo {
-                    outpoint: settlement_outpoint_v3(self.binding.chain_id(), hash, &claim.txid),
-                    address: claim.outputs[0].address.clone(),
-                    amount: reward,
-                    coinbase: true,
-                    height: envelope.header.height,
-                };
-                self.provenance.record_reward(&coin, hash)?;
-                self.pending.push_back((score, coin));
+                self.pending.push_back((score, coin.clone()));
             }
             self.release_mature(score, &mut position.released)?;
         }
+        self.provenance.record_reward(&coin, hash)?;
         self.check_conservation()?;
         self.placed.insert(hash.clone());
         Ok((self, position))
@@ -300,6 +308,33 @@ impl<'a> Gd08LedgerV3<'a> {
     }
 }
 
+/// Whether `target` is a strict ancestor of `id`. Derived heights only decrease along
+/// parents, so nothing at or below the target's height needs a visit.
+fn is_strict_ancestor(
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    id: &str,
+    target: &str,
+) -> bool {
+    let Some(floor) = envelopes.get(target).map(|body| body.header.height) else {
+        return false;
+    };
+    let (mut stack, mut seen) = (vec![id], BTreeSet::new());
+    while let Some(body) = stack.pop().and_then(|id| envelopes.get(id)) {
+        for parent in &body.header.parents {
+            if parent == target {
+                return true;
+            }
+            let above = envelopes
+                .get(parent)
+                .is_some_and(|body| body.header.height > floor);
+            if above && seen.insert(parent.as_str()) {
+                stack.push(parent);
+            }
+        }
+    }
+    false
+}
+
 /// Recompute the ledger of one complete, authenticated order from genesis and check
 /// its tip's root. This is the reference for every incremental or restored ledger.
 pub fn replay_gd08_ledger_v3<'a>(
@@ -332,15 +367,13 @@ pub(crate) fn replay_with_cadence<'a>(
         .last()
         .filter(|tip| Some(*tip) == order.ordered.last())
         .ok_or_else(|| reject("order does not end at its selected tip"))?;
-    let pasts = strict_pasts(envelopes, &order.ordered)?;
     let mut ledger = Gd08LedgerV3::from_genesis_with_cadence(binding, &envelopes[first], cadence)?;
     let mut positions = Vec::with_capacity(rest.len());
     for id in rest {
-        let past = &pasts[id];
         let (next, position) = ledger.apply(Gd08PlacedBlockV3 {
             envelope: &envelopes[id],
             role: order.slots[id].role,
-            in_past: &|hash| past.contains(hash),
+            in_past: &|hash| is_strict_ancestor(envelopes, id, hash),
         })?;
         ledger = next;
         positions.push(position);
