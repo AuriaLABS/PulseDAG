@@ -164,6 +164,26 @@ fn is_immature_reward_spend(
     Ok(immature)
 }
 
+/// Keep the identity of a skipped spend in the created-output history, which every
+/// checkpoint commits to, so that no later block can repeat it. Two merged siblings
+/// may both carry it.
+fn remember_skipped(
+    created: &mut BTreeSet<OutPoint>,
+    tx: &crate::types::Transaction,
+    sibling: bool,
+) -> Result<(), PulseError> {
+    for index in 0..tx.outputs.len() {
+        let fresh = created.insert(OutPoint {
+            txid: tx.txid.clone(),
+            index: u32::try_from(index).map_err(|_| invalid("output index overflow"))?,
+        });
+        if !fresh && !sibling {
+            return Err(invalid("repeated output history"));
+        }
+    }
+    Ok(())
+}
+
 /// Rebuild from the full pinned genesis; no caller-supplied balances.
 /// Outputs are diagnostics only. Reject any unsupported nonlinear history,
 /// missing input, duplicate spend, bad signature or root mismatch. A signed spend of an
@@ -313,6 +333,7 @@ fn apply_linear_trial_block(
             replay.report.monetary_score,
             cadence,
         )? {
+            remember_skipped(&mut replay.created, tx, false)?;
             continue;
         }
         apply_verified_transfer(
@@ -818,15 +839,18 @@ fn reconcile_verified_siblings(
                         || (!opening.state.utxos.contains_key(&input.previous_output)
                             && losing_txids.contains(&input.previous_output.txid))
                 })
-                || is_immature_reward_spend(
-                    &opening.state,
-                    &opening.pending,
-                    tx,
-                    chain_id,
-                    score.saturating_sub(1),
-                    cadence,
-                )?
             {
+                losing_txids.insert(tx.txid.clone());
+                skipped.push((hash.clone(), tx.txid.clone()));
+            } else if is_immature_reward_spend(
+                &opening.state,
+                &opening.pending,
+                tx,
+                chain_id,
+                score.saturating_sub(1),
+                cadence,
+            )? {
+                remember_skipped(&mut opening.created, tx, true)?;
                 losing_txids.insert(tx.txid.clone());
                 skipped.push((hash.clone(), tx.txid.clone()));
             } else {
@@ -869,6 +893,7 @@ fn reconcile_verified_siblings(
             schedule.final_economic_score.saturating_sub(1),
             cadence,
         )? {
+            remember_skipped(&mut opening.created, tx, false)?;
             skipped.push((candidate.clone(), tx.txid.clone()));
             continue;
         }
@@ -3187,6 +3212,22 @@ mod tests {
                     report.pending_reward_atoms,
                     subsidy_atoms_for_score(2, &CADENCE).unwrap()
                 );
+                // The input is live one block later, but its identity is used up.
+                let repeat = mine(&early.hash, 3, &owner, empty.clone(), vec![tx.clone()]);
+                let mut corpus = corpus.clone();
+                corpus.insert(repeat.hash.clone(), repeat.clone());
+                let repeated = inspect_dormant_native_linear_monetary_trial(
+                    CHAIN,
+                    NS,
+                    &g,
+                    &repeat.hash,
+                    &corpus,
+                    &CADENCE,
+                );
+                assert!(repeated
+                    .unwrap_err()
+                    .to_string()
+                    .contains("repeated output history"));
             }
         }
 
