@@ -6,7 +6,7 @@ use crate::{
     },
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     ghostdag_index_v3::tests::{random_parents, Rng},
-    native_gd08_order_kernel_v3::{order_from_evaluation, DormantGd08Role},
+    native_gd08_order_kernel_v3::order_from_evaluation,
     native_ghostdag_policy_candidate_v3::{scaled_work, score_ordered},
     reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
     spend_authorization_v3::tests::{key, spend_for, tamper, Key},
@@ -16,7 +16,7 @@ use crate::{
 const NS: u64 = 1_800_000_000_000_000_001;
 const K: usize = 3;
 
-fn setup() -> (BlockEnvelopeV3, ChainBindingV3, CpuProfile) {
+pub(crate) fn setup() -> (BlockEnvelopeV3, ChainBindingV3, CpuProfile) {
     let chain = "ac".repeat(32);
     let genesis = dormant_native_genesis_envelope_v3_ns(&chain, NS).unwrap();
     let hash = hex::decode(&genesis.hash).unwrap().try_into().unwrap();
@@ -24,7 +24,7 @@ fn setup() -> (BlockEnvelopeV3, ChainBindingV3, CpuProfile) {
     (genesis, ChainBindingV3::new(chain, hash).unwrap(), profile)
 }
 
-fn open<'a>(
+pub(crate) fn open<'a>(
     binding: &'a ChainBindingV3,
     profile: &'a CpuProfile,
     genesis: &BlockEnvelopeV3,
@@ -45,7 +45,7 @@ fn seal(profile: &CpuProfile, mut block: BlockEnvelopeV3) -> BlockEnvelopeV3 {
 }
 
 /// Draft and solve, but do not accept.
-fn solved(
+pub(crate) fn solved(
     chain: &mut Gd08ChainV3<'_>,
     parents: &[&str],
     miner: &Key,
@@ -367,4 +367,176 @@ fn a_deep_reorganization_replays_to_the_same_state() {
     assert_eq!(ours.totals(), theirs.totals());
     assert_eq!(ours.state_root().unwrap(), theirs.state_root().unwrap());
     assert!(chain.index().contains(&first[depth - 1].hash));
+}
+
+/// The reward of an accepted block, if it is live at the tip.
+pub(crate) fn live_reward(chain: &Gd08ChainV3<'_>, block: &BlockEnvelopeV3) -> Option<Utxo> {
+    let outpoint = crate::reward_settlement_v3::settlement_outpoint_v3(
+        chain.binding.chain_id(),
+        &block.hash,
+        &block.transactions[0].txid,
+    );
+    chain.ledger().unwrap().live().get(&outpoint).cloned()
+}
+
+/// Random merges with a pool that is never cleaned: old, repeated and conflicting
+/// spends stay on offer. A composed block must be valid, settle all it carries, and
+/// leave out nothing that would have settled.
+#[test]
+fn composed_blocks_carry_exactly_the_spends_that_settle() {
+    let (genesis, binding, profile) = setup();
+    let alice = key(0x21);
+    let (mut carried, mut refused, mut merges) = (0, 0, 0);
+    for seed in 1..=3 {
+        let mut rng = Rng(seed * 7_919);
+        let mut chain = open(&binding, &profile, &genesis);
+        let mut ids = vec![genesis.hash.clone()];
+        let mut blocks: Vec<BlockEnvelopeV3> = Vec::new();
+        let mut offers: Vec<Transaction> = Vec::new();
+        for step in 0..30 {
+            for coin in blocks.iter().filter_map(|b| live_reward(&chain, b)) {
+                if offers.len() < 40 && rng.below(3) == 0 {
+                    offers.push(spend_for(&coin, &alice, step, &binding, &binding));
+                }
+            }
+            let parents = random_parents(chain.index(), &ids, 7, &mut rng);
+            merges += usize::from(parents.len() > 1);
+            let (mut height, mut time) = (0, 0);
+            for parent in &parents {
+                let header = chain.index().header(parent).unwrap();
+                height = height.max(header.height + 1);
+                time = time.max(header.timestamp_ns + 1 + rng.below(900_000_000) as u64);
+            }
+            let claim =
+                build_dormant_hybrid_reward_claim_v3(&alice.address, height, &binding).unwrap();
+            let before = view(&chain);
+            let draft = chain
+                .compose(parents.clone(), time, claim.clone(), &offers)
+                .unwrap();
+            assert_eq!(view(&chain), before);
+            let spends = draft.transactions[1..].to_vec();
+            carried += spends.len();
+            let left_out: Vec<_> = offers
+                .iter()
+                .filter(|offer| spends.iter().all(|tx| tx.txid != offer.txid))
+                .collect();
+            for _ in 0..left_out.len().min(3) {
+                refused += 1;
+                // Adding it either spoils the block or changes nothing but the body.
+                let mut more = draft.transactions.clone();
+                more.push(left_out[rng.below(left_out.len())].clone());
+                if let Ok(larger) = chain.draft(parents.clone(), time, more) {
+                    assert_eq!(larger.header.state_root, draft.header.state_root);
+                }
+            }
+            let block = seal(&profile, draft);
+            let accepted = chain.accept(&block).unwrap();
+            if accepted.selected {
+                let live = chain.ledger().unwrap().live();
+                for tx in &spends {
+                    assert!(!live.contains_key(&tx.inputs[0].previous_output));
+                    assert!(live.keys().any(|coin| coin.txid == tx.txid));
+                }
+            }
+            ids.push(block.hash.clone());
+            blocks.push(block);
+        }
+        check_against_replay(&chain, &ids);
+    }
+    assert!(
+        carried >= 20 && refused >= 100 && merges >= 20,
+        "{carried} {refused} {merges}"
+    );
+}
+
+/// Rule 2 forbids repeating an identity of the block's own past, settled or not. A spend
+/// that a red block carried first can therefore never settle on that chain.
+#[test]
+fn a_spend_carried_by_a_red_block_needs_a_new_identity() {
+    let (genesis, binding, profile) = setup();
+    let (alice, bob) = (key(0x21), key(0x42));
+    let mut chain = open(&binding, &profile, &genesis);
+    let mut main: Vec<BlockEnvelopeV3> = Vec::new();
+    let mut tip = genesis.hash.clone();
+    let mut grow = |chain: &mut Gd08ChainV3<'_>, tip: &mut String, n: usize| {
+        for _ in 0..n {
+            let block = solved(chain, &[tip], &alice, 500_000_000, vec![]);
+            chain.accept(&block).unwrap();
+            *tip = block.hash.clone();
+            main.push(block);
+        }
+        live_reward(chain, &main[0]).unwrap()
+    };
+    let coin = grow(&mut chain, &mut tip, 6);
+    let first = spend_for(&coin, &alice, 1, &binding, &binding);
+    let late = solved(&mut chain, &[&tip], &bob, 500_000_000, vec![first.clone()]);
+    chain.accept(&late).unwrap();
+    grow(&mut chain, &mut tip, K + 3);
+    let join = solved(&mut chain, &[&tip, &late.hash], &alice, 500_000_000, vec![]);
+    chain.accept(&join).unwrap();
+    assert_eq!(chain.tip, join.hash);
+
+    // The coin is untouched, but the identity is used up.
+    let ledger = chain.ledger().unwrap();
+    assert!(ledger.live().contains_key(&coin.outpoint));
+    assert!(ledger.contains_transaction(&first.txid));
+    let time = join.header.timestamp_ns + 1;
+    let claim =
+        |height| build_dormant_hybrid_reward_claim_v3(&alice.address, height, &binding).unwrap();
+    let height = join.header.height + 1;
+    rejected(
+        chain.draft(
+            vec![join.hash.clone()],
+            time,
+            vec![claim(height), first.clone()],
+        ),
+        "duplicate transaction identity",
+    );
+    let again = spend_for(&coin, &alice, 2, &binding, &binding);
+    let next = chain
+        .compose(
+            vec![join.hash.clone()],
+            time,
+            claim(height),
+            &[first, again.clone()],
+        )
+        .unwrap();
+    assert_eq!(next.transactions.len(), 2);
+    assert_eq!(next.transactions[1].txid, again.txid);
+    chain.accept(&seal(&profile, next)).unwrap();
+    assert!(!chain.ledger().unwrap().live().contains_key(&coin.outpoint));
+}
+
+#[test]
+fn composed_blocks_stop_at_the_body_budget() {
+    let (genesis, binding, profile) = setup();
+    let alice = key(0x21);
+    let mut chain = open(&binding, &profile, &genesis);
+    let mut tip = genesis.hash.clone();
+    let mut blocks = Vec::new();
+    let budget = DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
+    let cap = budget.max_transactions - 1;
+    while blocks.len() < cap + 8 {
+        let block = solved(&mut chain, &[&tip], &alice, 500_000_000, vec![]);
+        chain.accept(&block).unwrap();
+        tip = block.hash.clone();
+        blocks.push(block);
+    }
+    let offers: Vec<_> = blocks
+        .iter()
+        .filter_map(|block| live_reward(&chain, block))
+        .map(|coin| spend_for(&coin, &alice, 1, &binding, &binding))
+        .collect();
+    assert!(offers.len() > cap);
+    let last = &blocks.last().unwrap().header;
+    let claim =
+        build_dormant_hybrid_reward_claim_v3(&alice.address, last.height + 1, &binding).unwrap();
+    let draft = chain
+        .compose(vec![tip], last.timestamp_ns + 1, claim, &offers)
+        .unwrap();
+    assert_eq!(draft.transactions.len(), budget.max_transactions);
+    assert_eq!(
+        chain.accept(&seal(&profile, draft)).unwrap().totals.fees,
+        cap as u64
+    );
 }

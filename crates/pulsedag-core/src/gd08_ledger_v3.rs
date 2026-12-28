@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{
-    block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3},
+    block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
     errors::PulseError,
     header_v3::BlockHeaderV3,
     monetary_v3::{
@@ -38,7 +38,7 @@ use crate::{
     reward_settlement_v3::settlement_outpoint_v3,
     spend_authorization_v3::{SpendApplicationV3, SpendProvenanceV3},
     tx_v3::ChainBindingV3,
-    types::{OutPoint, Utxo},
+    types::{OutPoint, Transaction, Utxo},
 };
 
 type BlockId = String;
@@ -160,6 +160,57 @@ impl<'a> Gd08LedgerV3<'a> {
 
     pub fn live(&self) -> &BTreeMap<OutPoint, Utxo> {
         &self.live
+    }
+
+    /// Whether a block of this order already carries `txid`, settled or not. No
+    /// descendant may carry it again (rule 2).
+    pub fn contains_transaction(&self, txid: &str) -> bool {
+        self.provenance.contains(txid)
+    }
+
+    /// The body of a block whose whole past is this order: `claim` and then every
+    /// candidate that would settle in it and still fits, in the given order.
+    ///
+    /// Signatures and stable identities are not checked here: a candidate must have
+    /// been authorized before, against any state. Everything that can change with the
+    /// state is checked, so a stale candidate is left out instead of spoiling the block.
+    pub fn compose_body(
+        &self,
+        claim: Transaction,
+        candidates: &[Transaction],
+    ) -> Result<Vec<Transaction>, PulseError> {
+        let mut meter = HybridBodyMeterV3::default().charge(&claim, &BODY_BUDGET)?;
+        let mut body = vec![claim];
+        let mut spent = BTreeSet::new();
+        for tx in candidates {
+            let Ok(next) = meter.charge(tx, &BODY_BUDGET) else {
+                continue;
+            };
+            let inputs: BTreeSet<_> = tx.inputs.iter().map(|i| &i.previous_output).collect();
+            if inputs.len() != tx.inputs.len()
+                || !spent.is_disjoint(&inputs)
+                || self.contains_transaction(&tx.txid)
+                || !self.conserves(tx)
+            {
+                continue;
+            }
+            spent.extend(inputs);
+            meter = next;
+            body.push(tx.clone());
+        }
+        Ok(body)
+    }
+
+    /// Whether every input is live and together they pay the outputs and the fee.
+    fn conserves(&self, tx: &Transaction) -> bool {
+        let paid = tx.inputs.iter().try_fold(0_u64, |sum, input| {
+            sum.checked_add(self.live.get(&input.previous_output)?.amount)
+        });
+        let owed = tx
+            .outputs
+            .iter()
+            .try_fold(tx.fee, |sum, output| sum.checked_add(output.amount));
+        paid.is_some() && paid == owed
     }
 
     /// Apply the next block of the order. The ledger is consumed, so an error can never

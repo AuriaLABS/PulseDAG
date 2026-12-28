@@ -37,8 +37,8 @@
 //! pool is built. Ingress before decoding (reading wire bytes from a peer) is the
 //! caller's to bound; the decoder rejects anything above the D8 maximum length.
 //!
-//! In memory and dormant: no runtime, RPC, P2P, block template or `ChainState`
-//! consumer.
+//! In memory and dormant: no runtime, P2P or `ChainState` consumer. Only the
+//! feature-gated GD-08 mining study uses it, through `gd08_mempool_v3`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -242,6 +242,35 @@ impl DormantHybridMempoolV3 {
     ) -> Result<impl Iterator<Item = &str>, DormantHybridMempoolRejectV3> {
         self.check_epoch(epoch)?;
         Ok(self.entries.keys().map(String::as_str))
+    }
+
+    /// Held transactions, highest fee per canonical byte first and then by txid, only
+    /// for the epoch the pool was last revalidated for.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn by_fee_rate(
+        &self,
+        epoch: u64,
+    ) -> Result<Vec<&Transaction>, DormantHybridMempoolRejectV3> {
+        self.check_epoch(epoch)?;
+        let mut held: Vec<_> = self.entries.values().collect();
+        let scaled = |a: &EntryV3, b: &EntryV3| u128::from(a.tx.fee) * u128::from(b.wire_len);
+        // Stable, and the entries come in txid order.
+        held.sort_by(|a, b| scaled(b, a).cmp(&scaled(a, b)));
+        Ok(held.into_iter().map(|entry| &entry.tx).collect())
+    }
+
+    /// Drop every held transaction whose stable txid `keep` refuses.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn retain_txids(&mut self, keep: impl Fn(&str) -> bool) {
+        let dropped: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|id| !keep(id))
+            .cloned()
+            .collect();
+        for txid in dropped {
+            self.remove_entry(&txid);
+        }
     }
 
     /// wtxid of the held witness for a stable txid (diagnostic).

@@ -288,6 +288,11 @@ impl<'a> SpendProvenanceV3<'a> {
             })
     }
 
+    /// Whether any block of this order carries `txid`, settled or not.
+    pub(crate) fn contains(&self, txid: &str) -> bool {
+        self.opening_txids.contains(txid) || self.occurrences.contains_key(txid)
+    }
+
     /// Authorize the next spend of the order and record its outputs. On error the
     /// provenance is unchanged.
     pub fn authorize_spend<'t>(
