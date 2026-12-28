@@ -679,6 +679,10 @@ mod authenticated_d8_candidate_tests {
     const D8: u32 = 0x2071_c778;
 
     fn fixture() -> (D8StartupPin, BlockHeaderV3, BlockId) {
+        fixture_with_config(3)
+    }
+
+    fn fixture_with_config(config: u8) -> (D8StartupPin, BlockHeaderV3, BlockId) {
         let chain = "ac".repeat(32);
         let genesis = dormant_native_genesis_envelope_v3_ns(&chain, TIME).unwrap();
         let digest = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
@@ -687,7 +691,7 @@ mod authenticated_d8_candidate_tests {
             binding,
             digest("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
             digest("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
-            [3; 32],
+            [config; 32],
             TIME,
         )
         .unwrap();
@@ -731,6 +735,53 @@ mod authenticated_d8_candidate_tests {
         };
         header.nonce = nonce;
         header
+    }
+
+    #[test]
+    fn d8_handoff_rejects_another_valid_solution_and_pin() {
+        use crate::pre_nonce_template_v3::D8HeaderTemplate;
+
+        let (pin, genesis, root) = fixture();
+        let startup = authenticate(&pin);
+        let chain = startup.binding().chain_id();
+        let profile = CpuProfile::new(chain).unwrap();
+        let now = TIME + 250_000_000;
+        let mut draft = child(&genesis, vec![root.clone()], now, 1, 0, 0);
+        draft.state_root = "00".repeat(32);
+        let prepare = |h| D8HeaderTemplate::prepare(&startup, &genesis, &[], h, now);
+        let job = prepare(draft.clone()).unwrap();
+        assert_eq!(job.selected_parent(), &root);
+        assert_eq!(job.header().difficulty, INITIAL);
+        assert_eq!(job.header().blue_score, 1);
+        draft.difficulty = INITIAL;
+        assert!(prepare(draft.clone()).is_err());
+        draft.difficulty = 0;
+        draft.blue_score = 1;
+        assert!(prepare(draft).is_err());
+
+        let mut sealed = job.header().clone();
+        sealed.state_root = "33".repeat(32);
+        let solved = mine(&profile, sealed.clone());
+        let hash = compute_block_hash_v3(&solved, chain).unwrap();
+        let check =
+            |h: &BlockHeaderV3, id: &str| job.check_solution(&startup, &genesis, &[], h, id, now);
+        assert!(check(&solved, &hash).is_ok());
+        assert!(check(&solved, &root).is_err());
+        let unsealed = job.header();
+        let id = compute_block_hash_v3(unsealed, chain).unwrap();
+        assert!(check(unsealed, &id).is_err());
+        let (other_pin, _, _) = fixture_with_config(4);
+        let other = authenticate(&other_pin);
+        assert!(job
+            .check_solution(&other, &genesis, &[], &solved, &hash, now)
+            .is_err());
+
+        sealed.merkle_root = "44".repeat(32);
+        let swapped = mine(&profile, sealed);
+        let id = compute_block_hash_v3(&swapped, chain).unwrap();
+        let verify = preflight_authenticated_pulsehash_d8_candidate;
+        assert!(verify(&startup, &genesis, &[], &swapped, &id, now).is_ok());
+        assert!(check(&swapped, &id).is_err());
     }
 
     #[test]
@@ -796,11 +847,21 @@ mod authenticated_d8_candidate_tests {
         assert_eq!(a.expected_bits, b.expected_bits);
         assert_eq!(a.blue_score, 3);
         assert_eq!(a.expected_bits, D8);
+        let prepare = crate::pre_nonce_template_v3::D8HeaderTemplate::prepare;
+        let prior = [first.clone(), right.clone()];
+        let now = merged.timestamp_ns;
+        let job = prepare(&startup, &genesis, &prior, merged.clone(), now).unwrap();
         merged.blue_score = a.blue_score;
         merged.difficulty = a.expected_bits;
         merged.state_root = "33".repeat(32);
         let merged = mine(&profile, merged);
         let hash = compute_block_hash_v3(&merged, chain).unwrap();
+        let submit = |history: &[BlockHeaderV3]| {
+            job.check_solution(&startup, &genesis, history, &merged, &hash, now)
+        };
+        assert!(submit(&prior[..1]).is_err());
+        assert!(submit(&prior[1..]).is_err());
+        assert!(submit(&[right.clone(), first.clone()]).is_ok());
         let checked = preflight_authenticated_pulsehash_d8_candidate(
             &startup,
             &genesis,
