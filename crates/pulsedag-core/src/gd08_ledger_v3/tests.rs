@@ -244,6 +244,113 @@ fn a_parallel_blocks_reward_is_unknown_in_every_order() {
     );
 }
 
+/// A block accepted in its own view must stay mergeable when the merged order pays a
+/// reward it spends differently, or not at all. Only its spend is dropped.
+#[test]
+fn merged_spends_of_other_view_rewards_are_checked_and_skipped() {
+    let (_, binding) = genesis();
+    let (alice, bob) = (key(0x21), key(0x42));
+    let line = line(&binding, &alice, 4);
+    let past: Vec<_> = line.blocks.iter().collect();
+    let base = &line.ledgers[4];
+    let coin = reward_of(&line.blocks[1], issue(1));
+    let [paid, rival] = [1, 2].map(|nonce| spend_for(&coin, &alice, nonce, &binding, &binding));
+
+    // Side branch: `a` earns one fee, and `b` already spends that immature reward.
+    let a = block(&binding, &[past[4]], &bob, 1, vec![paid]);
+    let own = reward_of(&a, issue(5) + 1);
+    let early = spend_for(&own, &bob, 1, &binding, &binding);
+    let child = spend_for(
+        &Utxo {
+            outpoint: OutPoint {
+                txid: early.txid.clone(),
+                index: 0,
+            },
+            address: early.outputs[0].address.clone(),
+            amount: early.outputs[0].amount,
+            coinbase: false,
+            height: 6,
+        },
+        &bob,
+        1,
+        &binding,
+        &binding,
+    );
+    let see_a = [past.clone(), vec![&a]].concat();
+    let b = block(&binding, &[&a], &bob, 2, vec![early.clone(), child.clone()]);
+    let (own_a, _) = place(base, &a, Selected, &past).unwrap();
+    let (_, position) = place(&own_a, &b, Selected, &see_a).unwrap();
+    assert_eq!(position.skipped.len(), 2);
+
+    // Main branch: a rival takes the coin, so `a` loses its fee, or everything if red.
+    let main = block(&binding, &[past[4]], &alice, 3, vec![rival]);
+    let (spine, _) = place(base, &main, Selected, &past).unwrap();
+    for (role_a, role_b) in [
+        (MergeBlue, MergeBlue),
+        (MergeBlue, MergeRed),
+        (MergeRed, MergeBlue),
+        (MergeRed, MergeRed),
+    ] {
+        let (with_a, _) = place(&spine, &a, role_a, &past).unwrap();
+        let (with_b, position) = place(&with_a, &b, role_b, &see_a).unwrap();
+        assert_eq!((position.fees, position.skipped.len()), (0, 2));
+        // It stays unsettled after the reward matures here with another amount.
+        let mut late = with_a.clone();
+        let mut seen = [past.clone(), vec![&main, &a]].concat();
+        let mut tail: Vec<BlockEnvelopeV3> = Vec::new();
+        for _ in 0..4 {
+            let parents = tail.last().map_or(vec![&main, &a], |tip| vec![tip]);
+            tail.push(block(&binding, &parents, &alice, 0, vec![]));
+        }
+        for next in &tail {
+            (late, _) = place(&late, next, Selected, &seen).unwrap();
+            seen.push(next);
+        }
+        assert_eq!(late.live().contains_key(&own.outpoint), role_a == MergeBlue);
+        let (after, position) = place(&late, &b, role_b, &see_a).unwrap();
+        assert!(position.accepted.is_empty());
+        assert_eq!(
+            after.live().contains_key(&own.outpoint),
+            role_a == MergeBlue
+        );
+
+        // Nothing but the amount is excused, and a spine block gets no excuse.
+        for ed25519 in [true, false] {
+            let forged = block(&binding, &[&a], &bob, 3, vec![tamper(&early, ed25519)]);
+            rejected(
+                place(&with_a, &forged, role_b, &see_a),
+                "hybrid signature does not verify",
+            );
+        }
+        let stolen = block(
+            &binding,
+            &[&a],
+            &alice,
+            4,
+            vec![spend_for(&own, &alice, 1, &binding, &binding)],
+        );
+        assert!(place(&with_a, &stolen, role_b, &see_a).is_err());
+        rejected(
+            place(&with_a, &b, role_b, &past),
+            "unknown input provenance",
+        );
+        let reason = if role_a == MergeRed {
+            "unknown input provenance"
+        } else {
+            "input/output/fee mismatch"
+        };
+        rejected(place(&with_a, &b, Selected, &see_a), reason);
+        let (_, position) = place(
+            &with_b,
+            &block(&binding, &[&main, &b], &alice, 5, vec![]),
+            Selected,
+            &[],
+        )
+        .unwrap();
+        assert!(position.skipped.is_empty());
+    }
+}
+
 /// Extending the parent's ledger must equal a full replay on both sides of a
 /// reorganization, and a refused block must not disturb the ledger it was tried on.
 #[test]
