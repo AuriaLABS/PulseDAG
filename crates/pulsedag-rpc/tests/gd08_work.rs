@@ -1,0 +1,252 @@
+#![cfg(feature = "pulsehash-study")]
+//! Mining over the durable GD-08 history with the real CPU worker.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pulsedag_core::{
+    block_envelope_v3::BlockEnvelopeV3,
+    genesis_v3::dormant_native_genesis_envelope_v3_ns,
+    hybrid_authorization::sign_hybrid,
+    ml_dsa_65,
+    pow_v3::pulsehash_cpu_study::CpuProfile,
+    pqc::pq_address_from_commitment_v1,
+    pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
+    reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
+    types::Transaction,
+    ChainBindingV3,
+};
+use pulsedag_miner::protocol_backend::{mine_pulsehash_study_job, ProtocolNoncePartition};
+use pulsedag_rpc::pulsehash_d8_study::{
+    Gd08Work, Gd08WorkError, Gd08WorkRpc, PulseHashD8NonceSubmission as Solution,
+};
+use pulsedag_storage::Gd08JournalV3;
+
+const START: u64 = 1_800_000_000_000_000_001;
+const STEP: u64 = 500_000_000;
+
+struct Fixture {
+    genesis: BlockEnvelopeV3,
+    pin: D8StartupPin,
+    profile: CpuProfile,
+}
+
+fn fixture() -> Fixture {
+    let digest = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
+    let chain = "ac".repeat(32);
+    let genesis = dormant_native_genesis_envelope_v3_ns(&chain, START).unwrap();
+    let binding = ChainBindingV3::new(&chain, digest(&genesis.hash)).unwrap();
+    Fixture {
+        pin: D8StartupPin::new(
+            binding,
+            digest("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
+            digest("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
+            [3; 32],
+            START,
+        )
+        .unwrap(),
+        profile: CpuProfile::new(&chain).unwrap(),
+        genesis,
+    }
+}
+
+fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
+    let seed = [73; 32];
+    let ed = ed25519_dalek::SigningKey::from_bytes(&seed)
+        .verifying_key()
+        .to_bytes();
+    let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+    let signature = sign_hybrid(&seed, &secret, pin.payload()).unwrap();
+    pin.authenticate(pin.payload(), &ed, &pq, &signature)
+        .unwrap()
+}
+
+fn claim(
+    binding: &ChainBindingV3,
+    miner: u8,
+) -> impl FnMut(u64) -> Result<Vec<Transaction>, String> + '_ {
+    move |height| {
+        build_dormant_hybrid_reward_claim_v3(
+            &pq_address_from_commitment_v1(&[miner; 32]),
+            height,
+            binding,
+        )
+        .map(|claim| vec![claim])
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// What a worker does: it only sees the header.
+fn solve(profile: &CpuProfile, work: &Gd08Work, lane: u64) -> Solution {
+    let job = profile
+        .prepare(&work.header, work.header.difficulty)
+        .unwrap();
+    let partition = ProtocolNoncePartition::new(lane, 4, 4_096).unwrap();
+    Solution {
+        job_id: work.job_id.clone(),
+        nonce: mine_pulsehash_study_job(&job, partition).unwrap().unwrap(),
+    }
+}
+
+#[test]
+fn late_solutions_become_siblings_that_the_next_block_merges() {
+    let fixture = fixture();
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let journal =
+        Gd08JournalV3::create(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    let rpc = Gd08WorkRpc::new(journal, &fixture.profile);
+
+    let first = rpc.work(START + STEP, claim(binding, 1)).unwrap();
+    // The same job until the state changes, whatever the clock or the body say.
+    assert_eq!(
+        rpc.work(START + 2 * STEP, claim(binding, 9)).unwrap(),
+        first
+    );
+    assert_eq!(first.header.parents, vec![fixture.genesis.hash.clone()]);
+
+    // A peer block arrives while the worker is still hashing `first`.
+    let peer_dir = tempfile::tempdir().unwrap();
+    let peer = Gd08WorkRpc::new(
+        Gd08JournalV3::create(
+            &peer_dir.path().join("journal"),
+            &startup,
+            &fixture.profile,
+            &fixture.genesis,
+        )
+        .unwrap(),
+        &fixture.profile,
+    );
+    let theirs = peer.work(START + STEP, claim(binding, 2)).unwrap();
+    let theirs = peer.submit(&solve(&fixture.profile, &theirs, 0)).unwrap();
+    rpc.journal().accept(&theirs).unwrap();
+    let second = rpc.work(START + 2 * STEP, claim(binding, 1)).unwrap();
+    assert_eq!(second.header.parents, vec![theirs.hash.clone()]);
+
+    // The late solution is still a block, and only once.
+    let late = solve(&fixture.profile, &first, 1);
+    let ours = rpc.submit(&late).unwrap();
+    assert_eq!(rpc.submit(&late).unwrap_err(), Gd08WorkError::Stale);
+    assert_eq!(rpc.journal().base().unwrap().generation, 2);
+
+    let merge = rpc.work(START + 2 * STEP, claim(binding, 1)).unwrap();
+    let mut both = vec![ours.hash.clone(), theirs.hash.clone()];
+    both.sort_unstable();
+    assert_eq!(merge.header.parents, both);
+    let merged = rpc.submit(&solve(&fixture.profile, &merge, 0)).unwrap();
+    let base = rpc.journal().base().unwrap();
+    // Three blue blocks, three paid positions.
+    assert_eq!((&base.tip, base.totals.score), (&merged.hash, 3));
+
+    // The peer reaches the same state from the relayed blocks.
+    peer.journal().accept(&ours).unwrap();
+    peer.journal().accept(&merged).unwrap();
+    assert_eq!(peer.journal().base().unwrap(), base);
+
+    drop(rpc.into_journal());
+    let reopened =
+        Gd08JournalV3::open(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    assert_eq!(reopened.base().unwrap(), base);
+}
+
+#[test]
+fn bad_nonces_unknown_jobs_and_bad_bodies_change_nothing() {
+    let fixture = fixture();
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Gd08JournalV3::create(
+        &dir.path().join("journal"),
+        &startup,
+        &fixture.profile,
+        &fixture.genesis,
+    )
+    .unwrap();
+    let rpc = Gd08WorkRpc::new(journal, &fixture.profile);
+    let before = rpc.journal().base().unwrap();
+
+    assert!(matches!(
+        rpc.work(START + STEP, |_| Ok(Vec::new())),
+        Err(Gd08WorkError::Rejected(_))
+    ));
+    assert_eq!(
+        rpc.work(START + STEP, |_| Err("no address".into())),
+        Err(Gd08WorkError::Rejected("no address".into()))
+    );
+    let work = rpc.work(START + STEP, claim(binding, 1)).unwrap();
+    let job = fixture
+        .profile
+        .prepare(&work.header, work.header.difficulty)
+        .unwrap();
+    let bad = (0..4_096).find(|nonce| !job.meets_target(*nonce)).unwrap();
+    assert_eq!(
+        rpc.submit(&Solution {
+            job_id: work.job_id.clone(),
+            nonce: bad,
+        })
+        .unwrap_err(),
+        Gd08WorkError::InvalidProof
+    );
+    let good = solve(&fixture.profile, &work, 0);
+    assert_eq!(
+        rpc.submit(&Solution {
+            job_id: "00".repeat(32),
+            nonce: good.nonce,
+        })
+        .unwrap_err(),
+        Gd08WorkError::Stale
+    );
+    assert_eq!(rpc.journal().base().unwrap(), before);
+    // A bad nonce does not cost the worker its job.
+    rpc.submit(&good).unwrap();
+
+    // A clock behind the tip still gives valid work.
+    let behind = rpc.work(START, claim(binding, 1)).unwrap();
+    assert_eq!(behind.header.timestamp_ns, START + STEP + 1);
+    rpc.submit(&solve(&fixture.profile, &behind, 0)).unwrap();
+}
+
+#[test]
+fn concurrent_workers_lose_no_accepted_block() {
+    let fixture = fixture();
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal");
+    let journal =
+        Gd08JournalV3::create(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    let rpc = Gd08WorkRpc::new(journal, &fixture.profile);
+    let clock = AtomicU64::new(START);
+    let accepted = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for lane in 0..4 {
+            let (rpc, fixture, clock, accepted) = (&rpc, &fixture, &clock, &accepted);
+            scope.spawn(move || {
+                for _ in 0..8 {
+                    let now = clock.fetch_add(STEP, Ordering::SeqCst) + STEP;
+                    let work = rpc.work(now, claim(binding, 1 + lane as u8)).unwrap();
+                    match rpc.submit(&solve(&fixture.profile, &work, lane)) {
+                        Ok(_) => {
+                            accepted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        // Another worker solved the same job first.
+                        Err(Gd08WorkError::Stale) => {}
+                        Err(error) => panic!("{error:?}"),
+                    }
+                }
+            });
+        }
+    });
+    let now = clock.load(Ordering::SeqCst) + STEP;
+    let last = rpc.work(now, claim(binding, 1)).unwrap();
+    rpc.submit(&solve(&fixture.profile, &last, 0)).unwrap();
+    let base = rpc.journal().base().unwrap();
+    // Every accepted block is on disk and, once merged, in the selected order.
+    assert_eq!(base.generation, accepted.into_inner() + 1);
+    assert_eq!(base.totals.score, base.generation);
+    drop(rpc.into_journal());
+    let reopened =
+        Gd08JournalV3::open(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    assert_eq!(reopened.base().unwrap(), base);
+}

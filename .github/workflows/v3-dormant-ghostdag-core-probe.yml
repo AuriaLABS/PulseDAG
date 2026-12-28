@@ -15,6 +15,7 @@ on:
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
+      - crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs
       - apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs
@@ -85,6 +86,7 @@ on:
       - crates/pulsedag-rpc/src/lib.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study.rs
       - crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs
+      - crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs
       - crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs
       - apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs
       - apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs

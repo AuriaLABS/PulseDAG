@@ -58,6 +58,10 @@ jobs:
               path = f"{module.stem}/tests.rs"
               assert f'#[cfg(test)]\n#[path = "{path}"]\n' in module.read_text(encoding="utf-8")
               unit_tests.append(str(module.parent / path))
+          # The mining-work integration test plays the local block issuer.
+          work_test = Path("crates/pulsedag-rpc/tests/gd08_work.rs")
+          assert work_test.read_text(encoding="utf-8").startswith('#![cfg(feature = "pulsehash-study")]\n')
+          unit_tests.append(str(work_test))
           for symbol, alias in (
               ("validate_dormant_hybrid_reward_claim_v3", None),
               ("build_dormant_hybrid_reward_claim_v3", "reward"),
