@@ -5,6 +5,8 @@ mod fast_sync_manifest;
 mod fast_sync_network_resume;
 mod fast_sync_resume;
 mod fast_sync_transfer;
+#[cfg(feature = "pulsehash-study")]
+mod gd08_journal_v3;
 mod native_accepted_disk_v3;
 mod native_envelope_v3;
 mod native_genesis_v3;
@@ -34,6 +36,8 @@ pub use fast_sync_transfer::{
     MAX_FAST_SYNC_SNAPSHOT_CHUNK_BYTES, MAX_FAST_SYNC_SNAPSHOT_TRANSFER_BYTES,
     MIN_FAST_SYNC_SNAPSHOT_CHUNK_BYTES,
 };
+#[cfg(feature = "pulsehash-study")]
+pub use gd08_journal_v3::{Gd08BaseV3, Gd08JournalError, Gd08JournalV3};
 pub use native_accepted_disk_v3::{
     NativeV3AcceptedDiskRowV1, NativeV3AcceptedRocksDbReadOnlyV1, NativeV3AcceptedSnapshotV1,
     NativeV3IndependentJournalV1,

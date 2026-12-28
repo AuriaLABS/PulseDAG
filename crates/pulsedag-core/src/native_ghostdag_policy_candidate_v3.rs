@@ -33,7 +33,7 @@ fn invalid(reason: impl Into<String>) -> PulseError {
 pub struct CandidateWork512(pub [u64; 8]);
 
 impl CandidateWork512 {
-    fn compare(&self, other: &Self) -> Ordering {
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
         for i in (0..8).rev() {
             match self.0[i].cmp(&other.0[i]) {
                 Ordering::Equal => {}
@@ -43,7 +43,7 @@ impl CandidateWork512 {
         Ordering::Equal
     }
 
-    fn checked_add(self, other: Self) -> Result<Self, PulseError> {
+    pub(crate) fn checked_add(self, other: Self) -> Result<Self, PulseError> {
         let mut out = [0u64; 8];
         let mut carry = 0u128;
         for (i, dst) in out.iter_mut().enumerate() {
@@ -273,7 +273,7 @@ pub fn derive_dormant_native_v3_ghostdag_trial(
 }
 
 // Private scoring step shared by dormant adapters after header authentication.
-fn score_ordered(
+pub(crate) fn score_ordered(
     frozen_genesis_hash: &str,
     headers: &BTreeMap<BlockId, BlockHeaderV3>,
     ordered: Vec<BlockId>,
@@ -466,7 +466,6 @@ pub(crate) fn compare_d8_pair_work(
     left: [u32; 2],
     right: [u32; 2],
 ) -> Result<Ordering, PulseError> {
-    use pulsehash_replay::scaled_work;
     let total = |[a, b]: [u32; 2]| scaled_work(a)?.checked_add(scaled_work(b)?);
     Ok(total(left)?.compare(&total(right)?))
 }
@@ -476,6 +475,8 @@ mod pow_pulsehash_v1_fork_study;
 
 #[cfg(any(test, feature = "pulsehash-study"))]
 mod pulsehash_replay;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub(crate) use pulsehash_replay::scaled_work;
 #[cfg(feature = "pulsehash-study")]
 pub use pulsehash_replay::{
     derive_pulsehash_d8_ghostdag_study, preview_pulsehash_d8_template_study,

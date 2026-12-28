@@ -226,6 +226,34 @@ fn k32_zero_issuance_through_signed_spend() {
     }
     assert_eq!(ledger.totals().score, 7202);
 
+    // The same 7,207 blocks through the incremental chain: proofs, K=32 coloring,
+    // difficulty, order and accounting, with no replay window.
+    let mut history = crate::gd08_chain_v3::Gd08ChainV3::new(&binding, &profile, &genesis).unwrap();
+    for b in &blocks {
+        history.accept(b).unwrap();
+        let totals = history.ledger().unwrap().totals();
+        if totals.score >= 7200 {
+            let edge = &pins["edges"][(totals.score - 7200) as usize];
+            assert_eq!(edge["tip"], history.index().selected_tip());
+            assert_eq!(
+                edge["root"],
+                history.ledger().unwrap().state_root().unwrap()
+            );
+            assert_eq!(edge["issued"], totals.issued);
+            assert_eq!(edge["reserved"], totals.reserved);
+            assert_eq!(edge["balance"], totals.balance);
+            assert_eq!(edge["fees"], totals.fees);
+        }
+    }
+    let tail = history.index().order_tail(&join.hash).unwrap();
+    let reds: Vec<_> = tail
+        .iter()
+        .filter(|(_, role)| *role == DormantGd08Role::MergeRed)
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    assert_eq!(pins["red"], serde_json::to_value(&reds).unwrap());
+    assert_eq!(history.ledger().unwrap().totals().score, 7202);
+
     let mut view = start_first_maturity_study(&binding, ns, &join.hash, &bodies, ELIGIBLE).unwrap();
     // Independently validate the old-only nonces sent by the HTTP worker.
     for (block, nonce) in blocks[7205..].iter().zip([3, 5]) {

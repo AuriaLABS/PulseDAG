@@ -287,6 +287,20 @@ pub fn derive_dormant_native_gd08_order_from_ghostdag_trial(
     )
 }
 
+/// Order an already derived evaluation, as a reference for the incremental index.
+#[cfg(test)]
+pub(crate) fn order_from_evaluation(
+    chain_id: &str,
+    genesis: &str,
+    tip: &BlockId,
+    headers: &BTreeMap<BlockId, BlockHeaderV3>,
+    trial: &CandidateGhostdagEvaluation,
+) -> Result<DormantGd08OrderPreview, PulseError> {
+    let (spine, slots) = trial_slots(genesis, tip, trial)?;
+    let reachable = slots.keys().cloned().collect();
+    order_reachable(chain_id, genesis, &spine, headers, &slots, reachable)
+}
+
 type TrialSlots = (Vec<BlockId>, BTreeMap<BlockId, DormantGd08AnchorSlot>);
 
 fn trial_slots(

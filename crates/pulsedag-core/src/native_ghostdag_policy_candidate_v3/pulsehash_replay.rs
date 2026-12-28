@@ -17,7 +17,7 @@ const MAX_SETTLEMENT_PARENTS: usize = 8;
 
 // floor(2^320 / (T+1)). Starting at remainder 1, each step emits one
 // quotient bit. T >= 1, so at most 320 bits are needed before accumulation.
-pub(super) fn scaled_work(bits: u32) -> Result<CandidateWork512, PulseError> {
+pub(crate) fn scaled_work(bits: u32) -> Result<CandidateWork512, PulseError> {
     validate_v3_pow_target(bits)?;
     let mut divisor = CandidateWork512::default();
     for (i, chunk) in target_from_bits(bits).rchunks_exact(8).enumerate() {
