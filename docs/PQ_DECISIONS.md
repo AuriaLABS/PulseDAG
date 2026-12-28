@@ -71,6 +71,19 @@ view, fresh epoch, historical txid uniqueness and authorization budget. Wire-byt
 and metadata caps are not a measured heap bound. There is no live v3 ingress or
 production monetary authority yet.
 
+### Spend-authorization authority (candidate)
+
+`crates/pulsedag-core/src/spend_authorization_v3.rs` is the only caller of the raw
+hybrid spend validator. The dormant mempool index and the GD-08 replay consume its
+proof types, which cannot be built without verifying ownership, conservation, the
+stable txid and both D9 signatures. `SpendProvenanceV3::authorize_body` is the entry
+intended for the GD-08 production writer. It adds no runtime consumer.
+
+The seconds-based `types::Block` monetary adapter (`state_replay_v3`) still verifies
+Ed25519-only v2 transfers and stays rejected at startup. Do not move it to v3
+transactions: its Merkle root commits to txids, and a v3 txid excludes signatures, so
+it cannot bind hybrid witnesses. It must be retired, not migrated, before activation.
+
 ## Changing this register
 
 Record a new or changed decision in #1601 first, then update the row here in the
