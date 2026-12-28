@@ -8,8 +8,8 @@ use crate::{
     },
     ordering_v2::GHOSTDAG_V1_ORDERING_VERSION,
     protocol::{ProtocolActivationIdentity, ProtocolConsensusMode, BLOCK_HEADER_VERSION_V1},
+    reward_settlement_v3::REWARD_FINALITY_POLICY_VERSION_V3,
     state::ChainState,
-    state_replay_v3::REWARD_FINALITY_POLICY_VERSION_V3,
     tx::TRANSACTION_VERSION_V1,
 };
 

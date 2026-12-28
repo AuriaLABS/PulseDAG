@@ -38,7 +38,6 @@ pub mod header_v3;
 pub mod htlc_v1;
 pub mod hybrid_authorization;
 pub mod hybrid_mempool_v3;
-pub mod live_reward_settlement_v3;
 pub mod mempool;
 pub mod mempool_admission_v3;
 pub mod mempool_protocol;
@@ -46,12 +45,10 @@ pub mod mempool_replacement_v3;
 pub mod mempool_resource_v1;
 pub mod mempool_v3;
 pub mod mined_block_v2;
-pub mod mined_block_v3;
 pub mod mining;
 pub mod mining_protocol;
 pub mod mining_state_v2;
 pub mod mining_template_v2;
-pub mod mining_template_v3;
 pub mod mining_v2;
 pub mod ml_dsa_65;
 pub mod monetary_audit_v3;
@@ -74,10 +71,8 @@ pub mod native_v3_checkpoint_snapshot_bytes_trial;
 pub mod native_v3_envelope_trial;
 pub mod native_v3_signed_prestate_trial;
 pub mod network_block_v2;
-pub mod network_block_v3;
 pub mod network_context_v2;
 pub mod network_runtime_v2;
-pub mod network_runtime_v3;
 pub mod network_staging_v2;
 pub mod ordering;
 pub mod ordering_v2;
@@ -109,7 +104,6 @@ pub mod snapshot_transfer;
 pub mod spend_authorization_v3;
 pub mod state;
 pub mod state_replay_v2;
-pub mod state_replay_v3;
 pub mod sync_pipeline;
 pub mod tx;
 pub mod tx_protocol;
@@ -144,11 +138,6 @@ pub use denomination_v3::{
 };
 pub use errors::{
     InvalidStateRootClassification, InvalidStateRootDiagnostics, InvalidStateRootError, PulseError,
-};
-pub use mining_template_v3::{
-    build_monetary_mining_template_v3, finalize_monetary_mining_template_v3,
-    FinalizedMonetaryMiningCandidateV3, MonetaryMiningTemplateV3,
-    MONETARY_MINING_TEMPLATE_SCHEMA_V3,
 };
 pub use monetary_audit_v3::{
     audit_monetary_state_v3, MonetaryStateAuditV3, MonetaryStateAuditV3Error,
@@ -196,17 +185,14 @@ pub use retarget::{
     ConsensusDifficultySnapshot, CONSENSUS_TARGET_BLOCK_INTERVAL_SECS,
 };
 
-pub use live_reward_settlement_v3::{
-    derive_live_reward_finality_boundary_v3, validate_live_reward_settlement_v3,
-};
-
 pub use reward_settlement_v3::{
     bind_reward_finality_boundary_v3, build_reward_claim_transaction_v3,
     compute_reward_claim_txid_v3, derive_reward_settlement_snapshot_v3,
-    materializable_reward_utxos_v3, settlement_outpoint_v3, validate_reward_claim_transaction_v3,
-    validate_reward_finality_boundary_v3, RewardClaimSettlementV3, RewardClaimStatusV3,
-    RewardFinalityBoundaryV3, RewardSettlementSnapshotV3, RewardSettlementV3Error,
-    REWARD_CLAIM_WIRE_TRANSACTION_VERSION_V3, REWARD_FINALITY_BINDING_SCHEMA_VERSION_V3,
+    materializable_reward_utxos_v3, mature_reward_prefix_score_v3, settlement_outpoint_v3,
+    validate_reward_claim_transaction_v3, validate_reward_finality_boundary_v3,
+    RewardClaimSettlementV3, RewardClaimStatusV3, RewardFinalityBoundaryV3,
+    RewardSettlementSnapshotV3, RewardSettlementV3Error, REWARD_CLAIM_WIRE_TRANSACTION_VERSION_V3,
+    REWARD_FINALITY_BINDING_SCHEMA_VERSION_V3, REWARD_FINALITY_POLICY_VERSION_V3,
     REWARD_SETTLEMENT_SCHEMA_VERSION_V3,
 };
 
@@ -397,12 +383,6 @@ pub use state_replay_v2::{
     materialize_authoritative_state_v2, rebuild_authoritative_state_v2,
     verify_authoritative_state_snapshot_v2, StateReplayV2, StateReplayV2Diagnostics,
 };
-pub use state_replay_v3::{
-    materialize_authoritative_pre_candidate_state_v3, materialize_authoritative_state_v3,
-    mature_reward_prefix_score_v3, rebuild_authoritative_state_v3,
-    verify_authoritative_state_snapshot_v3, StateReplayV3, StateReplayV3Diagnostics,
-    REWARD_FINALITY_POLICY_VERSION_V3,
-};
 
 pub use apply::{
     accept_block_to_dag_metadata, apply_transaction, commit_rebuilt_state,
@@ -471,7 +451,6 @@ pub use consistency::{assert_dag_consistent_for_tests, dag_consistency_issues};
 pub use mined_block_v2::{
     accept_activated_v2_mined_block_atomically, prepare_activated_v2_mined_block_state,
 };
-pub use mined_block_v3::accept_monetary_v3_mined_block_atomically;
 pub use mining::{
     build_candidate_block, build_coinbase_transaction, current_ts, is_coinbase,
     refresh_block_consensus_ids, refresh_block_consensus_ids_with_state,
@@ -495,10 +474,6 @@ pub use network_block_v2::{
     accept_activated_v2_p2p_block_atomically, preflight_activated_v2_p2p_block,
     prepare_activated_v2_p2p_block_state, ActivatedV2P2pDisposition,
 };
-pub use network_block_v3::{
-    accept_monetary_v3_p2p_block_atomically, preflight_monetary_v3_p2p_block,
-    prepare_monetary_v3_p2p_block_state, validate_monetary_v3_p2p_staging_envelope,
-};
 pub use network_context_v2::{
     validate_activated_v2_p2p_block_context, ActivatedV2P2pContextDisposition,
     ActivatedV2P2pContextValidation,
@@ -507,9 +482,6 @@ pub use network_runtime_v2::{
     drive_activated_v2_p2p_block_atomically, drive_activated_v2_p2p_block_with_runtime_persistence,
     ActivatedV2P2pDriveResult, ActivatedV2P2pRuntime, ActivatedV2P2pRuntimeOutcome,
     ActivatedV2P2pRuntimePersistence, ACTIVATED_V2_P2P_PENDING_MAX_BLOCKS,
-};
-pub use network_runtime_v3::{
-    drive_monetary_v3_p2p_block_with_runtime_persistence, validate_monetary_v3_p2p_runtime_snapshot,
 };
 pub use network_staging_v2::{
     materialize_activated_v2_mining_overlay,

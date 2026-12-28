@@ -84,9 +84,10 @@ The protocol owner decided on 26 December 2026 to **retire, not migrate**, the
 seconds-based `types::Block` monetary adapter (`state_replay_v3` and the mined, P2P,
 template and live-settlement modules built on it). It verifies Ed25519-only v2
 transfers, and its Merkle root commits to txids, which exclude v3 signatures, so it
-cannot bind hybrid witnesses. No daemon, miner, RPC or P2P code may reference it;
-`scripts/v3_monetary_reachability.py` enforces that. A persisted monetary sidecar is
-refused everywhere. Deleting the unreachable modules is the remaining step.
+cannot bind hybrid witnesses. The six modules, their storage
+bootstrap and their tests are deleted, and `scripts/v3_monetary_reachability.py`
+rejects any return of them, test code included. A persisted monetary sidecar is still
+refused everywhere.
 
 ## Changing this register
 

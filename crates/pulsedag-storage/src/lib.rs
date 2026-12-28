@@ -526,67 +526,6 @@ impl Storage {
         })
     }
 
-    pub(crate) fn ensure_production_v3_storage_empty_locked(
-        &self,
-        _write_guard: &MutexGuard<'_, ()>,
-    ) -> Result<(), PulseError> {
-        if self
-            .db
-            .iterator(rocksdb::IteratorMode::Start)
-            .next()
-            .transpose()
-            .map_err(|error| PulseError::StorageError(error.to_string()))?
-            .is_some()
-        {
-            return Err(PulseError::StorageError(
-                "production-v3 atomic bootstrap requires empty default storage namespace".into(),
-            ));
-        }
-
-        for cf_name in [
-            ACCEPTED_BLOCKS_CF,
-            ORPHAN_STAGED_BLOCKS_CF,
-            TERMINAL_MISSING_PARENT_CF,
-            REJECTED_BLOCK_DIAGNOSTICS_CF,
-            "utxos",
-            "contracts_meta",
-            "contracts_storage",
-            "contracts_receipts",
-        ] {
-            let cf = self
-                .db
-                .cf_handle(cf_name)
-                .ok_or_else(|| PulseError::StorageError(format!("missing cf {cf_name}")))?;
-            if self
-                .db
-                .iterator_cf(cf, rocksdb::IteratorMode::Start)
-                .next()
-                .transpose()
-                .map_err(|error| PulseError::StorageError(error.to_string()))?
-                .is_some()
-            {
-                return Err(PulseError::StorageError(format!(
-                    "production-v3 atomic bootstrap requires empty {cf_name} storage namespace"
-                )));
-            }
-        }
-
-        let meta_cf = self
-            .db
-            .cf_handle("meta")
-            .ok_or_else(|| PulseError::StorageError("missing cf meta".into()))?;
-        for item in self.db.iterator_cf(meta_cf, rocksdb::IteratorMode::Start) {
-            let (key, _) = item.map_err(|error| PulseError::StorageError(error.to_string()))?;
-            if key.as_ref() != STORAGE_SCHEMA_VERSION_KEY {
-                return Err(PulseError::StorageError(format!(
-                    "production-v3 atomic bootstrap found preexisting meta key {}",
-                    String::from_utf8_lossy(key.as_ref())
-                )));
-            }
-        }
-        Ok(())
-    }
-
     #[doc(hidden)]
     pub fn write_legacy_chain_state_fixture(
         &self,

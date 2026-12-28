@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
+    errors::PulseError,
     monetary_v3::{
         economic_maturity_reached, subsidy_atoms_for_score, total_supply_atoms_for_score,
         MonetaryCadenceSegment, MonetaryV3Error,
@@ -16,6 +17,18 @@ use crate::{
 pub const REWARD_CLAIM_WIRE_TRANSACTION_VERSION_V3: u32 = TRANSACTION_VERSION_V2;
 pub const REWARD_SETTLEMENT_SCHEMA_VERSION_V3: u32 = 1;
 pub const REWARD_FINALITY_BINDING_SCHEMA_VERSION_V3: u32 = 1;
+
+/// Candidate v1.0.0 reward-settlement rule for protocol v3.
+///
+/// This is deliberately a settlement-finality rule, not a claim that PoW
+/// history becomes mathematically irreversible. A reward enters authoritative
+/// UTXO state only after its canonical ordered-DAG position has accumulated
+/// 3,600 economic seconds of maturity. A later selected-DAG reorganization
+/// rebuilds this state from the new canonical order.
+///
+/// This is an identity recorded by the monetary sidecar, not an activation.
+pub const REWARD_FINALITY_POLICY_VERSION_V3: &str =
+    "pulsedag-reward-finality-v3.0.0-mature-prefix-v1";
 
 const REWARD_SETTLEMENT_OUTPOINT_DOMAIN_V3: &[u8] = b"PulseDAG:reward-settlement-outpoint:v3";
 const REWARD_FINALITY_PREFIX_DOMAIN_V3: &[u8] = b"PulseDAG:reward-finality-prefix:v3";
@@ -630,6 +643,40 @@ pub fn materializable_reward_utxos_v3(snapshot: &RewardSettlementSnapshotV3) -> 
         .collect()
 }
 
+/// Greatest non-genesis monetary score whose reward has completed the frozen
+/// economic maturity delay at the supplied current score.
+///
+/// Economic time is monotonic in score for a valid cadence schedule, so binary
+/// search keeps this O(log(score) * cadence_segments) instead of scanning the
+/// full chain on every accepted block. Score 0 is returned when no mining reward
+/// is mature yet.
+pub fn mature_reward_prefix_score_v3(
+    current_score: u64,
+    cadence_segments: &[MonetaryCadenceSegment],
+) -> Result<u64, PulseError> {
+    if current_score == 0
+        || !economic_maturity_reached(1, current_score, cadence_segments).map_err(|error| {
+            PulseError::NonDeterministicState(format!("v3 reward maturity: {error}"))
+        })?
+    {
+        return Ok(0);
+    }
+
+    let mut low = 1_u64;
+    let mut high = current_score;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if economic_maturity_reached(mid, current_score, cadence_segments).map_err(|error| {
+            PulseError::NonDeterministicState(format!("v3 reward maturity: {error}"))
+        })? {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Ok(low)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,6 +684,22 @@ mod tests {
         genesis::init_chain_state,
         types::{Block, BlockHeader, OutPoint, Transaction, TxInput, TxOutput},
     };
+
+    #[test]
+    fn maturity_prefix_is_cadence_normalized() {
+        assert_eq!(
+            mature_reward_prefix_score_v3(3_601, &ONE_SECOND).unwrap(),
+            1
+        );
+        assert_eq!(
+            mature_reward_prefix_score_v3(1, &ONE_HOUR_PER_SCORE).unwrap(),
+            0
+        );
+        assert_eq!(
+            mature_reward_prefix_score_v3(2, &ONE_HOUR_PER_SCORE).unwrap(),
+            1
+        );
+    }
 
     #[test]
     fn dormant_hybrid_reward_claim_rejects_issuance_and_network_replay() {

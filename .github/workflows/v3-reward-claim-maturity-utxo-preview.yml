@@ -7,7 +7,6 @@ on:
       - crates/pulsedag-core/tests/native_v3_reward_policy_utxo_preview.rs
       - crates/pulsedag-core/tests/support/native_v3_utxo_preview.rs
       - crates/pulsedag-core/src/monetary_v3.rs
-      - crates/pulsedag-core/src/state_replay_v3.rs
       - crates/pulsedag-core/src/reward_settlement_v3.rs
       - crates/pulsedag-core/src/pow_v3.rs
       - Cargo.lock
@@ -18,7 +17,6 @@ on:
       - crates/pulsedag-core/tests/native_v3_reward_policy_utxo_preview.rs
       - crates/pulsedag-core/tests/support/native_v3_utxo_preview.rs
       - crates/pulsedag-core/src/monetary_v3.rs
-      - crates/pulsedag-core/src/state_replay_v3.rs
       - crates/pulsedag-core/src/reward_settlement_v3.rs
       - crates/pulsedag-core/src/pow_v3.rs
       - Cargo.lock
