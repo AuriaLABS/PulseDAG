@@ -66,6 +66,8 @@ pub struct AuthorizedSpendV3<'a> {
     tx: &'a Transaction,
     binding: &'a ChainBindingV3,
     inputs: Vec<Utxo>,
+    /// The reward amounts this spend needs do not exist in the replayed order.
+    other_view: bool,
 }
 
 /// Outcome of applying an authorized spend to a live set.
@@ -103,6 +105,7 @@ pub fn authorize_spend_v3<'a>(
         tx,
         binding,
         inputs,
+        other_view: false,
     })
 }
 
@@ -116,7 +119,9 @@ impl<'a> AuthorizedSpendV3<'a> {
         self.binding
     }
 
-    /// Input records the spend was authorized against, in input order.
+    /// Input records the spend was authorized against, in input order. For a merged
+    /// spend that needs other reward amounts, those amounts are only implied by
+    /// conservation and [`Self::apply`] never settles it.
     pub fn inputs(&self) -> &[Utxo] {
         &self.inputs
     }
@@ -156,6 +161,9 @@ impl<'a> AuthorizedSpendV3<'a> {
         live: &mut BTreeMap<OutPoint, Utxo>,
         height: u64,
     ) -> Result<SpendApplicationV3, PulseError> {
+        if self.other_view {
+            return Ok(SpendApplicationV3::UnavailableInput);
+        }
         let mut unavailable = false;
         for record in &self.inputs {
             match live.get(&record.outpoint) {
@@ -231,10 +239,18 @@ pub struct SpendPositionV3<'p> {
 /// - a stable txid may repeat across parallel blocks, with the same or another valid
 ///   witness. Every occurrence is verified, and accounting lets the first eligible
 ///   one win. Repeating a txid of the block's own past, body or opening is an error.
+///
+/// Reward amounts are the exception: they depend on the order. A block on the selected
+/// spine is replayed in its own view, so its reward inputs must match exactly. A merged
+/// block was accepted in another view, where a claim may have been paid differently or
+/// here not at all. [`Self::authorize_merged_body`] therefore checks everything except
+/// those amounts, and a spend that needs other amounts can never settle in this order.
 #[derive(Debug, Clone)]
 pub struct SpendProvenanceV3<'a> {
     binding: &'a ChainBindingV3,
     records: BTreeMap<OutPoint, Utxo>,
+    /// Claims that earn nothing in this order. Amount zero: identity and owner only.
+    unpaid_claims: BTreeMap<OutPoint, Utxo>,
     opening_txids: BTreeSet<String>,
     /// Blocks carrying each spend seen so far.
     occurrences: BTreeMap<String, Vec<String>>,
@@ -256,6 +272,7 @@ impl<'a> SpendProvenanceV3<'a> {
         Ok(Self {
             binding,
             records: opening,
+            unpaid_claims: BTreeMap::new(),
             opening_txids,
             occurrences: BTreeMap::new(),
         })
@@ -281,17 +298,37 @@ impl<'a> SpendProvenanceV3<'a> {
     where
         'a: 't,
     {
+        self.authorize_in_view(tx, at, false)
+    }
+
+    fn authorize_in_view<'t>(
+        &mut self,
+        tx: &'t Transaction,
+        at: SpendPositionV3<'_>,
+        merged: bool,
+    ) -> Result<AuthorizedSpendV3<'t>, PulseError>
+    where
+        'a: 't,
+    {
         if self.visible(&tx.txid, at) {
             return Err(reject("duplicate transaction identity"));
         }
         if tx.inputs.iter().any(|input| {
-            !self.records.contains_key(&input.previous_output)
+            let outpoint = &input.previous_output;
+            !(self.records.contains_key(outpoint)
+                || merged && self.unpaid_claims.contains_key(outpoint))
                 || !self.visible(&input.previous_output.txid, at)
         }) {
             return Err(reject("unknown input provenance"));
         }
         // A repeated txid is verified again: its witness may differ.
-        let authorized = authorize_spend_v3(tx, self.binding, &self.records)?;
+        let other_view = if merged { self.other_view(tx)? } else { None };
+        let mut authorized = authorize_spend_v3(
+            tx,
+            self.binding,
+            other_view.as_ref().unwrap_or(&self.records),
+        )?;
+        authorized.other_view = other_view.is_some();
         // The txid was recomputed above and commits to every output, so a repeated
         // occurrence can only describe the records that are already here.
         for coin in authorized.created(at.height)? {
@@ -304,6 +341,51 @@ impl<'a> SpendProvenanceV3<'a> {
         Ok(authorized)
     }
 
+    /// Input records under which a merged spend conserves value, or `None` when this
+    /// order's records do, or when no reward is involved and they must. Only reward
+    /// amounts are replaced; the signed message does not cover them.
+    fn other_view(&self, tx: &Transaction) -> Result<Option<BTreeMap<OutPoint, Utxo>>, PulseError> {
+        let overflow = || reject("amount overflow");
+        let mut needed = tx.fee;
+        for output in &tx.outputs {
+            needed = needed.checked_add(output.amount).ok_or_else(overflow)?;
+        }
+        let (mut view, mut rewards) = (BTreeMap::new(), Vec::new());
+        let (mut here, mut ordinary) = (Some(0_u64), 0_u64);
+        for input in &tx.inputs {
+            let outpoint = &input.previous_output;
+            let paid = self.records.get(outpoint);
+            let coin = paid
+                .or_else(|| self.unpaid_claims.get(outpoint))
+                .ok_or_else(|| reject("unknown input provenance"))?;
+            here = here
+                .filter(|_| paid.is_some())
+                .and_then(|sum| sum.checked_add(coin.amount));
+            if coin.coinbase {
+                rewards.push(outpoint);
+            } else {
+                ordinary = ordinary.checked_add(coin.amount).ok_or_else(overflow)?;
+            }
+            view.insert(outpoint.clone(), coin.clone());
+        }
+        if rewards.is_empty() || here == Some(needed) {
+            return Ok(None);
+        }
+        // Every reward was worth at least one atom where this spend was accepted.
+        let mut rest = needed
+            .checked_sub(ordinary)
+            .filter(|rest| *rest >= rewards.len() as u64)
+            .ok_or_else(|| reject("input/output/fee mismatch"))?;
+        for (left, outpoint) in rewards.into_iter().enumerate().rev() {
+            let amount = if left == 0 { rest } else { 1 };
+            rest -= amount;
+            if let Some(coin) = view.get_mut(outpoint) {
+                coin.amount = amount;
+            }
+        }
+        Ok(Some(view))
+    }
+
     /// Authorize a complete body. Structure, budgets and the witness commitment are
     /// checked before any signature. On error the provenance is unchanged.
     pub fn authorize_body<'t>(
@@ -311,6 +393,34 @@ impl<'a> SpendProvenanceV3<'a> {
         envelope: &'t BlockEnvelopeV3,
         in_past: &dyn Fn(&str) -> bool,
         budget: DormantNativeHybridBodyBudgetV3,
+    ) -> Result<AuthorizedBodyV3<'t>, PulseError>
+    where
+        'a: 't,
+    {
+        self.authorize_body_in_view(envelope, in_past, budget, false)
+    }
+
+    /// Authorize a merged body again, in an order that is not its own view. The caller
+    /// must already have accepted the block in its own view with [`Self::authorize_body`]
+    /// and its state root: only that establishes the reward amounts it spends.
+    pub fn authorize_merged_body<'t>(
+        &mut self,
+        envelope: &'t BlockEnvelopeV3,
+        in_past: &dyn Fn(&str) -> bool,
+        budget: DormantNativeHybridBodyBudgetV3,
+    ) -> Result<AuthorizedBodyV3<'t>, PulseError>
+    where
+        'a: 't,
+    {
+        self.authorize_body_in_view(envelope, in_past, budget, true)
+    }
+
+    fn authorize_body_in_view<'t>(
+        &mut self,
+        envelope: &'t BlockEnvelopeV3,
+        in_past: &dyn Fn(&str) -> bool,
+        budget: DormantNativeHybridBodyBudgetV3,
+        merged: bool,
     ) -> Result<AuthorizedBodyV3<'t>, PulseError>
     where
         'a: 't,
@@ -334,7 +444,7 @@ impl<'a> SpendProvenanceV3<'a> {
         };
         let mut spends: Vec<AuthorizedSpendV3<'t>> = Vec::new();
         for tx in &envelope.transactions[1..] {
-            match self.authorize_spend(tx, at) {
+            match self.authorize_in_view(tx, at, merged) {
                 Ok(spend) => spends.push(spend),
                 Err(error) => {
                     for spend in &spends {
@@ -351,15 +461,21 @@ impl<'a> SpendProvenanceV3<'a> {
         })
     }
 
-    /// Make the settlement output of an eligible claim known to later blocks that have
-    /// `block` in their past. It is known, not spendable: until the reward is released
+    /// Make the settlement output of a claim known to later blocks that have `block` in
+    /// their past. A zero amount records a claim that earns nothing in this order; only
+    /// merged blocks may refer to it. A paid one is known, not spendable: until the reward is released
     /// into the live set, spending it is an unavailable input.
     pub(crate) fn record_reward(&mut self, coin: &Utxo, block: &str) -> Result<(), PulseError> {
         let txid = &coin.outpoint.txid;
         if self.opening_txids.contains(txid) || self.occurrences.contains_key(txid) {
             return Err(reject("reward identity reused"));
         }
-        self.records.insert(coin.outpoint.clone(), coin.clone());
+        let known = if coin.amount == 0 {
+            &mut self.unpaid_claims
+        } else {
+            &mut self.records
+        };
+        known.insert(coin.outpoint.clone(), coin.clone());
         self.occurrences
             .insert(txid.clone(), vec![block.to_owned()]);
         Ok(())
