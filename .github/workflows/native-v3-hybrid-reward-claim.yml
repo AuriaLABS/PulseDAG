@@ -51,7 +51,7 @@ jobs:
           # hybrid UTXO spend workflow pins every consumer of these modules.
           authorization = core / "spend_authorization_v3.rs"
           unit_tests = []
-          for module in (authorization,):
+          for module in (authorization, core / "gd08_ledger_v3.rs"):
               path = f"{module.stem}/tests.rs"
               assert f'#[cfg(test)]\n#[path = "{path}"]\n' in module.read_text(encoding="utf-8")
               unit_tests.append(str(module.parent / path))

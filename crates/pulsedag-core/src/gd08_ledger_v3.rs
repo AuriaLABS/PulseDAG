@@ -1,0 +1,387 @@
+//! General GD-08 monetary transition for native v3 (#1466), rules 2 to 5.
+//!
+//! One [`Gd08LedgerV3`] is the complete monetary state after a prefix of the canonical
+//! order. [`Gd08LedgerV3::apply`] is its only transition: it authorizes the whole body
+//! through `spend_authorization_v3`, settles eligible spends, advances the economic
+//! ordinal, reserves subsidy plus fees and then releases newly mature rewards. It takes
+//! any merge set, any number of spends and any height. There is no opening balance:
+//! every atom comes from the schedule, starting at the zero-issuance genesis.
+//!
+//! The order of a block extends the order of its selected parent by its merge set and
+//! itself. A writer can therefore clone the parent's ledger and apply that tail, and a
+//! reorganization restarts from the common selected ancestor.
+//!
+//! The caller still owes:
+//!
+//! - PoW, difficulty, ancestry, GHOSTDAG coloring and the GD-08 order and roles;
+//! - that every merged block was already accepted in its own view;
+//! - [`Gd08LedgerV3::require_state_root`] on each block evaluated as a tip;
+//! - persistence, generations and the writer lock (rule 6).
+//!
+//! Authorization provenance keeps every output ever created. That is correct but not
+//! bounded, so an authenticated index or pruning rule is required before long runs.
+//!
+//! No storage, runtime, RPC, P2P or startup path calls this module yet.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::{
+    block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3},
+    errors::PulseError,
+    header_v3::BlockHeaderV3,
+    monetary_v3::{
+        economic_maturity_reached, subsidy_atoms_for_score, total_supply_atoms_for_score,
+        MonetaryCadenceSegment, MonetaryV3Error, PRODUCTION_CADENCE_V3,
+    },
+    native_gd08_hybrid_ordinary_trial_v3::live_root,
+    native_gd08_order_kernel_v3::{DormantGd08OrderPreview, DormantGd08Role},
+    reward_settlement_v3::settlement_outpoint_v3,
+    spend_authorization_v3::{SpendApplicationV3, SpendProvenanceV3},
+    tx_v3::ChainBindingV3,
+    types::{OutPoint, Utxo},
+};
+
+type BlockId = String;
+
+const BODY_BUDGET: DormantNativeHybridBodyBudgetV3 =
+    DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS;
+
+fn reject(reason: impl Into<String>) -> PulseError {
+    PulseError::InvalidBlock(format!("GD-08 ledger: {}", reason.into()))
+}
+
+fn schedule(error: MonetaryV3Error) -> PulseError {
+    reject(error.to_string())
+}
+
+fn add(a: u64, b: u64) -> Result<u64, PulseError> {
+    a.checked_add(b).ok_or_else(|| reject("amount overflow"))
+}
+
+fn sub(a: u64, b: u64) -> Result<u64, PulseError> {
+    a.checked_sub(b).ok_or_else(|| reject("amount underflow"))
+}
+
+/// The next block of the canonical order. `role` and `in_past` must come from
+/// authenticated headers; `in_past` answers for strict ancestors only.
+#[derive(Clone, Copy)]
+pub struct Gd08PlacedBlockV3<'p> {
+    pub envelope: &'p BlockEnvelopeV3,
+    pub role: DormantGd08Role,
+    pub in_past: &'p dyn Fn(&str) -> bool,
+}
+
+/// Cumulative totals. `balance + reserved == issued` holds at every position.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Gd08TotalsV3 {
+    /// Economic ordinal: number of eligible non-genesis positions.
+    pub score: u64,
+    pub issued: u64,
+    /// Subsidy and fees of eligible claims that are not mature yet.
+    pub reserved: u64,
+    /// Sum of all spendable outputs.
+    pub balance: u64,
+    /// Fees accepted so far. They are transfers and already inside `reserved` or
+    /// `balance`.
+    pub fees: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gd08SkipV3 {
+    /// The spend is valid but sits in a red block.
+    RedPolicy,
+    /// An input was already consumed, is not mature, or its parent did not settle; or
+    /// the spend needs a reward that is worth something else, or nothing, in this order.
+    UnavailableInput,
+}
+
+/// What one position of the order did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gd08PositionV3 {
+    pub block: BlockId,
+    pub role: DormantGd08Role,
+    /// Economic ordinal; `None` for a red block.
+    pub score: Option<u64>,
+    pub subsidy: u64,
+    pub fees: u64,
+    pub accepted: Vec<String>,
+    pub skipped: Vec<(String, Gd08SkipV3)>,
+    /// Rewards that became spendable at the end of this position.
+    pub released: Vec<OutPoint>,
+}
+
+/// Complete monetary state after a prefix of the canonical order.
+#[derive(Debug, Clone)]
+pub struct Gd08LedgerV3<'a> {
+    binding: &'a ChainBindingV3,
+    cadence: &'a [MonetaryCadenceSegment],
+    provenance: SpendProvenanceV3<'a>,
+    live: BTreeMap<OutPoint, Utxo>,
+    /// Immature rewards with their economic ordinal, oldest first.
+    pending: VecDeque<(u64, Utxo)>,
+    placed: BTreeSet<BlockId>,
+    totals: Gd08TotalsV3,
+}
+
+impl<'a> Gd08LedgerV3<'a> {
+    /// Start from the pinned zero-issuance genesis on the production cadence.
+    pub fn from_genesis(
+        binding: &'a ChainBindingV3,
+        genesis: &BlockEnvelopeV3,
+    ) -> Result<Self, PulseError> {
+        Self::from_genesis_with_cadence(binding, genesis, &PRODUCTION_CADENCE_V3)
+    }
+
+    fn from_genesis_with_cadence(
+        binding: &'a ChainBindingV3,
+        genesis: &BlockEnvelopeV3,
+        cadence: &'a [MonetaryCadenceSegment],
+    ) -> Result<Self, PulseError> {
+        if genesis.header.height != 0 {
+            return Err(reject("the first block must be genesis"));
+        }
+        let mut provenance = SpendProvenanceV3::new(binding, BTreeMap::new())?;
+        // Pins the genesis hash and its empty body.
+        let _ = provenance.authorize_body(genesis, &|_| false, BODY_BUDGET)?;
+        Ok(Self {
+            binding,
+            cadence,
+            provenance,
+            live: BTreeMap::new(),
+            pending: VecDeque::new(),
+            placed: BTreeSet::from([genesis.hash.clone()]),
+            totals: Gd08TotalsV3::default(),
+        })
+    }
+
+    pub fn totals(&self) -> Gd08TotalsV3 {
+        self.totals
+    }
+
+    pub fn live(&self) -> &BTreeMap<OutPoint, Utxo> {
+        &self.live
+    }
+
+    /// Apply the next block of the order. The ledger is consumed, so an error can never
+    /// leave a partly applied state behind: keep a clone to try another block.
+    pub fn apply(
+        mut self,
+        next: Gd08PlacedBlockV3<'_>,
+    ) -> Result<(Self, Gd08PositionV3), PulseError> {
+        let envelope = next.envelope;
+        let hash = &envelope.hash;
+        if envelope.header.height == 0 || self.placed.contains(hash) {
+            return Err(reject("block is already placed"));
+        }
+        if !envelope
+            .header
+            .parents
+            .iter()
+            .all(|parent| self.placed.contains(parent))
+        {
+            return Err(reject("order is not parent-ready"));
+        }
+
+        // Rule 2: the complete body, red and losing spends included, before accounting.
+        // This order is a spine block's own view, but not a merged block's.
+        let body = if next.role == DormantGd08Role::Selected {
+            self.provenance
+                .authorize_body(envelope, next.in_past, BODY_BUDGET)?
+        } else {
+            self.provenance
+                .authorize_merged_body(envelope, next.in_past, BODY_BUDGET)?
+        };
+        let claim = body.claim().ok_or_else(|| reject("missing reward claim"))?;
+        let eligible = next.role != DormantGd08Role::MergeRed;
+        let mut position = Gd08PositionV3 {
+            block: hash.clone(),
+            role: next.role,
+            score: None,
+            subsidy: 0,
+            fees: 0,
+            accepted: Vec::new(),
+            skipped: Vec::new(),
+            released: Vec::new(),
+        };
+
+        // Rule 3: first eligible live spend wins.
+        for spend in body.spends() {
+            let txid = spend.transaction().txid.clone();
+            if !eligible {
+                position.skipped.push((txid, Gd08SkipV3::RedPolicy));
+                continue;
+            }
+            match spend.apply(&mut self.live, envelope.header.height)? {
+                SpendApplicationV3::UnavailableInput => {
+                    position.skipped.push((txid, Gd08SkipV3::UnavailableInput));
+                }
+                SpendApplicationV3::Applied { fee } => {
+                    position.fees = add(position.fees, fee)?;
+                    position.accepted.push(txid);
+                }
+            }
+        }
+
+        let mut coin = Utxo {
+            outpoint: settlement_outpoint_v3(self.binding.chain_id(), hash, &claim.txid),
+            address: claim.outputs[0].address.clone(),
+            amount: 0,
+            coinbase: true,
+            height: envelope.header.height,
+        };
+        if eligible {
+            let score = add(self.totals.score, 1)?;
+            position.score = Some(score);
+            position.subsidy = subsidy_atoms_for_score(score, self.cadence).map_err(schedule)?;
+            self.totals.score = score;
+            self.totals.issued = add(self.totals.issued, position.subsidy)?;
+            self.totals.fees = add(self.totals.fees, position.fees)?;
+            self.totals.balance = sub(self.totals.balance, position.fees)?;
+
+            // Rule 4: reserve subsidy and fees for this claim.
+            let reward = add(position.subsidy, position.fees)?;
+            self.totals.reserved = add(self.totals.reserved, reward)?;
+            coin.amount = reward;
+            if reward > 0 {
+                self.pending.push_back((score, coin.clone()));
+            }
+            self.release_mature(score, &mut position.released)?;
+        }
+        self.provenance.record_reward(&coin, hash)?;
+        self.check_conservation()?;
+        self.placed.insert(hash.clone());
+        Ok((self, position))
+    }
+
+    /// Rule 5: after this position's spends, release every reward that is now mature.
+    fn release_mature(
+        &mut self,
+        score: u64,
+        released: &mut Vec<OutPoint>,
+    ) -> Result<(), PulseError> {
+        while let Some((origin, _)) = self.pending.front() {
+            if !economic_maturity_reached(*origin, score, self.cadence).map_err(schedule)? {
+                break;
+            }
+            let Some((_, coin)) = self.pending.pop_front() else {
+                break;
+            };
+            self.totals.reserved = sub(self.totals.reserved, coin.amount)?;
+            self.totals.balance = add(self.totals.balance, coin.amount)?;
+            released.push(coin.outpoint.clone());
+            if self.live.insert(coin.outpoint.clone(), coin).is_some() {
+                return Err(reject("reward identity reused"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_conservation(&self) -> Result<(), PulseError> {
+        let supply =
+            total_supply_atoms_for_score(self.totals.score, self.cadence).map_err(schedule)?;
+        if self.totals.issued != supply || add(self.totals.balance, self.totals.reserved)? != supply
+        {
+            return Err(reject("conservation failure"));
+        }
+        Ok(())
+    }
+
+    /// Canonical root of the spendable outputs. Also recounts the running balance.
+    pub fn state_root(&self) -> Result<String, PulseError> {
+        let counted = self
+            .live
+            .values()
+            .try_fold(0, |sum, coin| add(sum, coin.amount))?;
+        if counted != self.totals.balance {
+            return Err(reject("balance differs from the live set"));
+        }
+        live_root(&self.live)
+    }
+
+    /// Check a block evaluated as the tip of its own order. Merged blocks committed to
+    /// their own view, so their roots must not be compared with this ledger.
+    pub fn require_state_root(&self, tip: &BlockHeaderV3) -> Result<(), PulseError> {
+        if self.state_root()? != tip.state_root {
+            return Err(reject("state root mismatch"));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `target` is a strict ancestor of `id`. Derived heights only decrease along
+/// parents, so nothing at or below the target's height needs a visit.
+fn is_strict_ancestor(
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    id: &str,
+    target: &str,
+) -> bool {
+    let Some(floor) = envelopes.get(target).map(|body| body.header.height) else {
+        return false;
+    };
+    let (mut stack, mut seen) = (vec![id], BTreeSet::new());
+    while let Some(body) = stack.pop().and_then(|id| envelopes.get(id)) {
+        for parent in &body.header.parents {
+            if parent == target {
+                return true;
+            }
+            let above = envelopes
+                .get(parent)
+                .is_some_and(|body| body.header.height > floor);
+            if above && seen.insert(parent.as_str()) {
+                stack.push(parent);
+            }
+        }
+    }
+    false
+}
+
+/// Recompute the ledger of one complete, authenticated order from genesis and check
+/// its tip's root. This is the reference for every incremental or restored ledger.
+pub fn replay_gd08_ledger_v3<'a>(
+    binding: &'a ChainBindingV3,
+    order: &DormantGd08OrderPreview,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+) -> Result<(Gd08LedgerV3<'a>, Vec<Gd08PositionV3>), PulseError> {
+    replay_with_cadence(binding, order, envelopes, &PRODUCTION_CADENCE_V3)
+}
+
+fn replay_with_cadence<'a>(
+    binding: &'a ChainBindingV3,
+    order: &DormantGd08OrderPreview,
+    envelopes: &BTreeMap<BlockId, BlockEnvelopeV3>,
+    cadence: &'a [MonetaryCadenceSegment],
+) -> Result<(Gd08LedgerV3<'a>, Vec<Gd08PositionV3>), PulseError> {
+    if order.ordered.len() != envelopes.len()
+        || !order.ordered.iter().all(|id| {
+            order.slots.contains_key(id) && envelopes.get(id).is_some_and(|body| &body.hash == id)
+        })
+    {
+        return Err(reject("order and bodies differ"));
+    }
+    let (first, rest) = order
+        .ordered
+        .split_first()
+        .ok_or_else(|| reject("empty order"))?;
+    let tip = order
+        .selected_spine
+        .last()
+        .filter(|tip| Some(*tip) == order.ordered.last())
+        .ok_or_else(|| reject("order does not end at its selected tip"))?;
+    let mut ledger = Gd08LedgerV3::from_genesis_with_cadence(binding, &envelopes[first], cadence)?;
+    let mut positions = Vec::with_capacity(rest.len());
+    for id in rest {
+        let (next, position) = ledger.apply(Gd08PlacedBlockV3 {
+            envelope: &envelopes[id],
+            role: order.slots[id].role,
+            in_past: &|hash| is_strict_ancestor(envelopes, id, hash),
+        })?;
+        ledger = next;
+        positions.push(position);
+    }
+    ledger.require_state_root(&envelopes[tip].header)?;
+    Ok((ledger, positions))
+}
+
+#[cfg(test)]
+#[path = "gd08_ledger_v3/tests.rs"]
+mod tests;

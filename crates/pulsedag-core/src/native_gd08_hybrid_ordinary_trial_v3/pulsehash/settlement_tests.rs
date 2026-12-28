@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3,
+    gd08_ledger_v3::{replay_gd08_ledger_v3, Gd08PlacedBlockV3},
     native_ghostdag_policy_candidate_v3::preview_pulsehash_d8_template_study,
     pow::{canonical_pow_engine, PowEngine},
     pow_v3::v3_pow_preimage_bytes,
@@ -190,6 +191,40 @@ fn k32_zero_issuance_through_signed_spend() {
     side.transactions[0].outputs[0].amount = 1;
     missing.insert(side.hash.clone(), side);
     assert!(project(&missing, ELIGIBLE).is_err());
+
+    // The general ledger must reproduce the same Python pins with no window limit:
+    // the K=32 join through a full replay, then one selected child at a time.
+    let order = zero_issuance_order(&binding, ns, &join.hash, &bodies).unwrap();
+    let (mut ledger, positions) = replay_gd08_ledger_v3(&binding, &order, &bodies).unwrap();
+    let reds: Vec<_> = positions
+        .iter()
+        .filter(|position| position.score.is_none())
+        .map(|position| position.block.clone())
+        .collect();
+    assert_eq!(pins["red"], serde_json::to_value(&reds).unwrap());
+    assert_eq!(pins["join_supply"], ledger.totals().issued);
+    for b in &blocks[41..] {
+        // A linear extension: every placed block is an ancestor.
+        let next = Gd08PlacedBlockV3 {
+            envelope: b,
+            role: DormantGd08Role::Selected,
+            in_past: &|_| true,
+        };
+        let (after, position) = ledger.apply(next).unwrap();
+        ledger = after;
+        ledger.require_state_root(&b.header).unwrap();
+        let totals = ledger.totals();
+        if totals.score >= 7200 {
+            let edge = &pins["edges"][(totals.score - 7200) as usize];
+            assert_eq!(edge["tip"], position.block);
+            assert_eq!(edge["root"], ledger.state_root().unwrap());
+            assert_eq!(edge["issued"], totals.issued);
+            assert_eq!(edge["reserved"], totals.reserved);
+            assert_eq!(edge["balance"], totals.balance);
+            assert_eq!(edge["fees"], totals.fees);
+        }
+    }
+    assert_eq!(ledger.totals().score, 7202);
 
     let mut view = start_first_maturity_study(&binding, ns, &join.hash, &bodies, ELIGIBLE).unwrap();
     // Independently validate the old-only nonces sent by the HTTP worker.
