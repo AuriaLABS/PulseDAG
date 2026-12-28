@@ -284,7 +284,7 @@ jobs:
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-work.txt
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work 2>&1 | tee "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored' "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
           # Separate miner processes; the ignored test is the body of each one.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
           grep -Fq 'test result: ok. 3 passed; 0 failed; 1 ignored' "$log"

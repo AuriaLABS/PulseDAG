@@ -58,9 +58,11 @@ async fn submit<H: Gd08WorkHost>(
     Json(input): Json<PulseHashD8NonceSubmission>,
 ) -> Response {
     blocking(move || {
-        let block = service.rpc.submit(&input)?;
-        service.host.published(&block);
-        Ok((StatusCode::CREATED, block.hash).into_response())
+        let solution = service.rpc.submit(&input)?;
+        if !solution.repeated {
+            service.host.published(&solution.block);
+        }
+        Ok((StatusCode::CREATED, solution.block.hash).into_response())
     })
     .await
 }

@@ -30,7 +30,7 @@ struct Work {
 pub enum Gd08WorkerEvent {
     /// The node acknowledged this block after writing it.
     Mined(String),
-    /// Another worker solved the job, or the node no longer holds it.
+    /// The node no longer holds the job, so this block was not used.
     Stale(String),
     /// The reply to this block was lost and the node no longer holds its job. It may
     /// or may not have been written.
@@ -97,7 +97,7 @@ impl Gd08Worker {
                 tried += SLICE;
                 continue;
             };
-            // This job has nothing more to give, whatever the node answers.
+            // Never offer this nonce again, whatever the node answers.
             tried += SLICE;
             if self
                 .submit(&work.job_id, nonce, hash, &mut observe)
@@ -156,7 +156,7 @@ impl Gd08Worker {
         .await?
     }
 
-    /// Repeat until the node answers: sending one solution twice cannot make two blocks.
+    /// Repeat until the node answers: a repeated solution returns the first receipt.
     async fn submit(
         &self,
         job_id: &str,

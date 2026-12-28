@@ -405,5 +405,10 @@ async fn http_answers_match_the_work_service() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(rpc.journal().base().unwrap().tip, receipt);
     assert_eq!(host.published.lock().unwrap()[0].hash, receipt);
-    assert_eq!(send("POST", good.to_string()).await.0, StatusCode::CONFLICT);
+    // A worker that lost the answer gets it again, and the block is relayed once.
+    assert_eq!(
+        send("POST", good.to_string()).await,
+        (StatusCode::CREATED, receipt)
+    );
+    assert_eq!(host.published.lock().unwrap().len(), 1);
 }
