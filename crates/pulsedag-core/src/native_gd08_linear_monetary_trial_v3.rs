@@ -87,7 +87,7 @@ fn apply_verified_transfer(
         let coin = state
             .utxos
             .get(&input.previous_output)
-            .ok_or_else(|| invalid("missing, spent or immature input"))?;
+            .ok_or_else(|| invalid("missing or spent input"))?;
         view.insert(input.previous_output.clone(), coin.clone());
     }
     verify_full_signed_spend(tx, chain_id, &view)?;
@@ -122,9 +122,72 @@ fn apply_verified_transfer(
     Ok(())
 }
 
+/// GD-08 rule 3 for an immature reward (owner decision, 2026-12-28): a fully signed
+/// spend whose only unavailable inputs are pending rewards is skipped on its own, pays
+/// no fee, and leaves its block valid. Returns false when the ordinary path must decide.
+///
+/// `settled` is the economic score already closed before the spending block. A reward
+/// that has matured by then but was not released by this trial is unsupported, not
+/// immature. Outputs of a skipped spend are not tracked: their spends fail closed.
+fn is_immature_reward_spend(
+    state: &UtxoState,
+    pending: &VecDeque<(u64, Utxo)>,
+    tx: &crate::types::Transaction,
+    chain_id: &str,
+    settled: u64,
+    cadence: &[MonetaryCadenceSegment],
+) -> Result<bool, PulseError> {
+    let mut view = BTreeMap::new();
+    let mut immature = false;
+    for input in &tx.inputs {
+        let outpoint = &input.previous_output;
+        let coin = if let Some(coin) = state.utxos.get(outpoint) {
+            coin
+        } else if let Some((origin, coin)) =
+            pending.iter().find(|(_, coin)| &coin.outpoint == outpoint)
+        {
+            if economic_maturity_reached(*origin, settled, cadence)
+                .map_err(|e| invalid(e.to_string()))?
+            {
+                return Err(invalid("matured reward not released before this position"));
+            }
+            immature = true;
+            coin
+        } else {
+            return Ok(false);
+        };
+        view.insert(outpoint.clone(), coin.clone());
+    }
+    if immature {
+        verify_full_signed_spend(tx, chain_id, &view)?;
+    }
+    Ok(immature)
+}
+
+/// Keep the identity of a skipped spend in the created-output history, which every
+/// checkpoint commits to, so that no later block can repeat it. Two merged siblings
+/// may both carry it.
+fn remember_skipped(
+    created: &mut BTreeSet<OutPoint>,
+    tx: &crate::types::Transaction,
+    sibling: bool,
+) -> Result<(), PulseError> {
+    for index in 0..tx.outputs.len() {
+        let fresh = created.insert(OutPoint {
+            txid: tx.txid.clone(),
+            index: u32::try_from(index).map_err(|_| invalid("output index overflow"))?,
+        });
+        if !fresh && !sibling {
+            return Err(invalid("repeated output history"));
+        }
+    }
+    Ok(())
+}
+
 /// Rebuild from the full pinned genesis; no caller-supplied balances.
 /// Outputs are diagnostics only. Reject any unsupported nonlinear history,
-/// missing/immature input, duplicate spend, bad signature or root mismatch.
+/// missing input, duplicate spend, bad signature or root mismatch. A signed spend of an
+/// immature reward is skipped without rejecting its block.
 /// Apply ordinary spends before end-of-score maturity; rewards mature only
 /// under the explicit trial economic schedule, never wall time or header height.
 pub fn inspect_dormant_native_linear_monetary_trial(
@@ -262,6 +325,17 @@ fn apply_linear_trial_block(
     validate_reward_claim_transaction_v3(claim, chain_id).map_err(|e| invalid(e.to_string()))?;
     let mut fees = 0_u64;
     for tx in block.transactions.iter().skip(1) {
+        if is_immature_reward_spend(
+            &replay.state,
+            &replay.pending,
+            tx,
+            chain_id,
+            replay.report.monetary_score,
+            cadence,
+        )? {
+            remember_skipped(&mut replay.created, tx, false)?;
+            continue;
+        }
         apply_verified_transfer(
             &mut replay.state,
             &mut replay.created,
@@ -746,7 +820,7 @@ fn reconcile_verified_siblings(
         if !merge.header.parents.contains(hash) {
             continue;
         }
-        if position.economic_score.is_none() {
+        let Some(score) = position.economic_score else {
             excluded_by_policy.extend(
                 envelopes[hash]
                     .transactions
@@ -756,7 +830,7 @@ fn reconcile_verified_siblings(
             );
             fees_by_block.insert(hash.clone(), 0);
             continue;
-        }
+        };
         let mut fee = 0_u64;
         for tx in envelopes[hash].transactions.iter().skip(1) {
             if txids.contains(&tx.txid)
@@ -766,6 +840,17 @@ fn reconcile_verified_siblings(
                             && losing_txids.contains(&input.previous_output.txid))
                 })
             {
+                losing_txids.insert(tx.txid.clone());
+                skipped.push((hash.clone(), tx.txid.clone()));
+            } else if is_immature_reward_spend(
+                &opening.state,
+                &opening.pending,
+                tx,
+                chain_id,
+                score.saturating_sub(1),
+                cadence,
+            )? {
+                remember_skipped(&mut opening.created, tx, true)?;
                 losing_txids.insert(tx.txid.clone());
                 skipped.push((hash.clone(), tx.txid.clone()));
             } else {
@@ -792,12 +877,25 @@ fn reconcile_verified_siblings(
 
     // Unlike a side-block conflict loser, a transfer included by the merge
     // itself must be valid against the reconciled ordinary state. A spent,
-    // excluded, immature or duplicate input fails the entire trial. No new
-    // reward is materialized until after every merge transfer is verified.
+    // excluded or duplicate input fails the entire trial; a signed spend of an
+    // immature reward is only skipped. No new reward is materialized until after
+    // every merge transfer is verified.
     let mut merge_fees = 0_u64;
     for tx in merge.transactions.iter().skip(1) {
         if !txids.insert(tx.txid.clone()) {
             return Err(invalid("duplicate merge transfer"));
+        }
+        if is_immature_reward_spend(
+            &opening.state,
+            &opening.pending,
+            tx,
+            chain_id,
+            schedule.final_economic_score.saturating_sub(1),
+            cadence,
+        )? {
+            remember_skipped(&mut opening.created, tx, false)?;
+            skipped.push((candidate.clone(), tx.txid.clone()));
+            continue;
         }
         apply_verified_transfer(
             &mut opening.state,
@@ -3076,23 +3174,62 @@ mod tests {
             vec![],
         );
         let spend = signed_spend(&key, &r1.outpoint, subsidy1);
-        // Block 2 is the maturity boundary, so the same signed spend there
-        // must fail even if its PoW and transaction commitment are valid.
-        let premature = mine(&b1.hash, 2, &owner, empty, vec![spend.clone()]);
-        let bad = BTreeMap::from([
-            (g.clone(), genesis.clone()),
-            (b1.hash.clone(), b1.clone()),
-            (premature.hash.clone(), premature.clone()),
-        ]);
-        assert!(inspect_dormant_native_linear_monetary_trial(
-            CHAIN,
-            NS,
-            &g,
-            &premature.hash,
-            &bad,
-            &CADENCE,
-        )
-        .is_err());
+        // Block 2 is the maturity boundary: its reward of block 1 releases after the
+        // spends. The same signed spend there is skipped, pays no fee and leaves the
+        // block valid. A bad signature or an unknown input still rejects the block.
+        let matured = expected.compute_state_root().unwrap();
+        let mut forged = spend.clone();
+        forged.inputs[0].signature = "00".repeat(64);
+        forged.txid = compute_txid_v2(&forged, CHAIN).unwrap();
+        let mut other = r1.outpoint.clone();
+        other.index += 1;
+        let unknown = signed_spend(&key, &other, subsidy1);
+        for (tx, root, valid) in [
+            (&spend, &matured, true),
+            (&spend, &empty, false),
+            (&forged, &matured, false),
+            (&unknown, &matured, false),
+        ] {
+            let early = mine(&b1.hash, 2, &owner, root.clone(), vec![tx.clone()]);
+            let corpus = BTreeMap::from([
+                (g.clone(), genesis.clone()),
+                (b1.hash.clone(), b1.clone()),
+                (early.hash.clone(), early.clone()),
+            ]);
+            let replay = inspect_dormant_native_linear_monetary_trial(
+                CHAIN,
+                NS,
+                &g,
+                &early.hash,
+                &corpus,
+                &CADENCE,
+            );
+            assert_eq!(replay.is_ok(), valid);
+            if let Ok(report) = replay {
+                assert_eq!((report.applied_transfers, report.mature_rewards), (0, 1));
+                assert_eq!(report.spendable_atoms, subsidy1);
+                assert_eq!(
+                    report.pending_reward_atoms,
+                    subsidy_atoms_for_score(2, &CADENCE).unwrap()
+                );
+                // The input is live one block later, but its identity is used up.
+                let repeat = mine(&early.hash, 3, &owner, empty.clone(), vec![tx.clone()]);
+                let mut corpus = corpus.clone();
+                corpus.insert(repeat.hash.clone(), repeat.clone());
+                let repeated = inspect_dormant_native_linear_monetary_trial(
+                    CHAIN,
+                    NS,
+                    &g,
+                    &repeat.hash,
+                    &corpus,
+                    &CADENCE,
+                );
+                assert!(repeated
+                    .unwrap_err()
+                    .to_string()
+                    .contains("repeated output history"));
+            }
+        }
 
         expected = UtxoState::default();
         insert_coin(
@@ -3458,8 +3595,53 @@ mod tests {
                 + paid.hypothetical_post_maturity_pending_atoms,
             paid.hypothetical_total_issued_atoms
         );
-        // A replayed sibling spend or an immature common reward must not
-        // be silently skipped just because the candidate has valid PoW.
+        // The common reward is still immature for the first sibling: its spend is
+        // skipped there. It matures at the end of that position, which this trial
+        // does not release in between, so the second sibling fails closed instead.
+        let early = signed_spend(&key, &r3.outpoint, r3.amount);
+        let mut idle = opening.clone();
+        insert_coin(&mut idle, r3.clone()).unwrap();
+        let idle = idle.compute_state_root().unwrap();
+        let mut outcomes = BTreeSet::new();
+        let peers = [(&a, &b, 1), (&b, &a, 3)];
+        for (tag, (peer, replaced, fee)) in (0..16).zip(peers.into_iter().cycle()) {
+            let miner = format!("pulse1early{tag}");
+            let c = mine(
+                &a.header.parents[0],
+                4,
+                &miner,
+                idle.clone(),
+                vec![early.clone()],
+            );
+            let parents = vec![peer.hash.clone(), c.hash.clone()];
+            let merge = mine_with_parents(parents, 5, &owner, "ab".repeat(32), vec![]);
+            let mut corpus = corpus.clone();
+            corpus.remove(&replaced.hash);
+            corpus.remove(&join.hash);
+            corpus.insert(c.hash.clone(), c.clone());
+            corpus.insert(merge.hash.clone(), merge.clone());
+            let result = inspect_dormant_native_sibling_fee_trial(
+                CHAIN,
+                NS,
+                &g,
+                &merge.hash,
+                &corpus,
+                &CADENCE,
+                0,
+            );
+            outcomes.insert(result.is_ok());
+            match result {
+                Ok(report) => {
+                    assert_eq!(report.skipped, [(c.hash.clone(), early.txid.clone())]);
+                    assert_eq!((report.total_fees, report.fees_by_block[&c.hash]), (fee, 0));
+                    assert_eq!(report.unchanged_pending_reward_atoms, r3.amount);
+                }
+                Err(error) => assert!(error.to_string().contains("matured reward not released")),
+            }
+        }
+        assert_eq!(outcomes.len(), 2);
+        // A replayed sibling spend, or a common reward that matured between the
+        // siblings, must not be silently skipped by a merge with valid PoW.
         for bad_tx in [a_tx.clone(), signed_spend(&key, &r3.outpoint, r3.amount)] {
             let bad_join = mine_with_parents(
                 vec![a.hash.clone(), b.hash.clone()],

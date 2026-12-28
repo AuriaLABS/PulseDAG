@@ -329,7 +329,6 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-ghostdag-forged-score-parents.yml`
 - `v3-ghostdag-k32-k33-real-pow.yml`
 - `v3-kaspa-free-pow-reference.yml`
-- `v3-monetary-finality-reorg-regression.yml`
 - `v3-monetary-policy.yml`
 - `v3-monetary-reachability.yml`
 - `v3-native-firstseen-trace-research.yml`
@@ -341,7 +340,6 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-real-pow-weighted-fork.yml`
 - `v3-reward-claim-maturity-utxo-preview.yml`
 - `v3-signed-cold-frame-replay.yml`
-- `v3-signed-spend-aba-evidence.yml`
 - `v3-untrusted-ghostdag-cache-retarget.yml`
 
 ### Network / recovery (26)

@@ -11,6 +11,7 @@ use pulsedag_core::{
     block_envelope_v3::{build_block_envelope_v3, BlockEnvelopeV3},
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     header_v3::BlockHeaderV3,
+    mature_reward_prefix_score_v3,
     monetary_v3::{
         economic_maturity_reached, max_coinbase_claim_atoms, subsidy_atoms_for_score,
         total_supply_atoms_for_score, COINBASE_MATURITY_NS, CONSENSUS_BURN_BPS,
@@ -24,7 +25,6 @@ use pulsedag_core::{
         validate_reward_claim_transaction_v3,
     },
     state::UtxoState,
-    state_replay_v3::mature_reward_prefix_score_v3,
     types::{compute_merkle_root, Transaction, Utxo},
 };
 

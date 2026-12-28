@@ -15,9 +15,9 @@
 //! - block ancestry: [`SpendPositionV3::in_past`] is trusted as given;
 //! - reward settlement, state roots, persistence and serialization of the writer.
 //!
-//! The seconds-based `types::Block` adapter (`state_replay_v3`) is not a consumer. Its
-//! Merkle root commits to txids, and a v3 txid deliberately excludes signatures, so
-//! that body format cannot commit to hybrid witnesses. Only `BlockEnvelopeV3` can.
+//! Only `BlockEnvelopeV3` bodies can use it. The Merkle root of a `types::Block` commits
+//! to txids, and a v3 txid deliberately excludes signatures, so that body format cannot
+//! commit to hybrid witnesses. The adapter built on it was retired and deleted.
 //!
 //! No runtime, RPC, P2P or startup path calls this module yet.
 

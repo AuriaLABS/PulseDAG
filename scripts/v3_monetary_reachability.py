@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = "pulsedag.v3-monetary-reachability-evidence.v1"
-AUDITOR_VERSION = 18
+AUDITOR_VERSION = 19
 
 EXPECTED_LEGACY_DEFINITION = "crates/pulsedag-core/src/validation.rs"
 EXPECTED_LEGACY_CALLS = {
@@ -27,12 +27,6 @@ V3_SENSITIVE_PATHS = [
     "crates/pulsedag-core/src/monetary_audit_v3.rs",
     "crates/pulsedag-core/src/validation_v3.rs",
     "crates/pulsedag-core/src/reward_settlement_v3.rs",
-    "crates/pulsedag-core/src/state_replay_v3.rs",
-    "crates/pulsedag-core/src/live_reward_settlement_v3.rs",
-    "crates/pulsedag-core/src/mining_template_v3.rs",
-    "crates/pulsedag-core/src/mined_block_v3.rs",
-    "crates/pulsedag-core/src/network_block_v3.rs",
-    "crates/pulsedag-core/src/network_runtime_v3.rs",
 ]
 
 FORBIDDEN_V3_LIVE_MARKERS = [
@@ -42,10 +36,16 @@ FORBIDDEN_V3_LIVE_MARKERS = [
     "validate_coinbase_reward(",
 ]
 
-# The seconds-based monetary-v3 adapter is retired (owner decision, 2026-12-26).
-# Until its modules are deleted, no daemon, miner or RPC production code may name
-# them: a persisted monetary sidecar is refused, never evaluated.
-RETIRED_ADAPTER_CONSUMER_ROOTS = ("apps/", "crates/pulsedag-rpc/", "crates/pulsedag-p2p/")
+# The seconds-based monetary-v3 adapter was retired (owner decision, 2026-12-26) and
+# deleted. Neither its modules nor its names may return, not even in test code.
+RETIRED_ADAPTER_MODULES = [
+    "crates/pulsedag-core/src/state_replay_v3.rs",
+    "crates/pulsedag-core/src/live_reward_settlement_v3.rs",
+    "crates/pulsedag-core/src/mining_template_v3.rs",
+    "crates/pulsedag-core/src/mined_block_v3.rs",
+    "crates/pulsedag-core/src/network_block_v3.rs",
+    "crates/pulsedag-core/src/network_runtime_v3.rs",
+]
 RETIRED_ADAPTER_SYMBOLS = [
     "rebuild_authoritative_state_v3",
     "materialize_authoritative_state_v3",
@@ -70,36 +70,29 @@ RETIRED_ADAPTER_SYMBOLS = [
     "mined_block_v3",
     "network_block_v3",
     "network_runtime_v3",
-    "mining_template_v3",
+    "pulsedag_core::mining_template_v3",
+    "crate::mining_template_v3",
     "live_reward_settlement_v3",
+    "verify_monetary_v3_runtime_state",
+    "persist_production_v3_genesis_and_runtime",
+    "load_or_init_production_v3_p2p_runtime",
 ]
 RETIRED_ADAPTER_RE = re.compile(r"\b(" + "|".join(RETIRED_ADAPTER_SYMBOLS) + r")\b")
 
 
 def retired_adapter_hits(path: str, text: str) -> list:
-    """Production references to the retired adapter from a live surface."""
-    if not path.startswith(RETIRED_ADAPTER_CONSUMER_ROOTS):
-        return []
+    """Any reference to the deleted adapter, in production or test code."""
     return [
         {"path": path, "line": line_for_offset(text, match.start()), "symbol": match.group(1)}
         for match in RETIRED_ADAPTER_RE.finditer(code_source(text))
     ]
 
 
+def retired_adapter_modules(root: Path) -> list:
+    return [path for path in RETIRED_ADAPTER_MODULES if (root / path).exists()]
+
+
 REQUIRED_LIVE_MARKERS = {
-    "crates/pulsedag-core/src/state_replay_v3.rs": [
-        "rebuild_authoritative_state_v3",
-        "materialize_authoritative_pre_candidate_state_v3",
-        "validate_reward_claim_transaction_v3",
-        "eligible_fees_by_score",
-        "settlement_outpoint_v3",
-    ],
-    "crates/pulsedag-core/src/mining_template_v3.rs": [
-        "build_monetary_mining_template_v3",
-        "build_reward_claim_transaction_v3",
-        "ordinary transaction {} is inputless",
-        "reward claim must remain amountless",
-    ],
     "crates/pulsedag-core/src/validation_v3.rs": [
         "HiddenIssuancePath",
         "validate_reward_claim_transaction_v3",
@@ -109,23 +102,6 @@ REQUIRED_LIVE_MARKERS = {
         "audit_monetary_state_v3",
         "hidden_issuance_paths: 0",
         "SupplyMismatch",
-    ],
-    "crates/pulsedag-core/src/mined_block_v3.rs": [
-        "accept_monetary_v3_mined_block_atomically",
-        "validate_ordered_monetary_reward_v3",
-        "audit_monetary_state_v3",
-    ],
-    "crates/pulsedag-core/src/network_block_v3.rs": [
-        "validate_monetary_v3_p2p_staging_envelope",
-        "additional inputless transaction",
-        "validate_ordered_monetary_reward_v3",
-        "audit_monetary_state_v3",
-    ],
-    "crates/pulsedag-core/src/network_runtime_v3.rs": [
-        "validate_monetary_v3_p2p_runtime_snapshot",
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "validate_monetary_v3_p2p_staging_envelope",
-        "audit_authoritative_monetary_state",
     ],
     "crates/pulsedag-rpc/src/handlers/monetary_activation_guard.rs": [
         "ensure_legacy_mining_disabled_when_monetary_v3_active",
@@ -158,34 +134,9 @@ REQUIRED_LIVE_MARKERS = {
 }
 
 REQUIRED_LIVE_CALLS = {
-    "crates/pulsedag-core/src/state_replay_v3.rs": [
-        "validate_reward_claim_transaction_v3",
-        "settlement_outpoint_v3",
-    ],
-    "crates/pulsedag-core/src/mining_template_v3.rs": [
-        "build_reward_claim_transaction_v3",
-        "validate_reward_claim_transaction_v3",
-    ],
     "crates/pulsedag-core/src/validation_v3.rs": [
         "validate_reward_claim_transaction_v3",
         "max_coinbase_claim_atoms",
-    ],
-    "crates/pulsedag-core/src/mined_block_v3.rs": [
-        "validate_ordered_monetary_reward_v3",
-        "audit_monetary_state_v3",
-        "materialize_authoritative_state_v3",
-    ],
-    "crates/pulsedag-core/src/network_block_v3.rs": [
-        "validate_monetary_v3_p2p_staging_envelope",
-        "validate_ordered_monetary_reward_v3",
-        "audit_monetary_state_v3",
-        "validate_live_reward_settlement_v3",
-    ],
-    "crates/pulsedag-core/src/network_runtime_v3.rs": [
-        "validate_monetary_v3_p2p_staging_envelope",
-        "audit_authoritative_monetary_state",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        "materialize_authoritative_pre_candidate_state_v3",
     ],
     "crates/pulsedag-rpc/src/handlers/monetary_activation_guard.rs": [
         "protocol_monetary_activation_record",
@@ -213,10 +164,6 @@ REQUIRED_REGRESSION_MARKERS = {
         "monetary_sidecar_disables_every_legacy_mining_surface",
     "apps/pulsedagd/src/activated_v2_runtime.rs":
         "monetary_sidecar_without_activated_capabilities_refuses_legacy_startup",
-    "crates/pulsedag-core/src/network_block_v3.rs":
-        "legacy_height_subsidy_block_is_rejected_before_p2p_staging",
-    "crates/pulsedag-core/src/mined_block_v3.rs":
-        "legacy_height_subsidy_coinbase_is_rejected_under_monetary_activation",
 }
 
 CFG_ATTR_RE = re.compile(r"#\[\s*cfg\s*\(")
@@ -228,89 +175,9 @@ REQUIRED_LOCAL_DEFINITIONS = {
     "crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs": {
         "check_monetary_v3_mining_template_activation",
     },
-    "crates/pulsedag-core/src/network_block_v3.rs": {
-        "validate_monetary_v3_p2p_staging_envelope",
-    },
-    "crates/pulsedag-core/src/network_runtime_v3.rs": {
-        "audit_authoritative_monetary_state",
-    },
 }
 
-REQUIRED_LOCAL_CALLS = {
-    "crates/pulsedag-core/src/network_runtime_v3.rs": {
-        "audit_authoritative_monetary_state": [
-            "crate::audit_monetary_state_v3",
-            "crate::validate_live_reward_settlement_v3",
-        ],
-    },
-}
 
-REQUIRED_AUTHORITY_ARGUMENT_CALLS = [
-    {
-        "path": "crates/pulsedag-core/src/network_runtime_v3.rs",
-        "function": "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "outer_call": "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        "argument_index": 5,
-        "tuple_index": 0,
-        "required_call": "crate::materialize_authoritative_state_v3",
-    },
-    {
-        "path": "crates/pulsedag-core/src/network_runtime_v3.rs",
-        "function": "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "outer_call": "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        "argument_index": 5,
-        "tuple_index": 1,
-        "required_call": "crate::materialize_authoritative_pre_candidate_state_v3",
-    },
-]
-
-REQUIRED_RUNTIME_PERSISTENCE_CALLBACKS = {
-    "crates/pulsedag-core/src/network_runtime_v3.rs": {
-        "function": "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "constructor": "ActivatedV2P2pRuntimePersistence::new",
-        "audit": "audit_authoritative_monetary_state",
-        "persist": ["persist_runtime", "persist_one", "persist_bundle"],
-        "expected_bodies": [
-            """
-            validate_runtime_transient_monetary_envelopes(
-                prepared_state,
-                prepared_runtime,
-                identity,
-            )?;
-            audit_authoritative_monetary_state(prepared_state, cadence_segments)?;
-            persist_runtime(prepared_state, prepared_runtime)
-            """,
-            """
-            validate_runtime_transient_monetary_envelopes(
-                prepared_state,
-                prepared_runtime,
-                identity,
-            )?;
-            validate_runtime_accepted_block_reward(
-                prepared_state,
-                accepted_block,
-                cadence_segments,
-            )?;
-            audit_authoritative_monetary_state(prepared_state, cadence_segments)?;
-            persist_one(accepted_block, prepared_state, prepared_runtime)
-            """,
-            """
-            validate_runtime_transient_monetary_envelopes(
-                prepared_state,
-                prepared_runtime,
-                identity,
-            )?;
-            validate_runtime_promoted_bundle_rewards(
-                prepared_state,
-                bundle,
-                cadence_segments,
-            )?;
-            audit_authoritative_monetary_state(prepared_state, cadence_segments)?;
-            persist_bundle(bundle, prepared_state, prepared_runtime)
-            """,
-        ],
-    },
-}
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BLOCK_SUBSIDY_IDENT_RE = re.compile(r"\bblock_subsidy\b")
 ALIAS_RE = re.compile(r"\bblock_subsidy\s+as\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -767,41 +634,6 @@ def _split_top_level_args(text: str) -> list:
             args.append(text[start:i].strip())
             start = i + 1
     args.append(text[start:].strip())
-    return args
-
-
-def _split_rust_top_level_args(text: str) -> list:
-    """Split Rust call/tuple arguments while keeping closure parameter lists intact."""
-    lexed = code_source(text)
-    args = []
-    start = 0
-    stack = []
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    closers = set(pairs.values())
-    in_closure_params = False
-    i = 0
-    while i < len(lexed):
-        ch = lexed[i]
-        if ch == "|" and not stack:
-            # A top-level pipe opens or closes closure parameters.
-            # Double-pipe is a zero-argument closure delimiter.
-            if i + 1 < len(lexed) and lexed[i + 1] == "|":
-                i += 2
-                continue
-            in_closure_params = not in_closure_params
-        elif not in_closure_params:
-            if ch in pairs:
-                stack.append(ch)
-            elif ch in closers:
-                if stack and pairs[stack[-1]] == ch:
-                    stack.pop()
-            elif ch == "," and not stack:
-                args.append(text[start:i].strip())
-                start = i + 1
-        i += 1
-    tail = text[start:].strip()
-    if tail:
-        args.append(tail)
     return args
 
 
@@ -1305,75 +1137,6 @@ def has_live_call(text: str, name: str) -> bool:
     return bool(live_call_offsets(text, name))
 
 
-def has_live_qualified_call(text: str, path: str) -> bool:
-    """Require an exact qualified Rust call path such as crate::foo(...)."""
-    source = executable_source(text)
-    parts = path.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return False
-    qualified = r"\s*::\s*".join(re.escape(part) for part in parts)
-    return bool(re.search(rf"(?<![A-Za-z0-9_]){qualified}\s*\(", source))
-
-
-def direct_top_level_call_offsets(text: str, path: str) -> list:
-    """Return direct top-level statement calls to an exact Rust path."""
-    source = executable_source(text)
-    parts = path.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return []
-    qualified = r"\s*::\s*".join(re.escape(part) for part in parts)
-    call_re = re.compile(rf"(?<![A-Za-z0-9_]){qualified}\s*\(")
-    offsets = []
-
-    for match in call_re.finditer(source):
-        if _brace_depth_at(source, match.start()) != 0:
-            continue
-        statement_start = 0
-        depth = 0
-        for i, ch in enumerate(source[: match.start()]):
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-                if depth == 0:
-                    statement_start = i + 1
-            elif ch == ";" and depth == 0:
-                statement_start = i + 1
-        if source[statement_start : match.start()].strip():
-            continue
-        offsets.append(match.start())
-    return offsets
-
-
-def has_direct_top_level_qualified_call(text: str, path: str) -> bool:
-    """Require an unconditional exact-path call as a direct top-level statement."""
-    return bool(direct_top_level_call_offsets(text, path))
-
-
-def direct_top_level_propagating_call_offsets(text: str, path: str) -> list:
-    """Return direct top-level calls whose Result is immediately propagated with ?;."""
-    source = executable_source(text)
-    direct = set(direct_top_level_call_offsets(source, path))
-    if not direct:
-        return []
-    parts = path.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return []
-    qualified = r"\s*::\s*".join(re.escape(part) for part in parts)
-    call_re = re.compile(rf"(?<![A-Za-z0-9_]){qualified}\s*\(")
-    offsets = []
-    for match in call_re.finditer(source):
-        if match.start() not in direct:
-            continue
-        open_i = source.find("(", match.start(), match.end())
-        end = _skip_matching_delimiter(source, open_i)
-        if end <= open_i:
-            continue
-        if re.match(r"\s*\?\s*;", source[end:]):
-            offsets.append(match.start())
-    return offsets
-
-
 def rust_source_paths(root: Path) -> list:
     paths = []
     for base in ("crates", "apps"):
@@ -1570,347 +1333,6 @@ def required_symbol_shadow_hits(text: str, name: str, allow_top_level_definition
     return hits
 
 
-def _local_function_body(
-    text: str,
-    function_name: str,
-    *,
-    preserve_attributes: bool = False,
-):
-    """Return one production function body, optionally retaining Rust attributes."""
-    source = macro_opaque_source(text) if preserve_attributes else executable_source(text)
-    definition_re = re.compile(rf"\bfn\s+{re.escape(function_name)}\b")
-    matches = list(definition_re.finditer(source))
-    if len(matches) != 1:
-        return None
-
-    match = matches[0]
-    i = match.end()
-    paren_depth = 0
-    bracket_depth = 0
-    angle_depth = 0
-    while i < len(source):
-        ch = source[i]
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "<" and _looks_like_generic_start(source, i):
-            angle_depth += 1
-        elif ch == ">" and angle_depth:
-            angle_depth -= 1
-        elif ch == "{" and paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
-            end = _skip_matching_braces(source, i)
-            if end <= i:
-                return None
-            return source[i + 1 : end - 1]
-        elif ch == ";" and paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
-            return None
-        i += 1
-    return None
-
-
-def required_local_call_hits(text: str, function_name: str, callees: list) -> dict:
-    body = _local_function_body(text, function_name)
-    if body is None:
-        return {
-            "function": function_name,
-            "missing_definition": True,
-            "missing_calls": list(callees),
-        }
-    return {
-        "function": function_name,
-        "missing_definition": False,
-        "missing_calls": [
-            callee
-            for callee in callees
-            if not has_direct_top_level_qualified_call(body, callee)
-        ],
-    }
-
-
-def _expression_is_exact_required_call(expr: str, required_call: str) -> bool:
-    """Return true only when the whole expression is the required call."""
-    source = executable_source(expr).strip()
-    parts = required_call.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return False
-    qualified = r"\s*::\s*".join(re.escape(part) for part in parts)
-    match = re.match(rf"{qualified}\s*\(", source)
-    if not match:
-        return False
-    open_i = source.find("(", match.start(), match.end())
-    end = _skip_matching_delimiter(source, open_i)
-    return end > open_i and not source[end:].strip()
-
-
-def _closure_returns_required_call(expr: str, required_call: str) -> bool:
-    """Require the selected callback itself to return the v3 authority call."""
-    source = executable_source(expr).strip()
-    if source.startswith("&"):
-        source = source[1:].lstrip()
-    if source.startswith("move "):
-        source = source[len("move "):].lstrip()
-    if not source.startswith("|"):
-        return False
-
-    close_pipe = source.find("|", 1)
-    if close_pipe < 0:
-        return False
-    body = source[close_pipe + 1:].strip()
-    if body.startswith("{"):
-        end = _skip_matching_delimiter(body, 0)
-        if end <= 0 or body[end:].strip():
-            return False
-        body = body[1:end - 1].strip()
-
-    return _expression_is_exact_required_call(body, required_call)
-
-
-def required_authority_argument_call_hits(
-    text: str,
-    function_name: str,
-    outer_call: str,
-    argument_index: int,
-    required_call: str,
-    tuple_index=None,
-) -> dict:
-    """Pin one required call to an exact argument of an exact call in one function."""
-    body = _local_function_body(text, function_name)
-    result = {
-        "function": function_name,
-        "outer_call": outer_call,
-        "argument_index": argument_index,
-        "tuple_index": tuple_index,
-        "required_call": required_call,
-        "missing_definition": body is None,
-        "outer_call_count": 0,
-        "argument_count": 0,
-        "missing_argument": True,
-        "missing_tuple_element": tuple_index is not None,
-        "required_call_present": False,
-        "required_call_is_return_value": False,
-    }
-    if body is None:
-        return result
-
-    source = executable_source(body)
-    parts = outer_call.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return result
-    qualified = r"\s*::\s*".join(re.escape(part) for part in parts)
-    call_re = re.compile(rf"(?<![A-Za-z0-9_]){qualified}\s*\(")
-    matches = list(call_re.finditer(source))
-    result["outer_call_count"] = len(matches)
-    if len(matches) != 1:
-        return result
-
-    match = matches[0]
-    open_i = source.find("(", match.start(), match.end())
-    end = _skip_matching_delimiter(source, open_i)
-    if end <= open_i:
-        return result
-    args = _split_rust_top_level_args(source[open_i + 1 : end - 1])
-    result["argument_count"] = len(args)
-    if argument_index >= len(args):
-        return result
-
-    target = args[argument_index]
-    result["missing_argument"] = False
-    if tuple_index is not None:
-        stripped = target.strip()
-        lexed = code_source(stripped)
-        if not stripped.startswith("("):
-            return result
-        tuple_end = _skip_matching_delimiter(lexed, 0)
-        if tuple_end <= 0 or stripped[tuple_end:].strip():
-            return result
-        tuple_args = _split_rust_top_level_args(stripped[1 : tuple_end - 1])
-        if tuple_index >= len(tuple_args):
-            return result
-        target = tuple_args[tuple_index]
-        result["missing_tuple_element"] = False
-
-    result["required_call_present"] = (
-        has_live_qualified_call(target, required_call)
-        if "::" in required_call
-        else has_live_call(target, required_call)
-    )
-    result["required_call_is_return_value"] = _closure_returns_required_call(
-        target, required_call
-    )
-    return result
-
-
-def _braced_closure_bodies(payload: str):
-    """Parse braced closure expressions while retaining attributes for auditing."""
-    source = macro_opaque_source(payload)
-    bodies = []
-    i = 0
-    while True:
-        i = _skip_ws_and_comments(source, i)
-        if i >= len(source):
-            return bodies
-        if source[i] != "|":
-            return None
-        close_pipe = source.find("|", i + 1)
-        if close_pipe < 0:
-            return None
-        body_open = _skip_ws_and_comments(source, close_pipe + 1)
-        if body_open >= len(source) or source[body_open] != "{":
-            return None
-        body_end = _skip_matching_delimiter(source, body_open)
-        if body_end <= body_open:
-            return None
-        bodies.append(source[body_open + 1 : body_end - 1])
-        i = _skip_ws_and_comments(source, body_end)
-        if i >= len(source):
-            return bodies
-        if source[i] != ",":
-            return None
-        i += 1
-
-
-def _runtime_callback_macro_invocations(text: str) -> list:
-    source = code_source(text)
-    macro_re = re.compile(
-        r"\b(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*"
-        r"([A-Za-z_][A-Za-z0-9_]*)!\s*[\(\[\{]"
-    )
-    return [match.group(1) for match in macro_re.finditer(source)]
-
-
-def _normalize_runtime_callback_execution_shape(text: str) -> str:
-    """Canonical callback code shape with comments/literals/macros made explicit."""
-    source = executable_source(text)
-    source = re.sub(r",\s*([)\]])", r"\1", source)
-    return re.sub(r"\s+", "", source)
-
-
-def _runtime_callback_attribute_count(text: str) -> int:
-    """Count real Rust attributes in a callback after comments/literals are blanked."""
-    source = code_source(text)
-    return len(re.findall(r"#\s*!?\s*\[", source))
-
-
-def required_runtime_persistence_callback_hits(
-    text: str,
-    function_name: str,
-    constructor: str,
-    audit_callee: str,
-    persist_callees: list,
-    expected_bodies=None,
-) -> dict:
-    body = _local_function_body(
-        text,
-        function_name,
-        preserve_attributes=True,
-    )
-    base = {
-        "function": function_name,
-        "constructor": constructor,
-        "missing_definition": body is None,
-        "constructor_count": 0,
-        "callback_count": 0,
-        "callbacks": [],
-    }
-    if body is None:
-        return base
-
-    source = macro_opaque_source(body)
-    parts = constructor.split("::")
-    if not parts or any(not IDENT_RE.fullmatch(part) for part in parts):
-        return base
-    qualified_constructor = r"\s*::\s*".join(re.escape(part) for part in parts)
-    constructor_re = re.compile(
-        rf"(?<![A-Za-z0-9_]){qualified_constructor}\s*\("
-    )
-    matches = list(constructor_re.finditer(source))
-    base["constructor_count"] = len(matches)
-    if len(matches) != 1:
-        return base
-
-    match = matches[0]
-    open_i = source.find("(", match.start(), match.end())
-    end = _skip_matching_delimiter(source, open_i)
-    if end <= open_i:
-        return base
-    bodies = _braced_closure_bodies(source[open_i + 1 : end - 1])
-    if bodies is None:
-        return base
-    base["callback_count"] = len(bodies)
-
-    for index, persist_callee in enumerate(persist_callees):
-        if index >= len(bodies):
-            base["callbacks"].append(
-                {
-                    "index": index,
-                    "persist_callee": persist_callee,
-                    "missing_callback": True,
-                    "audit_reference_count": 0,
-                    "persist_reference_count": 0,
-                    "macro_invocation_count": 0,
-                    "macro_invocations": [],
-                    "attribute_count": 0,
-                    "execution_shape_matches": False,
-                    "missing_audit": True,
-                    "audit_result_propagated": False,
-                    "missing_persist": True,
-                    "audit_before_persist": False,
-                }
-            )
-            continue
-        closure_body = bodies[index]
-        closure_code = code_source(closure_body)
-        macro_invocations = _runtime_callback_macro_invocations(closure_body)
-        attribute_count = _runtime_callback_attribute_count(closure_body)
-        observed_shape = _normalize_runtime_callback_execution_shape(closure_body)
-        expected_shape = (
-            _normalize_runtime_callback_execution_shape(expected_bodies[index])
-            if expected_bodies is not None and index < len(expected_bodies)
-            else None
-        )
-        execution_shape_matches = (
-            expected_shape is None or observed_shape == expected_shape
-        )
-        audit_reference_count = len(
-            re.findall(rf"\b{re.escape(audit_callee)}\b", closure_code)
-        )
-        persist_reference_count = len(
-            re.findall(rf"\b{re.escape(persist_callee)}\b", closure_code)
-        )
-        audit_offsets = direct_top_level_call_offsets(closure_body, audit_callee)
-        propagating_audit_offsets = direct_top_level_propagating_call_offsets(
-            closure_body, audit_callee
-        )
-        persist_offsets = direct_top_level_call_offsets(closure_body, persist_callee)
-        base["callbacks"].append(
-            {
-                "index": index,
-                "persist_callee": persist_callee,
-                "missing_callback": False,
-                "audit_reference_count": audit_reference_count,
-                "persist_reference_count": persist_reference_count,
-                "macro_invocation_count": len(macro_invocations),
-                "macro_invocations": macro_invocations,
-                "attribute_count": attribute_count,
-                "execution_shape_matches": execution_shape_matches,
-                "missing_audit": not audit_offsets,
-                "audit_result_propagated": bool(propagating_audit_offsets),
-                "missing_persist": not persist_offsets,
-                "audit_before_persist": bool(
-                    propagating_audit_offsets
-                    and persist_offsets
-                    and min(propagating_audit_offsets) < min(persist_offsets)
-                ),
-            }
-        )
-    return base
-
-
 def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
     errors = []
     definitions = []
@@ -1924,7 +1346,7 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
         raw = path.read_text(encoding="utf-8")
         text = production_source(raw)
         rp = rel(root, path)
-        retired_hits.extend(retired_adapter_hits(rp, text))
+        retired_hits.extend(retired_adapter_hits(rp, raw))
         for match in BLOCK_SUBSIDY_IDENT_RE.finditer(text):
             kind = classify_block_subsidy_hit(text, match.start())
             item = {"path": rp, "line": line_for_offset(text, match.start()), "kind": kind}
@@ -1944,7 +1366,10 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
             aliases.append(item)
 
     if retired_hits:
-        errors.append(f"live surfaces reference the retired monetary-v3 adapter: {retired_hits!r}")
+        errors.append(f"source references the deleted monetary-v3 adapter: {retired_hits!r}")
+    retired_modules = retired_adapter_modules(root)
+    if retired_modules:
+        errors.append(f"deleted monetary-v3 adapter modules returned: {retired_modules!r}")
 
     if len(definitions) != 1 or definitions[0]["path"] != EXPECTED_LEGACY_DEFINITION:
         errors.append(f"legacy block_subsidy definition drift: observed={definitions!r}")
@@ -2018,82 +1443,6 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
                     f"required v3 symbol shadowing in {path} for {name}: {hits!r}"
                 )
 
-    local_call_checks = []
-    for path, functions in REQUIRED_LOCAL_CALLS.items():
-        text = production_source(read_required(root, path))
-        for function_name, callees in functions.items():
-            check = required_local_call_hits(text, function_name, callees)
-            check["path"] = path
-            local_call_checks.append(check)
-            if check["missing_definition"] or check["missing_calls"]:
-                errors.append(
-                    "required local authority calls missing in "
-                    f"{path}::{function_name}: {check!r}"
-                )
-
-    authority_argument_checks = []
-    for contract in REQUIRED_AUTHORITY_ARGUMENT_CALLS:
-        text = production_source(read_required(root, contract["path"]))
-        check = required_authority_argument_call_hits(
-            text,
-            contract["function"],
-            contract["outer_call"],
-            contract["argument_index"],
-            contract["required_call"],
-            contract["tuple_index"],
-        )
-        check["path"] = contract["path"]
-        authority_argument_checks.append(check)
-        if (
-            check["missing_definition"]
-            or check["outer_call_count"] != 1
-            or check["missing_argument"]
-            or check["missing_tuple_element"]
-            or not check["required_call_present"]
-            or not check["required_call_is_return_value"]
-        ):
-            errors.append(
-                "required monetary replay authority is not bound to the expected call argument in "
-                f"{contract['path']}::{contract['function']}: {check!r}"
-            )
-
-    runtime_persistence_callback_checks = []
-    for path, contract in REQUIRED_RUNTIME_PERSISTENCE_CALLBACKS.items():
-        text = production_source(read_required(root, path))
-        check = required_runtime_persistence_callback_hits(
-            text,
-            contract["function"],
-            contract["constructor"],
-            contract["audit"],
-            contract["persist"],
-            contract.get("expected_bodies"),
-        )
-        check["path"] = path
-        runtime_persistence_callback_checks.append(check)
-        callback_failures = [
-            item
-            for item in check["callbacks"]
-            if item["missing_callback"]
-            or item["audit_reference_count"] != 1
-            or item["persist_reference_count"] != 1
-            or item["macro_invocation_count"] != 0
-            or item["attribute_count"] != 0
-            or not item["execution_shape_matches"]
-            or item["missing_audit"]
-            or not item["audit_result_propagated"]
-            or item["missing_persist"]
-            or not item["audit_before_persist"]
-        ]
-        if (
-            check["missing_definition"]
-            or check["constructor_count"] != 1
-            or check["callback_count"] != len(contract["persist"])
-            or callback_failures
-        ):
-            errors.append(
-                "runtime persistence callbacks are not fully audit-pinned in "
-                f"{path}::{contract['function']}: {check!r}"
-            )
 
     regression_checks = []
     for path, marker in REQUIRED_REGRESSION_MARKERS.items():
@@ -2133,19 +1482,17 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
             ],
         },
         "v3_live_forbidden_legacy_authority_hits": forbidden_hits,
-        "retired_adapter_live_references": retired_hits,
+        "retired_adapter_references": retired_hits,
+        "retired_adapter_modules": retired_modules,
         "required_live_guard_checks": marker_checks,
         "required_live_call_checks": call_checks,
         "required_symbol_shadow_checks": shadow_checks,
-        "required_local_call_checks": local_call_checks,
-        "required_authority_argument_call_checks": authority_argument_checks,
-        "required_runtime_persistence_callback_checks": runtime_persistence_callback_checks,
         "required_regression_checks": regression_checks,
         "static_scan_scope": ["crates/*/src/**/*.rs", "apps/*/src/**/*.rs"],
         "claim_boundary": {
             "proves_static_live_authority_shape": True,
             "requires_dynamic_guard_tests": True,
-            "rejects_live_references_to_retired_monetary_adapter": True,
+            "rejects_any_return_of_the_deleted_monetary_adapter": True,
             "strips_all_cfg_test_items": True,
             "handles_cfg_test_comma_items": True,
             "discovers_cfg_test_attributes_from_code_only": True,
@@ -2171,20 +1518,6 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
             "lexes_char_and_byte_char_literals": True,
             "tracks_legacy_aliases": True,
             "verifies_live_call_expressions": True,
-            "pins_underlying_calls_to_required_local_authority_helpers": True,
-            "pins_required_local_callees_to_crate_paths": True,
-            "pins_full_state_and_pre_candidate_replay_callbacks": True,
-            "requires_authority_callback_return_value": True,
-            "requires_direct_top_level_local_authority_calls": True,
-            "resets_direct_statement_boundary_after_top_level_braces": True,
-            "requires_runtime_authority_dynamic_regression": True,
-            "pins_every_runtime_persistence_callback_to_authority_audit": True,
-            "requires_authority_audit_before_runtime_persist": True,
-            "requires_runtime_persistence_audit_result_propagation": True,
-            "rejects_alternate_runtime_persistence_references": True,
-            "rejects_runtime_persistence_callback_macros": True,
-            "rejects_runtime_persistence_callback_attributes": True,
-            "freezes_runtime_persistence_callback_execution_shape": True,
             "excludes_opaque_macro_token_trees_from_live_calls": True,
             "selects_production_cadence": False,
             "freezes_network_identity": False,
@@ -2196,14 +1529,15 @@ def audit(root: Path, candidate_sha: str, candidate_tree: str) -> dict:
 
 
 def self_test() -> None:
-    live = "fn f() { pulsedag_core::prepare_monetary_v3_p2p_block_state(b); }\n"
-    assert retired_adapter_hits("crates/pulsedag-rpc/src/x.rs", production_source(live)) == [
-        {"path": "crates/pulsedag-rpc/src/x.rs", "line": 1, "symbol": "prepare_monetary_v3_p2p_block_state"}
-    ]
-    assert retired_adapter_hits("apps/pulsedagd/src/x.rs", production_source("use pulsedag_core::state_replay_v3::*;\n"))
-    assert not retired_adapter_hits("crates/pulsedag-core/src/x.rs", production_source(live))
-    commented = "// prepare_monetary_v3_p2p_block_state\n#[cfg(test)]\nmod t { " + live + "}\n"
-    assert not retired_adapter_hits("crates/pulsedag-rpc/src/x.rs", production_source(commented))
+    call = "fn f() { pulsedag_core::prepare_monetary_v3_p2p_block_state(b); }\n"
+    for path in ("crates/pulsedag-rpc/src/x.rs", "crates/pulsedag-core/src/x.rs"):
+        assert retired_adapter_hits(path, call) == [
+            {"path": path, "line": 1, "symbol": "prepare_monetary_v3_p2p_block_state"}
+        ]
+    assert retired_adapter_hits("x.rs", "#[cfg(test)]\nmod t { " + call + "}\n")
+    assert retired_adapter_hits("x.rs", "use pulsedag_core::mining_template_v3::*;\n")
+    # The RPC facade module of the same name is unrelated.
+    assert not retired_adapter_hits("x.rs", "pub mod mining_template_v3;\n// " + call)
 
     sample = (
         "fn live() { block_subsidy(1); }\n"
@@ -2557,403 +1891,6 @@ def self_test() -> None:
     )
     assert not has_live_call(byte_char_in_macro, "audit_monetary_state_v3")
 
-    local_authority = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  crate::audit_monetary_state_v3(state)?;\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-        "fn unrelated() { audit_monetary_state_v3(other); }\n"
-    )
-    local_check = required_local_call_hits(
-        local_authority,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert not local_check["missing_definition"]
-    assert local_check["missing_calls"] == []
-
-    local_authority_bypass = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-        "fn unrelated() { audit_monetary_state_v3(other); }\n"
-    )
-    bypass_check = required_local_call_hits(
-        local_authority_bypass,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert bypass_check["missing_calls"] == ["crate::audit_monetary_state_v3"]
-
-    local_shadow_bypass = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  let audit_monetary_state_v3 = |_: &State| -> Result<(), Error> { Ok(()) };\n"
-        "  audit_monetary_state_v3(state)?;\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-    )
-    shadow_check = required_local_call_hits(
-        local_shadow_bypass,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert shadow_check["missing_calls"] == ["crate::audit_monetary_state_v3"]
-
-    nested_body_bypass = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  fn unused(state: &State) { crate::audit_monetary_state_v3(state); }\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-    )
-    nested_check = required_local_call_hits(
-        nested_body_bypass,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert nested_check["missing_calls"] == ["crate::audit_monetary_state_v3"]
-
-    closure_body_bypass = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  let _unused = || crate::audit_monetary_state_v3(state);\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-    )
-    closure_check = required_local_call_hits(
-        closure_body_bypass,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert closure_check["missing_calls"] == ["crate::audit_monetary_state_v3"]
-
-    conditional_body_bypass = (
-        "fn audit_authoritative_monetary_state(state: &State) -> Result<(), Error> {\n"
-        "  if false { crate::audit_monetary_state_v3(state); }\n"
-        "  crate::validate_live_reward_settlement_v3(state)?;\n"
-        "  Ok(())\n"
-        "}\n"
-    )
-    conditional_check = required_local_call_hits(
-        conditional_body_bypass,
-        "audit_authoritative_monetary_state",
-        ["crate::audit_monetary_state_v3", "crate::validate_live_reward_settlement_v3"],
-    )
-    assert conditional_check["missing_calls"] == ["crate::audit_monetary_state_v3"]
-
-    def runtime_callback_fixture(audit_runtime=True, audit_one=True, audit_bundle=True):
-        def callback(audit_enabled, persist_name):
-            audit_line = (
-                "audit_authoritative_monetary_state(prepared, cadence)?; "
-                if audit_enabled
-                else ""
-            )
-            return (
-                "|prepared: &State, runtime: &Runtime| { "
-                + audit_line
-                + f"{persist_name}(prepared, runtime) "
-                + "}"
-            )
-
-        return (
-            "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-            "  let _p = ActivatedV2P2pRuntimePersistence::new(\n"
-            f"    {callback(audit_runtime, 'persist_runtime')},\n"
-            f"    {callback(audit_one, 'persist_one')},\n"
-            f"    {callback(audit_bundle, 'persist_bundle')}\n"
-            "  );\n"
-            "}\n"
-        )
-
-    callback_contract = required_runtime_persistence_callback_hits(
-        runtime_callback_fixture(),
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "ActivatedV2P2pRuntimePersistence::new",
-        "audit_authoritative_monetary_state",
-        ["persist_runtime", "persist_one", "persist_bundle"],
-    )
-    assert callback_contract["constructor_count"] == 1
-    assert callback_contract["callback_count"] == 3
-    assert all(
-        item["audit_reference_count"] == 1
-        and item["persist_reference_count"] == 1
-        and not item["missing_audit"]
-        and item["audit_result_propagated"]
-        and not item["missing_persist"]
-        and item["audit_before_persist"]
-        for item in callback_contract["callbacks"]
-    )
-
-    for omitted_index, flags in enumerate(
-        [(False, True, True), (True, False, True), (True, True, False)]
-    ):
-        omitted = required_runtime_persistence_callback_hits(
-            runtime_callback_fixture(*flags),
-            "drive_monetary_v3_p2p_block_with_runtime_persistence",
-            "ActivatedV2P2pRuntimePersistence::new",
-            "audit_authoritative_monetary_state",
-            ["persist_runtime", "persist_one", "persist_bundle"],
-        )
-        assert omitted["callbacks"][omitted_index]["missing_audit"]
-
-    audit_after_persist = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  let _p = ActivatedV2P2pRuntimePersistence::new(\n"
-        "    |prepared: &State, runtime: &Runtime| { persist_runtime(prepared, runtime); audit_authoritative_monetary_state(prepared, cadence)?; },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_one(prepared, runtime) },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_bundle(prepared, runtime) }\n"
-        "  );\n"
-        "}\n"
-    )
-    after_check = required_runtime_persistence_callback_hits(
-        audit_after_persist,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "ActivatedV2P2pRuntimePersistence::new",
-        "audit_authoritative_monetary_state",
-        ["persist_runtime", "persist_one", "persist_bundle"],
-    )
-    assert after_check["callbacks"][0]["audit_result_propagated"]
-    assert not after_check["callbacks"][0]["audit_before_persist"]
-
-    ignored_audit_result = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  let _p = ActivatedV2P2pRuntimePersistence::new(\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence); persist_runtime(prepared, runtime) },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_one(prepared, runtime) },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_bundle(prepared, runtime) }\n"
-        "  );\n"
-        "}\n"
-    )
-    ignored_result_check = required_runtime_persistence_callback_hits(
-        ignored_audit_result,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "ActivatedV2P2pRuntimePersistence::new",
-        "audit_authoritative_monetary_state",
-        ["persist_runtime", "persist_one", "persist_bundle"],
-    )
-    assert not ignored_result_check["callbacks"][0]["missing_audit"]
-    assert not ignored_result_check["callbacks"][0]["audit_result_propagated"]
-    assert not ignored_result_check["callbacks"][0]["audit_before_persist"]
-
-    alternate_persist_path = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  let _p = ActivatedV2P2pRuntimePersistence::new(\n"
-        "    |prepared: &State, runtime: &Runtime| { if bypass { return persist_runtime(prepared, runtime); } audit_authoritative_monetary_state(prepared, cadence)?; persist_runtime(prepared, runtime) },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_one(prepared, runtime) },\n"
-        "    |prepared: &State, runtime: &Runtime| { audit_authoritative_monetary_state(prepared, cadence)?; persist_bundle(prepared, runtime) }\n"
-        "  );\n"
-        "}\n"
-    )
-    alternate_persist_check = required_runtime_persistence_callback_hits(
-        alternate_persist_path,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "ActivatedV2P2pRuntimePersistence::new",
-        "audit_authoritative_monetary_state",
-        ["persist_runtime", "persist_one", "persist_bundle"],
-    )
-    assert alternate_persist_check["callbacks"][0]["persist_reference_count"] == 2
-
-    runtime_contract = REQUIRED_RUNTIME_PERSISTENCE_CALLBACKS[
-        "crates/pulsedag-core/src/network_runtime_v3.rs"
-    ]
-    frozen_shape_fixture = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  let _p = ActivatedV2P2pRuntimePersistence::new(\n"
-        "    |prepared_state: &State, prepared_runtime: &Runtime| {\n"
-        "      validate_runtime_transient_monetary_envelopes(prepared_state, prepared_runtime, identity)?;\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_runtime(prepared_state, prepared_runtime)\n"
-        "    },\n"
-        "    |accepted_block: &Block, prepared_state: &State, prepared_runtime: &Runtime| {\n"
-        "      validate_runtime_transient_monetary_envelopes(prepared_state, prepared_runtime, identity)?;\n"
-        "      validate_runtime_accepted_block_reward(prepared_state, accepted_block, cadence_segments)?;\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_one(accepted_block, prepared_state, prepared_runtime)\n"
-        "    },\n"
-        "    |bundle: &[Block], prepared_state: &State, prepared_runtime: &Runtime| {\n"
-        "      validate_runtime_transient_monetary_envelopes(prepared_state, prepared_runtime, identity)?;\n"
-        "      validate_runtime_promoted_bundle_rewards(prepared_state, bundle, cadence_segments)?;\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_bundle(bundle, prepared_state, prepared_runtime)\n"
-        "    }\n"
-        "  );\n"
-        "}\n"
-    )
-    frozen_shape_check = required_runtime_persistence_callback_hits(
-        frozen_shape_fixture,
-        runtime_contract["function"],
-        runtime_contract["constructor"],
-        runtime_contract["audit"],
-        runtime_contract["persist"],
-        runtime_contract["expected_bodies"],
-    )
-    assert frozen_shape_check["callback_count"] == 3
-    assert all(
-        item["macro_invocation_count"] == 0
-        for item in frozen_shape_check["callbacks"]
-    )
-    assert all(
-        item["execution_shape_matches"]
-        and not item["missing_audit"]
-        and item["audit_result_propagated"]
-        and not item["missing_persist"]
-        and item["audit_before_persist"]
-        for item in frozen_shape_check["callbacks"]
-    )
-
-    conditional_attribute_fixture = frozen_shape_fixture.replace(
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n",
-        "      #[cfg(feature = \"never\")]\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n",
-        1,
-    )
-    conditional_attribute_check = required_runtime_persistence_callback_hits(
-        conditional_attribute_fixture,
-        runtime_contract["function"],
-        runtime_contract["constructor"],
-        runtime_contract["audit"],
-        runtime_contract["persist"],
-        runtime_contract["expected_bodies"],
-    )
-    assert conditional_attribute_check["callbacks"][0]["attribute_count"] == 1
-    assert conditional_attribute_check["callbacks"][0]["execution_shape_matches"]
-    assert conditional_attribute_check["callbacks"][0]["audit_result_propagated"]
-    assert not conditional_attribute_check["callbacks"][0]["missing_persist"]
-
-    macro_bypass_fixture = frozen_shape_fixture.replace(
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_runtime(prepared_state, prepared_runtime)\n",
-        "      persist_early!(prepared_state, prepared_runtime);\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_runtime(prepared_state, prepared_runtime)\n",
-        1,
-    )
-    macro_bypass_check = required_runtime_persistence_callback_hits(
-        macro_bypass_fixture,
-        runtime_contract["function"],
-        runtime_contract["constructor"],
-        runtime_contract["audit"],
-        runtime_contract["persist"],
-        runtime_contract["expected_bodies"],
-    )
-    assert macro_bypass_check["callbacks"][0]["macro_invocation_count"] == 1
-    assert not macro_bypass_check["callbacks"][0]["execution_shape_matches"]
-
-    helper_bypass_fixture = frozen_shape_fixture.replace(
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_runtime(prepared_state, prepared_runtime)\n",
-        "      persist_early(prepared_state, prepared_runtime)?;\n"
-        "      audit_authoritative_monetary_state(prepared_state, cadence_segments)?;\n"
-        "      persist_runtime(prepared_state, prepared_runtime)\n",
-        1,
-    )
-    helper_bypass_check = required_runtime_persistence_callback_hits(
-        helper_bypass_fixture,
-        runtime_contract["function"],
-        runtime_contract["constructor"],
-        runtime_contract["audit"],
-        runtime_contract["persist"],
-        runtime_contract["expected_bodies"],
-    )
-    assert helper_bypass_check["callbacks"][0]["macro_invocation_count"] == 0
-    assert not helper_bypass_check["callbacks"][0]["execution_shape_matches"]
-
-    authority_fixture = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer(\n"
-        "    block, state, runtime, identity, persistence,\n"
-        "    (&|prepared| crate::materialize_authoritative_state_v3(prepared, cadence),\n"
-        "     &|context, hash| crate::materialize_authoritative_pre_candidate_state_v3(context, hash, cadence)),\n"
-        "    broadcast,\n"
-        "  );\n"
-        "}\n"
-    )
-    authority_ok = required_authority_argument_call_hits(
-        authority_fixture,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        5,
-        "crate::materialize_authoritative_pre_candidate_state_v3",
-        1,
-    )
-    assert authority_ok["required_call_present"]
-    assert authority_ok["required_call_is_return_value"]
-    assert authority_ok["argument_count"] == 7
-    assert not authority_ok["missing_tuple_element"]
-
-    full_state_ok = required_authority_argument_call_hits(
-        authority_fixture,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        5,
-        "crate::materialize_authoritative_state_v3",
-        0,
-    )
-    assert full_state_ok["required_call_present"]
-    assert full_state_ok["required_call_is_return_value"]
-
-    wrong_pre_candidate_fixture = authority_fixture.replace(
-        "crate::materialize_authoritative_pre_candidate_state_v3(context, hash, cadence)",
-        "crate::replay_pre_candidate_state_v2(context, hash)",
-    ) + (
-        "fn unrelated() { "
-        "crate::materialize_authoritative_pre_candidate_state_v3(context, hash, cadence); "
-        "}\n"
-    )
-    authority_bad = required_authority_argument_call_hits(
-        wrong_pre_candidate_fixture,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        5,
-        "crate::materialize_authoritative_pre_candidate_state_v3",
-        1,
-    )
-    assert not authority_bad["required_call_present"]
-
-    wrong_full_state_fixture = authority_fixture.replace(
-        "crate::materialize_authoritative_state_v3(prepared, cadence)",
-        "crate::materialize_authoritative_state_v2(prepared)",
-    ) + (
-        "fn unrelated_full_state() { "
-        "crate::materialize_authoritative_state_v3(prepared, cadence); "
-        "}\n"
-    )
-    full_state_bad = required_authority_argument_call_hits(
-        wrong_full_state_fixture,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        5,
-        "crate::materialize_authoritative_state_v3",
-        0,
-    )
-    assert not full_state_bad["required_call_present"]
-
-    dead_v3_return_bypass_fixture = (
-        "fn drive_monetary_v3_p2p_block_with_runtime_persistence() {\n"
-        "  drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer(\n"
-        "    block, state, runtime, identity, persistence,\n"
-        "    (&|prepared| crate::materialize_authoritative_state_v3(prepared, cadence),\n"
-        "     &|context, hash| {\n"
-        "       let _ = crate::materialize_authoritative_pre_candidate_state_v3(context, hash, cadence);\n"
-        "       crate::replay_pre_candidate_state_v2(context, hash)\n"
-        "     }),\n"
-        "    broadcast,\n"
-        "  );\n"
-        "}\n"
-    )
-    dead_v3_return_bypass = required_authority_argument_call_hits(
-        dead_v3_return_bypass_fixture,
-        "drive_monetary_v3_p2p_block_with_runtime_persistence",
-        "drive_activated_v2_p2p_block_with_runtime_persistence_and_materializer",
-        5,
-        "crate::materialize_authoritative_pre_candidate_state_v3",
-        1,
-    )
-    assert dead_v3_return_bypass["required_call_present"]
-    assert not dead_v3_return_bypass["required_call_is_return_value"]
 
     print("v3 monetary reachability auditor self-test: PASS")
 
