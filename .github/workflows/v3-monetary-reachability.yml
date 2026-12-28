@@ -66,7 +66,9 @@ jobs:
             --out ci-evidence/v3-monetary-reachability/static-reachability.json
           jq -e '
             .result == "PASS" and
-            .auditor_version == 17 and
+            .auditor_version == 18 and
+            .claim_boundary.rejects_live_references_to_retired_monetary_adapter == true and
+            (.retired_adapter_live_references | length) == 0 and
             .claim_boundary.proves_static_live_authority_shape == true and
             .claim_boundary.requires_dynamic_guard_tests == true and
             .claim_boundary.strips_all_cfg_test_items == true and
@@ -148,6 +150,7 @@ jobs:
           run_required pulsedag-core monetary_audit_v3::tests monetary_audit_v3_vectors
           run_required pulsedag-core state_replay_v3::tests state_replay_v3_vectors
           run_required pulsedag-rpc monetary_sidecar_disables_every_legacy_mining_surface rpc_legacy_mining_surfaces_disabled
+          run_required pulsedag-rpc monetary_sidecar_refuses_seconds_based_validation_and_submission rpc_retired_adapter_refused
           run_required pulsedagd monetary_sidecar_without_activated_capabilities_refuses_legacy_startup daemon_legacy_startup_fallback_disabled
           {
             echo "result=PASS"
@@ -160,6 +163,7 @@ jobs:
             echo "monetary_audit_v3_vectors=PASS"
             echo "state_replay_v3_vectors=PASS"
             echo "rpc_legacy_mining_surfaces_disabled=PASS"
+            echo "rpc_retired_adapter_refused=PASS"
             echo "daemon_legacy_startup_fallback_disabled=PASS"
           } > ci-evidence/v3-monetary-reachability/dynamic-tests.txt
 

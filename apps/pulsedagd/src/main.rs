@@ -2185,32 +2185,9 @@ async fn main() -> Result<()> {
         let expected = startup_protocol.restore_identity.as_ref().ok_or_else(|| {
             anyhow::anyhow!("activated-v2 startup selection is missing its protocol identity")
         })?;
-        match storage.protocol_monetary_activation_record()? {
-            Some(record) => {
-                if record.identity != *expected {
-                    return Err(anyhow::anyhow!(
-                        "v3 monetary activation identity does not match activated-v2 startup identity"
-                    ));
-                }
-                if record.reward_finality_policy_version
-                    != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-                {
-                    return Err(anyhow::anyhow!(
-                        "unsupported v3 reward-finality policy {}; implemented live policy is {}",
-                        record.reward_finality_policy_version,
-                        pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-                    ));
-                }
-                storage
-                    .load_monetary_v3_p2p_runtime_snapshot(
-                        expected,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
-                    )?
-                    .0
-            }
-            None => storage.load_or_init_activated_v2_p2p_runtime(expected)?.0,
-        }
+        // `enforce_inactive_persisted_monetary_v3_startup` already refused any
+        // monetary sidecar, so only the activated-v2 runtime can be restored.
+        storage.load_or_init_activated_v2_p2p_runtime(expected)?.0
     } else {
         match startup_protocol.restore_identity.as_ref() {
             Some(expected) => storage.load_or_init_genesis_for_protocol(expected)?,
@@ -2460,21 +2437,11 @@ async fn main() -> Result<()> {
             );
         }
         if cfg.persist_snapshot_on_start {
-            if let Some(monetary) = storage.protocol_monetary_activation_record()? {
-                storage.persist_monetary_v3_p2p_runtime_snapshot(
-                    identity,
-                    &monetary.monetary_cadence_segments,
-                    &monetary.reward_finality_policy_version,
-                    &chain_state,
-                    &startup_activated_v2_p2p_runtime,
-                )?;
-            } else {
-                storage.persist_activated_v2_p2p_runtime_snapshot(
-                    identity,
-                    &chain_state,
-                    &startup_activated_v2_p2p_runtime,
-                )?;
-            }
+            storage.persist_activated_v2_p2p_runtime_snapshot(
+                identity,
+                &chain_state,
+                &startup_activated_v2_p2p_runtime,
+            )?;
         }
         info!(
             protocol_fingerprint = %identity
@@ -2811,7 +2778,7 @@ async fn main() -> Result<()> {
                                         p2p_protocol_identity.as_ref(),
                                         storage.protocol_monetary_activation_record(),
                                     ) {
-                                        (Some(identity), Ok(monetary_activation)) => {
+                                        (Some(identity), Ok(None)) => {
                                             for candidate in preserved_handoff_blocks {
                                                 if imported_chain_state
                                                     .dag
@@ -2823,53 +2790,7 @@ async fn main() -> Result<()> {
                                                 }
 
                                                 let candidate_hash = candidate.hash.clone();
-                                                let drive = if let Some(monetary) =
-                                                    monetary_activation.as_ref()
-                                                {
-                                                    pulsedag_core::drive_monetary_v3_p2p_block_with_runtime_persistence(
-                                                        candidate,
-                                                        &mut imported_chain_state,
-                                                        &mut imported_runtime,
-                                                        identity,
-                                                        &monetary.monetary_cadence_segments,
-                                                        |state: &pulsedag_core::ChainState,
-                                                         durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                                            storage.persist_monetary_v3_p2p_runtime_snapshot(
-                                                                identity,
-                                                                &monetary.monetary_cadence_segments,
-                                                                &monetary.reward_finality_policy_version,
-                                                                state,
-                                                                durable_runtime,
-                                                            )
-                                                        },
-                                                        |candidate: &pulsedag_core::Block,
-                                                         prepared: &pulsedag_core::ChainState,
-                                                         durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                                            storage.persist_monetary_v3_p2p_block_and_runtime(
-                                                                candidate,
-                                                                identity,
-                                                                &monetary.monetary_cadence_segments,
-                                                                &monetary.reward_finality_policy_version,
-                                                                prepared,
-                                                                durable_runtime,
-                                                            )
-                                                        },
-                                                        |bundle: &[pulsedag_core::Block],
-                                                         prepared: &pulsedag_core::ChainState,
-                                                         durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                                            storage.persist_monetary_v3_p2p_blocks_and_runtime(
-                                                                bundle,
-                                                                identity,
-                                                                &monetary.monetary_cadence_segments,
-                                                                &monetary.reward_finality_policy_version,
-                                                                prepared,
-                                                                durable_runtime,
-                                                            )
-                                                        },
-                                                        |_| Ok(()),
-                                                    )
-                                                } else {
-                                                    pulsedag_core::drive_activated_v2_p2p_block_with_runtime_persistence(
+                                                let drive = pulsedag_core::drive_activated_v2_p2p_block_with_runtime_persistence(
                                                         candidate,
                                                         &mut imported_chain_state,
                                                         &mut imported_runtime,
@@ -2905,8 +2826,7 @@ async fn main() -> Result<()> {
                                                             },
                                                         ),
                                                         |_| Ok(()),
-                                                    )
-                                                };
+                                                    );
 
                                                 match drive {
                                                     Ok(drive) => {
@@ -2958,6 +2878,13 @@ async fn main() -> Result<()> {
                                             warn!(
                                                 preserved_count,
                                                 "fast-sync handoff cannot revalidate live transients without activated-v2 identity"
+                                            );
+                                        }
+                                        (Some(_), Ok(Some(_))) => {
+                                            replay_rejected_count = preserved_count;
+                                            warn!(
+                                                preserved_count,
+                                                "fast-sync handoff refused: persisted monetary-v3 activation is INACTIVE"
                                             );
                                         }
                                         (Some(_), Err(error)) => {
@@ -5221,74 +5148,32 @@ async fn main() -> Result<()> {
                                 }
                             };
 
-                            if let Some(monetary) = monetary_activation.as_ref() {
-                                if monetary.identity != identity {
-                                    let reason = format!(
-                                        "v3 monetary activation identity mismatch for inbound block {}",
+                            if monetary_activation.is_some() {
+                                let reason = format!(
+                                        "persisted monetary-v3 activation is INACTIVE; refusing inbound block {}",
                                         block.hash
                                     );
-                                    warn!(
-                                        block_hash = %block.hash,
-                                        "rejected inbound p2p block because monetary identity mismatched activated protocol"
-                                    );
-                                    let _ = storage.append_runtime_event(
-                                        "warn",
-                                        "peer_block_monetary_identity_rejected",
-                                        &reason,
-                                    );
-                                    block_requests.resolve(&block.hash);
-                                    let mut rt = runtime.write().await;
-                                    rt.blockdata_received = rt.blockdata_received.saturating_add(1);
-                                    rt.rejected_p2p_blocks =
-                                        rt.rejected_p2p_blocks.saturating_add(1);
-                                    rt.pulsedag_blocks_rejected_total =
-                                        rt.pulsedag_blocks_rejected_total.saturating_add(1);
-                                    rt.record_rejected_block_reason(
-                                        "monetary_identity_fail_closed",
-                                    );
-                                    rt.last_rejected_peer_block_reason = Some(reason.clone());
-                                    rt.sync_state = "degraded".to_string();
-                                    rt.sync_failures = rt.sync_failures.saturating_add(1);
-                                    rt.sync_pipeline.fallback_after_failure(reason, now_unix());
-                                    continue;
-                                }
-                            }
-
-                            if let Some(monetary) = monetary_activation.as_ref() {
-                                if monetary.reward_finality_policy_version
-                                    != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-                                {
-                                    let reason = format!(
-                                        "unsupported v3 reward-finality policy {} for inbound block {}; implemented live policy is {}",
-                                        monetary.reward_finality_policy_version,
-                                        block.hash,
-                                        pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-                                    );
-                                    warn!(
-                                        block_hash = %block.hash,
-                                        "rejected inbound p2p block because reward-finality policy is not implemented"
-                                    );
-                                    let _ = storage.append_runtime_event(
-                                        "warn",
-                                        "peer_block_monetary_finality_rejected",
-                                        &reason,
-                                    );
-                                    block_requests.resolve(&block.hash);
-                                    let mut rt = runtime.write().await;
-                                    rt.blockdata_received = rt.blockdata_received.saturating_add(1);
-                                    rt.rejected_p2p_blocks =
-                                        rt.rejected_p2p_blocks.saturating_add(1);
-                                    rt.pulsedag_blocks_rejected_total =
-                                        rt.pulsedag_blocks_rejected_total.saturating_add(1);
-                                    rt.record_rejected_block_reason(
-                                        "monetary_finality_fail_closed",
-                                    );
-                                    rt.last_rejected_peer_block_reason = Some(reason.clone());
-                                    rt.sync_state = "degraded".to_string();
-                                    rt.sync_failures = rt.sync_failures.saturating_add(1);
-                                    rt.sync_pipeline.fallback_after_failure(reason, now_unix());
-                                    continue;
-                                }
+                                warn!(
+                                    block_hash = %block.hash,
+                                    "rejected inbound p2p block because persisted monetary-v3 activation is inactive"
+                                );
+                                let _ = storage.append_runtime_event(
+                                    "warn",
+                                    "peer_block_monetary_sidecar_rejected",
+                                    &reason,
+                                );
+                                block_requests.resolve(&block.hash);
+                                let mut rt = runtime.write().await;
+                                rt.blockdata_received = rt.blockdata_received.saturating_add(1);
+                                rt.rejected_p2p_blocks = rt.rejected_p2p_blocks.saturating_add(1);
+                                rt.pulsedag_blocks_rejected_total =
+                                    rt.pulsedag_blocks_rejected_total.saturating_add(1);
+                                rt.record_rejected_block_reason("monetary_sidecar_fail_closed");
+                                rt.last_rejected_peer_block_reason = Some(reason.clone());
+                                rt.sync_state = "degraded".to_string();
+                                rt.sync_failures = rt.sync_failures.saturating_add(1);
+                                rt.sync_pipeline.fallback_after_failure(reason, now_unix());
+                                continue;
                             }
 
                             let selected_segment_owned_pending_retries = selected_segment_session
@@ -5302,56 +5187,7 @@ async fn main() -> Result<()> {
                                 })
                                 .unwrap_or_default();
 
-                            let drive = if let Some(monetary) = monetary_activation.as_ref() {
-                                pulsedag_core::drive_monetary_v3_p2p_block_with_runtime_persistence(
-                                    block.clone(),
-                                    &mut guard,
-                                    &mut activated_v2_p2p_runtime,
-                                    &identity,
-                                    &monetary.monetary_cadence_segments,
-                                    |state: &pulsedag_core::ChainState,
-                                     durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                        storage.persist_monetary_v3_p2p_runtime_snapshot(
-                                            &identity,
-                                            &monetary.monetary_cadence_segments,
-                                            &monetary.reward_finality_policy_version,
-                                            state,
-                                            durable_runtime,
-                                        )
-                                    },
-                                    |candidate: &pulsedag_core::Block,
-                                     prepared: &pulsedag_core::ChainState,
-                                     durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                        storage.persist_monetary_v3_p2p_block_and_runtime(
-                                            candidate,
-                                            &identity,
-                                            &monetary.monetary_cadence_segments,
-                                            &monetary.reward_finality_policy_version,
-                                            prepared,
-                                            durable_runtime,
-                                        )
-                                    },
-                                    |bundle: &[pulsedag_core::Block],
-                                     prepared: &pulsedag_core::ChainState,
-                                     durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                                        storage.persist_monetary_v3_p2p_blocks_and_runtime(
-                                            bundle,
-                                            &identity,
-                                            &monetary.monetary_cadence_segments,
-                                            &monetary.reward_finality_policy_version,
-                                            prepared,
-                                            durable_runtime,
-                                        )
-                                    },
-                                    |candidate| {
-                                        if let Some(ref p2p_handle) = p2p {
-                                            p2p_handle.broadcast_block(candidate)?;
-                                        }
-                                        Ok(())
-                                    },
-                                )
-                            } else {
-                                pulsedag_core::drive_activated_v2_p2p_block_with_runtime_persistence(
+                            let drive = pulsedag_core::drive_activated_v2_p2p_block_with_runtime_persistence(
                                     block.clone(),
                                     &mut guard,
                                     &mut activated_v2_p2p_runtime,
@@ -5392,8 +5228,7 @@ async fn main() -> Result<()> {
                                         }
                                         Ok(())
                                     },
-                                )
-                            };
+                                );
                             let drive = match drive {
                                 Ok(drive) => drive,
                                 Err(error) => {

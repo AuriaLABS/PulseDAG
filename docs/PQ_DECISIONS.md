@@ -80,10 +80,13 @@ stable txid and both D9 signatures. `SpendProvenanceV3::authorize_body` is the e
 used by the general GD-08 transition in `gd08_ledger_v3.rs`. Neither adds a runtime
 consumer.
 
-The seconds-based `types::Block` monetary adapter (`state_replay_v3`) still verifies
-Ed25519-only v2 transfers and stays rejected at startup. Do not move it to v3
-transactions: its Merkle root commits to txids, and a v3 txid excludes signatures, so
-it cannot bind hybrid witnesses. It must be retired, not migrated, before activation.
+The protocol owner decided on 26 December 2026 to **retire, not migrate**, the
+seconds-based `types::Block` monetary adapter (`state_replay_v3` and the mined, P2P,
+template and live-settlement modules built on it). It verifies Ed25519-only v2
+transfers, and its Merkle root commits to txids, which exclude v3 signatures, so it
+cannot bind hybrid witnesses. No daemon, miner, RPC or P2P code may reference it;
+`scripts/v3_monetary_reachability.py` enforces that. A persisted monetary sidecar is
+refused everywhere. Deleting the unreachable modules is the remaining step.
 
 ## Changing this register
 
