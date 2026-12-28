@@ -281,7 +281,7 @@ jobs:
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-work.txt
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work 2>&1 | tee "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored' "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |

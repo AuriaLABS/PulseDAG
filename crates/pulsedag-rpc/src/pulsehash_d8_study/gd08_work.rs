@@ -5,13 +5,17 @@
 //!
 //! A block that arrives while a worker is hashing does not void the work: in a DAG the
 //! solved block is a valid sibling that a later block merges. Recent jobs therefore
-//! stay open after the accepted state moves on. Each job yields at most one block,
-//! because its reward claim can only be paid once.
+//! stay open after the accepted state moves on, and after they are solved: another
+//! nonce of the same job is another valid block, with a reward of its own. Repeating a
+//! solution returns the first receipt, so a worker may retry when an answer is lost.
 //!
 //! This module owns no socket, route, clock, mempool or production identity, and no
 //! runtime path constructs it.
 
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::Mutex,
+};
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
@@ -38,7 +42,7 @@ pub struct Gd08Work {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gd08WorkError {
-    /// The job is unknown, too old or already solved.
+    /// The job is unknown or too old.
     Stale,
     /// The nonce does not meet the job's target. The job stays open.
     InvalidProof,
@@ -62,6 +66,16 @@ struct Job {
     id: String,
     base: Gd08BaseV3,
     draft: BlockEnvelopeV3,
+    /// Nonces already published from this job.
+    solved: BTreeSet<u64>,
+}
+
+/// The block of an accepted solution. It is on disk.
+#[derive(Debug, Clone)]
+pub struct Gd08Solution {
+    pub block: BlockEnvelopeV3,
+    /// The same solution had been published before, so there is nothing new to relay.
+    pub repeated: bool,
 }
 
 impl Job {
@@ -126,6 +140,7 @@ impl<'a> Gd08WorkRpc<'a> {
                 id: job_id(&base, &draft)?,
                 base,
                 draft,
+                solved: BTreeSet::new(),
             };
             let work = job.work();
             jobs.push_back(job);
@@ -137,18 +152,17 @@ impl<'a> Gd08WorkRpc<'a> {
         Err(Gd08JournalError::Stale.into())
     }
 
-    /// Check the nonce on the retained block and publish it. The returned block is
-    /// already on disk and may be relayed.
+    /// Check the nonce on the retained block and publish it.
     pub fn submit(
         &self,
         input: &PulseHashD8NonceSubmission,
-    ) -> Result<BlockEnvelopeV3, Gd08WorkError> {
+    ) -> Result<Gd08Solution, Gd08WorkError> {
         let mut jobs = self.lock()?;
-        let at = jobs
-            .iter()
-            .position(|job| job.id == input.job_id)
+        let job = jobs
+            .iter_mut()
+            .find(|job| job.id == input.job_id)
             .ok_or(Gd08WorkError::Stale)?;
-        let mut block = jobs[at].draft.clone();
+        let mut block = job.draft.clone();
         block.header.nonce = input.nonce;
         let proof = self
             .profile
@@ -158,10 +172,12 @@ impl<'a> Gd08WorkRpc<'a> {
             return Err(Gd08WorkError::InvalidProof);
         }
         block.hash = proof.block_hash;
-        // Closed on failure too: the retained block would only fail again.
-        jobs.remove(at);
-        self.journal.accept(&block)?;
-        Ok(block)
+        let repeated = job.solved.contains(&input.nonce);
+        if !repeated {
+            self.journal.accept(&block)?;
+            job.solved.insert(input.nonce);
+        }
+        Ok(Gd08Solution { block, repeated })
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, VecDeque<Job>>, Gd08WorkError> {

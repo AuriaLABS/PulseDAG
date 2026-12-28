@@ -119,22 +119,31 @@ fn late_solutions_become_siblings_that_the_next_block_merges() {
         &fixture.profile,
     );
     let theirs = peer.work(START + STEP, claim(binding, 2)).unwrap();
-    let theirs = peer.submit(&solve(&fixture.profile, &theirs, 0)).unwrap();
+    let theirs = peer
+        .submit(&solve(&fixture.profile, &theirs, 0))
+        .unwrap()
+        .block;
     rpc.journal().accept(&theirs).unwrap();
     let second = rpc.work(START + 2 * STEP, claim(binding, 1)).unwrap();
     assert_eq!(second.header.parents, vec![theirs.hash.clone()]);
 
-    // The late solution is still a block, and only once.
+    // The late solution is still a block. Sending it again gives the same receipt.
     let late = solve(&fixture.profile, &first, 1);
     let ours = rpc.submit(&late).unwrap();
-    assert_eq!(rpc.submit(&late).unwrap_err(), Gd08WorkError::Stale);
+    assert!(!ours.repeated);
+    let ours = ours.block;
+    let again = rpc.submit(&late).unwrap();
+    assert!(again.repeated && again.block.hash == ours.hash);
     assert_eq!(rpc.journal().base().unwrap().generation, 2);
 
     let merge = rpc.work(START + 2 * STEP, claim(binding, 1)).unwrap();
     let mut both = vec![ours.hash.clone(), theirs.hash.clone()];
     both.sort_unstable();
     assert_eq!(merge.header.parents, both);
-    let merged = rpc.submit(&solve(&fixture.profile, &merge, 0)).unwrap();
+    let merged = rpc
+        .submit(&solve(&fixture.profile, &merge, 0))
+        .unwrap()
+        .block;
     let base = rpc.journal().base().unwrap();
     // Three blue blocks, three paid positions.
     assert_eq!((&base.tip, base.totals.score), (&merged.hash, 3));
@@ -148,6 +157,36 @@ fn late_solutions_become_siblings_that_the_next_block_merges() {
     let reopened =
         Gd08JournalV3::open(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
     assert_eq!(reopened.base().unwrap(), base);
+}
+
+#[test]
+fn two_solutions_of_one_job_are_two_paid_blocks() {
+    let fixture = fixture();
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Gd08JournalV3::create(
+        &dir.path().join("journal"),
+        &startup,
+        &fixture.profile,
+        &fixture.genesis,
+    )
+    .unwrap();
+    let rpc = Gd08WorkRpc::new(journal, &fixture.profile);
+    let work = rpc.work(START + STEP, claim(binding, 1)).unwrap();
+    let [left, right] = [0, 1].map(|lane| {
+        let solution = rpc.submit(&solve(&fixture.profile, &work, lane)).unwrap();
+        assert!(!solution.repeated);
+        solution.block
+    });
+    assert_ne!(left.hash, right.hash);
+    assert_eq!(left.header.merkle_root, right.header.merkle_root);
+    let one = rpc.journal().base().unwrap().totals;
+    let merge = rpc.work(START + 2 * STEP, claim(binding, 1)).unwrap();
+    rpc.submit(&solve(&fixture.profile, &merge, 0)).unwrap();
+    let all = rpc.journal().base().unwrap().totals;
+    assert_eq!((one.score, all.score), (1, 3));
+    assert_eq!(all.reserved, 3 * one.reserved);
 }
 
 #[test]
@@ -226,11 +265,14 @@ fn concurrent_workers_lose_no_accepted_block() {
                 for _ in 0..8 {
                     let now = clock.fetch_add(STEP, Ordering::SeqCst) + STEP;
                     let work = rpc.work(now, claim(binding, 1 + lane as u8)).unwrap();
-                    match rpc.submit(&solve(&fixture.profile, &work, lane)) {
+                    // Lanes that share a job find different blocks, and all of them count.
+                    let solution = solve(&fixture.profile, &work, lane);
+                    match rpc.submit(&solution) {
+                        Ok(solution) if solution.repeated => {}
                         Ok(_) => {
                             accepted.fetch_add(1, Ordering::SeqCst);
                         }
-                        // Another worker solved the same job first.
+                        // This thread was held up while the others opened 16 newer jobs.
                         Err(Gd08WorkError::Stale) => {}
                         Err(error) => panic!("{error:?}"),
                     }
