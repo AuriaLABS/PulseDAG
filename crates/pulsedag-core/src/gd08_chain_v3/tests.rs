@@ -6,10 +6,11 @@ use crate::{
     },
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     ghostdag_index_v3::tests::{random_parents, Rng},
-    native_gd08_order_kernel_v3::order_from_evaluation,
+    native_gd08_order_kernel_v3::{order_from_evaluation, DormantGd08Role},
     native_ghostdag_policy_candidate_v3::{scaled_work, score_ordered},
     reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
     spend_authorization_v3::tests::{key, spend_for, tamper, Key},
+    types::Utxo,
 };
 
 const NS: u64 = 1_800_000_000_000_000_001;
@@ -280,6 +281,56 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
     let accepted = chain.accept(&next).unwrap();
     assert!(accepted.selected && !accepted.reorganized);
     assert_eq!(accepted.totals.fees, 1);
+}
+
+/// Two accepted branches must be joinable although one spends a reward that turns red.
+#[test]
+fn a_branch_that_spends_its_own_red_reward_can_still_be_merged() {
+    let (genesis, binding, profile) = setup();
+    let (alice, bob) = (key(0x21), key(0x42));
+    let mut chain = open(&binding, &profile, &genesis);
+    let mut ids = vec![genesis.hash.clone()];
+    let mut add = |chain: &mut Gd08ChainV3<'_>, parents: &[&str], miner: &Key, spends| {
+        let block = solved(chain, parents, miner, 500_000_000, spends);
+        let accepted = chain.accept(&block).unwrap();
+        ids.push(block.hash.clone());
+        (block, accepted)
+    };
+    let (a, _) = add(&mut chain, &[&genesis.hash], &bob, vec![]);
+    let reward = Utxo {
+        outpoint: crate::reward_settlement_v3::settlement_outpoint_v3(
+            binding.chain_id(),
+            &a.hash,
+            &a.transactions[0].txid,
+        ),
+        address: bob.address.clone(),
+        amount: issue(1),
+        coinbase: true,
+        height: 1,
+    };
+    let early = spend_for(&reward, &bob, 1, &binding, &binding);
+    let (b, _) = add(&mut chain, &[&a.hash], &bob, vec![early]);
+    let mut main = genesis.hash.clone();
+    for _ in 0..K + 3 {
+        main = add(&mut chain, &[&main], &alice, vec![]).0.hash;
+    }
+    let (join, accepted) = add(&mut chain, &[&main, &b.hash], &alice, vec![]);
+    assert!(accepted.selected && !accepted.reorganized);
+    let roles: BTreeMap<_, _> = chain
+        .index()
+        .order_tail(&join.hash)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(roles[a.hash.as_str()], DormantGd08Role::MergeRed);
+    let (_, last) = add(&mut chain, &[&join.hash], &alice, vec![]);
+    assert_eq!(last.totals.fees, 0);
+    assert!(!chain
+        .ledger()
+        .unwrap()
+        .live()
+        .contains_key(&reward.outpoint));
+    check_against_replay(&chain, &ids);
 }
 
 /// A reorganization deeper than the retained ledgers still equals a direct history.
