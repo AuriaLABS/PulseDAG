@@ -20,7 +20,7 @@ use sha3::{Digest, Sha3_256};
 mod maturity;
 pub use maturity::{PulseHashMaturityRpc, PulseHashMaturityWork};
 mod gd08_work;
-pub use gd08_work::{Gd08Work, Gd08WorkError, Gd08WorkRpc};
+pub use gd08_work::{gd08_work_router, Gd08Work, Gd08WorkError, Gd08WorkHost, Gd08WorkRpc};
 
 /// Verified header history for an offline RPC mining job. The caller supplies
 /// the locally trusted study identity and expected tip.
