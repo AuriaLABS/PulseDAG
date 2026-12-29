@@ -410,6 +410,25 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
     // Let gossipsub meshes form before publishing.
     tokio::time::sleep(Duration::from_secs(3)).await;
 
+    // The holder announces C and gets the request for P before the flood. If the
+    // victim shed the first announcement, the later identical ones would not
+    // reach it, and P would only be recovered after the flood.
+    let asked = Instant::now();
+    let first_request = loop {
+        assert!(
+            asked.elapsed() < Duration::from_secs(60),
+            "victim never requested the held parent"
+        );
+        let _ = holder.broadcast_block(&child_block);
+        if let Ok(Some(InboundEvent::GetBlock { hash, request_id })) =
+            tokio::time::timeout(Duration::from_millis(250), holder_inbound.recv()).await
+        {
+            if hash == parent_block.hash {
+                break request_id;
+            }
+        }
+    };
+
     // Flood for a few seconds while n1 keeps mining honest blocks.
     let flood_secs = 6u64;
     let mut floods = Vec::new();
@@ -431,8 +450,7 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
             (published, flooder)
         }));
     }
-    // The holder announces only C, repeatedly (the victim may shed it like
-    // any other block while saturated), and answers GetBlock for P.
+    // The holder keeps announcing only C, and answers GetBlock for P.
     let recovery_started = Instant::now();
     let holder_stop = Arc::new(AtomicBool::new(false));
     let holder_served = Arc::new(AtomicU64::new(0));
@@ -445,15 +463,15 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         let stop = Arc::clone(&holder_stop);
         let served = Arc::clone(&holder_served);
         tokio::spawn(async move {
-            // C is announced at once; the answer for P is held until the
-            // flood has saturated the victim's budget, so the response must
-            // use the exemption for registered dependency requests.
+            // The answer for P is held until the flood has saturated the
+            // victim's budget, so the response must use the exemption for
+            // registered dependency requests.
             let answer_after = Instant::now() + Duration::from_secs(2);
             // The negative control only means something while the flood
             // still fills the victim's window; leave at least a full second
             // of flood after it.
             let stray_before = recovery_started + Duration::from_secs(flood_secs - 1);
-            let mut held_request: Option<Option<String>> = None;
+            let mut held_request: Option<Option<String>> = Some(first_request);
             let mut last_publish = Instant::now() - Duration::from_secs(1);
             let deadline = Instant::now() + Duration::from_secs(90);
             while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
@@ -718,7 +736,16 @@ async fn victim_sheds_under_flood_and_converges_in_the_same_process() {
         // State equivalence against an independent replay: read the
         // victim's materialized state over RPC, then stop the miner and
         // replay its persisted honest blocks with pulsedag-core alone.
-        let victim_root = n2.status()["ordered_dag_state_root"].clone();
+        // A busy node answers `/status` without the root for a moment.
+        let mut victim_root = Value::Null;
+        wait_until(
+            "victim reports its state root",
+            Duration::from_secs(60),
+            || {
+                victim_root = n2.status()["ordered_dag_state_root"].clone();
+                !victim_root.is_null()
+            },
+        );
         let victim_utxos =
             ok_data(http(n2.rpc, "GET", "/utxos", None), "victim utxos")["utxos"].clone();
         n1.stop();
