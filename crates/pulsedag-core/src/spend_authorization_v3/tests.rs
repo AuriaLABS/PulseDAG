@@ -88,6 +88,17 @@ pub(crate) fn spend_for(
     local: &ChainBindingV3,
     signed_for: &ChainBindingV3,
 ) -> Transaction {
+    spend_paying(from, owner, 1, nonce, local, signed_for)
+}
+
+pub(crate) fn spend_paying(
+    from: &Utxo,
+    owner: &Key,
+    fee: u64,
+    nonce: u64,
+    local: &ChainBindingV3,
+    signed_for: &ChainBindingV3,
+) -> Transaction {
     let mut tx = Transaction {
         txid: String::new(),
         version: TRANSACTION_VERSION_V3,
@@ -98,9 +109,9 @@ pub(crate) fn spend_for(
         }],
         outputs: vec![TxOutput {
             address: owner.address.clone(),
-            amount: from.amount - 1,
+            amount: from.amount - fee,
         }],
-        fee: 1,
+        fee,
         nonce,
     };
     let message = signing_message_v3(&tx, signed_for).unwrap();

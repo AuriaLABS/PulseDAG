@@ -22,10 +22,11 @@ use std::{
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
     gd08_chain_v3::{Gd08AcceptanceV3, Gd08ChainV3},
-    gd08_ledger_v3::Gd08TotalsV3,
+    gd08_ledger_v3::{Gd08LedgerV3, Gd08TotalsV3},
     ghostdag_index_v3::MiningParentsV3,
     pow_v3::pulsehash_cpu_study::CpuProfile,
     pulsehash_startup_study::AuthenticatedD8Startup,
+    tx_v3::ChainBindingV3,
     types::{BlockId, Transaction},
 };
 use rocksdb::{IteratorMode, Options, WriteBatch, WriteOptions, DB};
@@ -128,6 +129,7 @@ impl State<'_> {
 pub struct Gd08JournalV3<'a> {
     db: DB,
     pin: Vec<u8>,
+    binding: &'a ChainBindingV3,
     state: Mutex<Option<State<'a>>>,
 }
 
@@ -149,6 +151,7 @@ impl<'a> Gd08JournalV3<'a> {
         Ok(Self {
             db,
             pin: startup.payload().to_vec(),
+            binding: startup.binding(),
             state: Mutex::new(Some(state)),
         })
     }
@@ -195,6 +198,7 @@ impl<'a> Gd08JournalV3<'a> {
         Ok(Self {
             db,
             pin: startup.payload().to_vec(),
+            binding: startup.binding(),
             state: Mutex::new(Some(state)),
         })
     }
@@ -255,6 +259,45 @@ impl<'a> Gd08JournalV3<'a> {
             .chain
             .draft(parents, timestamp_ns, transactions)
             .map_err(|error| Gd08JournalError::Rejected(message(error)))
+    }
+
+    /// Like [`Self::draft`], with the candidates that settle in this block. Those that
+    /// do not are left out. See `Gd08LedgerV3::compose_body`.
+    pub fn compose(
+        &self,
+        base: &Gd08BaseV3,
+        parents: Vec<BlockId>,
+        timestamp_ns: u64,
+        claim: Transaction,
+        candidates: &[Transaction],
+    ) -> Result<BlockEnvelopeV3, Gd08JournalError> {
+        let mut guard = self.lock()?;
+        self.require_base(&guard, base)?;
+        guard
+            .as_mut()
+            .ok_or_else(unavailable)?
+            .chain
+            .compose(parents, timestamp_ns, claim, candidates)
+            .map_err(|error| Gd08JournalError::Rejected(message(error)))
+    }
+
+    /// Read the monetary state of the selected tip with its generation, under the
+    /// writer lock.
+    pub fn read_ledger<R>(
+        &self,
+        read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
+    ) -> Result<R, Gd08JournalError> {
+        let guard = self.lock()?;
+        let state = published(&guard)?;
+        let ledger = state
+            .chain
+            .ledger()
+            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
+        Ok(read(state.generation, ledger))
+    }
+
+    pub fn binding(&self) -> &'a ChainBindingV3 {
+        self.binding
     }
 
     /// Accept a block from a peer. Its parents must already be accepted; it may extend,

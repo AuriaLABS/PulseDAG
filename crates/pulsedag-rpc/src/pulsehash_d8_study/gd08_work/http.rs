@@ -20,8 +20,8 @@ use crate::pulsehash_d8_study::PulseHashD8NonceSubmission;
 /// What the node adds to the work service.
 pub trait Gd08WorkHost: Send + Sync + 'static {
     fn now_ns(&self) -> u64;
-    /// The body for a block at this height, reward claim first.
-    fn transactions(&self, height: u64) -> Result<Vec<Transaction>, String>;
+    /// The reward claim for a block at this height.
+    fn claim(&self, height: u64) -> Result<Transaction, String>;
     /// `block` was mined here and is on disk, ready to relay. Calls may overlap, so a
     /// block can be reported before its parent.
     fn published(&self, block: &BlockEnvelopeV3);
@@ -47,7 +47,7 @@ async fn work<H: Gd08WorkHost>(State(service): State<Arc<Service<H>>>) -> Respon
         let host = &service.host;
         service
             .rpc
-            .work(host.now_ns(), |height| host.transactions(height))
+            .work(host.now_ns(), |height| host.claim(height))
             .map(|work| Json(work).into_response())
     })
     .await

@@ -9,7 +9,7 @@
 //! nonce of the same job is another valid block, with a reward of its own. Repeating a
 //! solution returns the first receipt, so a worker may retry when an answer is lost.
 //!
-//! This module owns no socket, clock, mempool or production identity, and no runtime
+//! This module owns no socket, clock or production identity, and no runtime
 //! path constructs it. [`gd08_work_router`] maps it to HTTP for a caller to mount.
 
 use std::{
@@ -19,7 +19,12 @@ use std::{
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
+    gd08_mempool_v3::Gd08MempoolV3,
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
+    hybrid_mempool_v3::{
+        AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3,
+        DormantHybridMempoolRejectV3,
+    },
     pow_v3::pulsehash_cpu_study::CpuProfile,
     types::Transaction,
 };
@@ -33,6 +38,8 @@ pub use http::{gd08_work_router, Gd08WorkHost};
 
 /// Jobs kept open. The oldest is dropped beyond this.
 const MAX_OPEN_JOBS: usize = 16;
+/// Age at which a job is replaced to pick up spends that arrived after it.
+const REFRESH_NS: u64 = 1_000_000_000;
 /// Times the accepted state may move while one job is being built.
 const BUILD_ATTEMPTS: usize = 4;
 
@@ -65,9 +72,24 @@ impl From<Gd08JournalError> for Gd08WorkError {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gd08AdmissionError {
+    Refused(DormantHybridMempoolRejectV3),
+    Unavailable(Gd08WorkError),
+}
+
+impl From<Gd08WorkError> for Gd08AdmissionError {
+    fn from(error: Gd08WorkError) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
 struct Job {
     id: String,
     base: Gd08BaseV3,
+    /// Clock and pool admissions when the job was built.
+    built_ns: u64,
+    admitted: u64,
     draft: BlockEnvelopeV3,
     /// Nonces already published from this job.
     solved: BTreeSet<u64>,
@@ -96,16 +118,40 @@ pub struct Gd08WorkRpc<'a> {
     profile: &'a CpuProfile,
     /// Newest last. Always locked before the journal.
     jobs: Mutex<VecDeque<Job>>,
+    /// Locked after the jobs and before the journal.
+    pool: Mutex<Gd08MempoolV3>,
 }
 
 impl<'a> Gd08WorkRpc<'a> {
     /// `profile` must be the one the journal was opened with.
-    pub fn new(journal: Gd08JournalV3<'a>, profile: &'a CpuProfile) -> Self {
-        Self {
+    pub fn new(journal: Gd08JournalV3<'a>, profile: &'a CpuProfile) -> Result<Self, Gd08WorkError> {
+        let pool = Gd08MempoolV3::new(journal.binding())
+            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
+        Ok(Self {
             journal,
             profile,
             jobs: Mutex::new(VecDeque::new()),
-        }
+            pool: Mutex::new(pool),
+        })
+    }
+
+    /// Verify and hold one canonical spend for later blocks. `budget` is the caller's
+    /// single accounting window for signature checks.
+    pub fn admit(
+        &self,
+        wire: &[u8],
+        budget: &mut AttemptedAuthorizationBudgetV3,
+    ) -> Result<DormantHybridMempoolAdmissionV3, Gd08AdmissionError> {
+        let mut pool = self.pool()?;
+        self.journal
+            .read_ledger(|state, ledger| pool.admit(state, ledger, wire, budget))
+            .map_err(Gd08WorkError::from)?
+            .map_err(Gd08AdmissionError::Refused)
+    }
+
+    /// Spends waiting for a block.
+    pub fn pending(&self) -> Result<usize, Gd08WorkError> {
+        self.pool().map(|pool| pool.len())
     }
 
     /// Peer blocks go straight to the writer. Open jobs remain valid.
@@ -117,31 +163,49 @@ impl<'a> Gd08WorkRpc<'a> {
         self.journal
     }
 
-    /// Work on the current accepted state. The same job is returned until that state
-    /// changes. `now_ns` is the local clock. `transactions` builds the body for a block
-    /// height, reward claim first; it runs under the job lock and must not call back.
+    /// Work on the current accepted state, with the pending spends that settle in it.
+    /// The same job is returned until that state changes, or until new spends arrive and
+    /// the job is a second old. `now_ns` is the local clock. `claim` builds the reward
+    /// claim for a block height; it runs under the job lock and must not call back.
     pub fn work(
         &self,
         now_ns: u64,
-        mut transactions: impl FnMut(u64) -> Result<Vec<Transaction>, String>,
+        mut claim: impl FnMut(u64) -> Result<Transaction, String>,
     ) -> Result<Gd08Work, Gd08WorkError> {
         let mut jobs = self.lock()?;
         for _ in 0..BUILD_ATTEMPTS {
             let (base, plan) = self.journal.mining_parents(now_ns)?;
-            if let Some(job) = jobs.back().filter(|job| job.base == base) {
+            let mut pool = self.pool()?;
+            let admitted = pool.admitted();
+            let current = |job: &&Job| {
+                job.base == base
+                    && (job.admitted == admitted
+                        || now_ns.saturating_sub(job.built_ns) < REFRESH_NS)
+            };
+            if let Some(job) = jobs.back().filter(current) {
                 return Ok(job.work());
             }
-            let body = transactions(plan.height).map_err(Gd08WorkError::Rejected)?;
-            let draft = match self
+            let candidates = self
                 .journal
-                .draft(&base, plan.parents, plan.timestamp_ns, body)
-            {
+                .read_ledger(|state, ledger| pool.candidates(state, ledger))?
+                .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
+            drop(pool);
+            let claim = claim(plan.height).map_err(Gd08WorkError::Rejected)?;
+            let draft = match self.journal.compose(
+                &base,
+                plan.parents,
+                plan.timestamp_ns,
+                claim,
+                &candidates,
+            ) {
                 Err(Gd08JournalError::Stale) => continue,
                 other => other?,
             };
             let job = Job {
                 id: job_id(&base, &draft)?,
                 base,
+                built_ns: now_ns,
+                admitted,
                 draft,
                 solved: BTreeSet::new(),
             };
@@ -181,6 +245,12 @@ impl<'a> Gd08WorkRpc<'a> {
             job.solved.insert(input.nonce);
         }
         Ok(Gd08Solution { block, repeated })
+    }
+
+    fn pool(&self) -> Result<std::sync::MutexGuard<'_, Gd08MempoolV3>, Gd08WorkError> {
+        self.pool
+            .lock()
+            .map_err(|_| Gd08WorkError::Unavailable("poisoned GD-08 mempool".into()))
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, VecDeque<Job>>, Gd08WorkError> {

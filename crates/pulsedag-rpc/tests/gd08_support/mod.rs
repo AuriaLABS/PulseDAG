@@ -1,15 +1,19 @@
 //! One local identity and reward body for the GD-08 mining tests.
+#![allow(dead_code)]
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
+    encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     hybrid_authorization::sign_hybrid,
     ml_dsa_65,
     pow_v3::pulsehash_cpu_study::CpuProfile,
-    pqc::pq_address_from_commitment_v1,
+    pqc::{address_from_hybrid_public_key_v1, pq_address_from_commitment_v1},
     pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
-    reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
-    types::Transaction,
+    reward_settlement_v3::{build_dormant_hybrid_reward_claim_v3, settlement_outpoint_v3},
+    tx_v3::{compute_txid_v3, signing_message_v3, TRANSACTION_VERSION_V3},
+    tx_v3_bin::encode_transaction_v3_bin,
+    types::{Transaction, TxInput, TxOutput, Utxo},
     ChainBindingV3,
 };
 
@@ -55,14 +59,89 @@ pub fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
 pub fn claim(
     binding: &ChainBindingV3,
     miner: u8,
-) -> impl FnMut(u64) -> Result<Vec<Transaction>, String> + '_ {
+) -> impl FnMut(u64) -> Result<Transaction, String> + '_ {
     move |height| {
         build_dormant_hybrid_reward_claim_v3(
             &pq_address_from_commitment_v1(&[miner; 32]),
             height,
             binding,
         )
-        .map(|claim| vec![claim])
         .map_err(|error| error.to_string())
+    }
+}
+
+/// A key pair that can claim rewards and spend them.
+pub struct Owner {
+    ed: [u8; 32],
+    ml: Vec<u8>,
+    public_key: String,
+    address: String,
+}
+
+impl Owner {
+    pub fn new(seed: u8) -> Self {
+        let ed = [seed; 32];
+        let ed_public = ed25519_dalek::SigningKey::from_bytes(&ed)
+            .verifying_key()
+            .to_bytes();
+        let (ml_public, ml) = ml_dsa_65::keygen_from_seed(&[seed ^ 0x5a; 32]);
+        let public_key = encode_hybrid_public_key_v1(&ed_public, &ml_public).unwrap();
+        Self {
+            ed,
+            ml: ml.to_vec(),
+            address: address_from_hybrid_public_key_v1(&public_key).unwrap(),
+            public_key,
+        }
+    }
+
+    pub fn claim(&self, height: u64, binding: &ChainBindingV3) -> Result<Transaction, String> {
+        build_dormant_hybrid_reward_claim_v3(&self.address, height, binding)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The settlement of the claim in `block`.
+    pub fn reward(&self, block: &BlockEnvelopeV3, amount: u64) -> Utxo {
+        Utxo {
+            outpoint: settlement_outpoint_v3(
+                &block.chain_id,
+                &block.hash,
+                &block.transactions[0].txid,
+            ),
+            address: self.address.clone(),
+            amount,
+            coinbase: true,
+            height: block.header.height,
+        }
+    }
+
+    /// Spend all of `coin` back to the owner. Returns the identity and the wire bytes.
+    pub fn pay(
+        &self,
+        coin: &Utxo,
+        fee: u64,
+        nonce: u64,
+        binding: &ChainBindingV3,
+    ) -> (String, Vec<u8>) {
+        let mut tx = Transaction {
+            txid: String::new(),
+            version: TRANSACTION_VERSION_V3,
+            inputs: vec![TxInput {
+                previous_output: coin.outpoint.clone(),
+                public_key: self.public_key.clone(),
+                signature: String::new(),
+            }],
+            outputs: vec![TxOutput {
+                address: self.address.clone(),
+                amount: coin.amount - fee,
+            }],
+            fee,
+            nonce,
+        };
+        let message = signing_message_v3(&tx, binding).unwrap();
+        let signature = sign_hybrid(&self.ed, &self.ml, &message).unwrap();
+        tx.inputs[0].signature =
+            encode_hybrid_signature_v1(&signature.ed25519, &signature.ml_dsa_65).unwrap();
+        let wire = encode_transaction_v3_bin(&tx).unwrap();
+        (compute_txid_v3(&tx, binding).unwrap(), wire)
     }
 }

@@ -47,7 +47,7 @@ impl Gd08WorkHost for Host {
         self.clock.fetch_add(STEP, Ordering::SeqCst)
     }
 
-    fn transactions(&self, height: u64) -> Result<Vec<Transaction>, String> {
+    fn claim(&self, height: u64) -> Result<Transaction, String> {
         claim(self.binding, 1)(height)
     }
 
@@ -70,7 +70,7 @@ impl Node {
         host: &Arc<Host>,
         address: &str,
     ) -> Self {
-        let rpc = Arc::new(Gd08WorkRpc::new(journal, profile));
+        let rpc = Arc::new(Gd08WorkRpc::new(journal, profile).unwrap());
         let listener = TcpListener::bind(address).await.unwrap();
         let address = listener.local_addr().unwrap();
         let routes = gd08_work_router(rpc.clone(), host.clone());
@@ -356,7 +356,7 @@ async fn http_answers_match_the_work_service() {
         clock: AtomicU64::new(START + STEP),
         published: Mutex::new(Vec::new()),
     });
-    let rpc = Arc::new(Gd08WorkRpc::new(journal, &fixture.profile));
+    let rpc = Arc::new(Gd08WorkRpc::new(journal, &fixture.profile).unwrap());
     let routes = gd08_work_router(rpc.clone(), host.clone());
     let send = |method: &str, body: String| {
         let request = Request::builder()
