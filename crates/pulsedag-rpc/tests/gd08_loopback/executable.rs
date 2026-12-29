@@ -93,10 +93,14 @@ fn documents(dir: &Path) -> Fixture {
 async fn invoke(dir: &Path, profile: &str, address: &str) -> Output {
     let binary = std::env::var_os("PULSEDAG_GD08_TEST_MINER").unwrap();
     let mut command = tokio::process::Command::new(binary);
-    command
-        .kill_on_drop(true)
-        .current_dir(dir)
-        .args(["--gd08-study", "pin.json", profile, address, "1", "3"]);
+    command.kill_on_drop(true).current_dir(dir).args([
+        "--gd08-study",
+        "pin.json",
+        profile,
+        address,
+        "1",
+        "3",
+    ]);
     tokio::time::timeout(PATIENCE, command.output())
         .await
         .expect("miner stalled")
