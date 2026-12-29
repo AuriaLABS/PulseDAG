@@ -13,6 +13,8 @@ on:
       - "apps/pulsedagd/src/startup_protocol.rs"
       - "apps/pulsedagd/tests/native_v3_identity_check.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/src/gd08_node.rs"
+      - "apps/pulsedagd/tests/gd08_node.rs"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
@@ -402,6 +404,18 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
           grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
             ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: GD-08 study node (signed local identity, loopback only)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-node.txt
+          cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          # An ordinary build refuses the whole flag namespace before its configuration.
+          cargo build --locked -p pulsedagd
+          if PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid target/debug/pulsedagd --gd08-study 2>disabled.txt; then exit 1; fi
+          grep -Fq 'the GD-08 study node requires the pulsehash-study feature' disabled.txt
+          rm disabled.txt
 
       - name: Native-v3 identity preflight (no runtime)
         run: |
