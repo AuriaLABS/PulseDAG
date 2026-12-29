@@ -85,6 +85,12 @@ fn forwarded_capability_does_not_authorize_transport_and_enforces_aggregate_budg
             .protocol_capability_transport
             .configure_local_capabilities(CHAIN_ID, capabilities())
             .unwrap();
+        // Keep one rate window open: a wall-clock second may end during the burst.
+        guard
+            .peer_book
+            .entry("peer-transport".to_string())
+            .or_default()
+            .inbound_window_started_unix = u64::MAX;
     }
     let mut remote = ProtocolCapabilityTransportV1::default();
     remote

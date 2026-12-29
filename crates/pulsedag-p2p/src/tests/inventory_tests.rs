@@ -2282,6 +2282,14 @@ fn real_transport_session_controls_connected_and_selected_sync_surfaces() {
 #[test]
 fn per_peer_inbound_message_budget_rate_limits_noisy_peer() {
     let inner = Arc::new(Mutex::new(InnerState::default()));
+    // Keep one rate window open: a wall-clock second may end during the burst.
+    inner
+        .lock()
+        .unwrap()
+        .peer_book
+        .entry("peer-noisy".to_string())
+        .or_default()
+        .inbound_window_started_unix = u64::MAX;
     let (inbound_tx, _inbound_rx) = crate::inbound_channel();
     let wire = encode_network_message_for_transport(
         &inner,
