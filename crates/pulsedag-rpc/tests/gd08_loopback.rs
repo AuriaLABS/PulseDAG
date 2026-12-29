@@ -1,7 +1,8 @@
 #![cfg(feature = "pulsehash-study")]
 //! Separate miner processes against one node over loopback HTTP.
 //!
-//! Each miner is this test binary started again with only `worker_process` selected.
+//! The restart test launches three copies of this test binary. The separate
+//! executable test launches the compiled CPU miner with a signed local pin.
 
 use std::{
     collections::BTreeSet,
@@ -14,7 +15,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{http::StatusCode, routing::get, Json, Router};
@@ -27,6 +28,8 @@ use pulsedag_rpc::pulsehash_d8_study::{gd08_work_router, Gd08WorkHost, Gd08WorkR
 use pulsedag_storage::{Gd08BaseV3, Gd08JournalV3};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
+#[path = "gd08_loopback/executable.rs"]
+mod executable;
 mod gd08_support;
 use gd08_support::{authenticate, claim, fixture, START, STEP};
 
@@ -176,11 +179,18 @@ fn collect(
     lanes: &[u64],
     count: usize,
     all: &mut Vec<String>,
+    previous: &BTreeSet<String>,
 ) {
+    let deadline = Instant::now() + PATIENCE;
     let mut seen = vec![0; WORKERS as usize];
     while lanes.iter().any(|lane| seen[*lane as usize] < count) {
-        let (lane, hash) = receipts.recv_timeout(PATIENCE).expect("miners stalled");
-        seen[lane as usize] += 1;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("one or more miners stalled");
+        let (lane, hash) = receipts.recv_timeout(remaining).expect("miners stalled");
+        if !previous.contains(&hash) {
+            seen[lane as usize] += 1;
+        }
         all.push(hash);
     }
 }
@@ -215,24 +225,33 @@ async fn miner_processes_survive_a_node_restart_and_a_killed_peer() {
     let mut miners: Vec<_> = (0..WORKERS)
         .map(|lane| Miner::start(address, lane, sender.clone()))
         .collect();
-    let mut wait = |lanes: &[u64], count| {
-        tokio::task::block_in_place(|| collect(&receipts, lanes, count, &mut mined));
+    let mut wait = |lanes: &[u64], previous: &BTreeSet<String>| {
+        tokio::task::block_in_place(|| collect(&receipts, lanes, 3, &mut mined, previous));
     };
-    wait(&[0, 1, 2], 3);
+    wait(&[0, 1, 2], &BTreeSet::new());
 
     // One miner dies without notice. The others do not depend on it.
     miners.pop();
-    wait(&[0, 1], 3);
+    wait(&[0, 1], &BTreeSet::new());
 
     // The node restarts from disk on the same port. The miners reconnect by themselves.
     let before = node.stop().await;
+    // Late stdout from the old session must not count as a successful reconnect.
+    let previous = host
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|block| block.hash.clone())
+        .collect();
     let journal = open(&path, startup, fixture);
     assert_eq!(journal.base().unwrap(), before);
     let node = Node::start(journal, &fixture.profile, &host, &address.to_string()).await;
-    wait(&[0, 1], 3);
+    wait(&[0, 1], &previous);
     assert!(miners.iter_mut().all(Miner::running));
     drop(miners);
     let last = node.stop().await;
+    assert!(last.generation > before.generation);
 
     drop(sender);
     mined.extend(receipts.iter().map(|(_, hash)| hash));
