@@ -129,6 +129,19 @@ fn branches_merges_and_reorganizations_survive_reopening() {
 
     let journal = reopen().unwrap();
     assert_eq!((journal.base().unwrap(), rows(&journal)), before);
+    // A peer can follow the order of acceptance, which a replay keeps.
+    let order = [&a1, &b1, &b2, &a2, &a3, &b3, &b4].map(|block| block.hash.clone());
+    assert_eq!(journal.accepted_since(0, 9).unwrap(), (7, order.to_vec()));
+    assert_eq!(
+        journal.accepted_since(2, 3).unwrap(),
+        (7, order[2..5].to_vec())
+    );
+    assert_eq!(journal.accepted_since(8, 9).unwrap(), (7, vec![]));
+    let unknown = "ab".repeat(32);
+    let asked = vec![unknown.clone(), order[6].clone(), genesis.hash.clone()];
+    assert_eq!(journal.missing(asked).unwrap(), [unknown.clone()]);
+    assert_eq!(journal.body(&order[3]).unwrap().unwrap().hash, a2.hash);
+    assert!(journal.body(&unknown).unwrap().is_none());
     let (a4, _) = go(&journal, &[&a3], 1);
     let (a5, switched) = go(&journal, &[&a4], 1);
     assert!(switched.selected && switched.reorganized);
