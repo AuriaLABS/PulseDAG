@@ -29,11 +29,12 @@ fn admit(
 }
 
 fn offered(pool: &mut Gd08MempoolV3, chain: &Gd08ChainV3<'_>) -> Vec<String> {
-    pool.candidates(chain.index().len() as u64, chain.ledger().unwrap())
-        .unwrap()
-        .into_iter()
-        .map(|tx| tx.txid)
-        .collect()
+    let offered = pool
+        .candidates(chain.index().len() as u64, chain.ledger().unwrap())
+        .unwrap();
+    // Without a peer that asks, too, the order holds the pool and nothing else.
+    assert_eq!(pool.order.len(), pool.len());
+    offered.into_iter().map(|tx| tx.txid).collect()
 }
 
 fn since(
