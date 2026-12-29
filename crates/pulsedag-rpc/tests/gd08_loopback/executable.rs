@@ -65,6 +65,24 @@ fn documents(dir: &Path) -> Fixture {
         });
         fs::write(dir.join(file), signed.to_string()).unwrap();
     }
+    // A correctly signed D8 identity under the same test keys must still
+    // fail the CLI's allowlist before it requests any work.
+    let other = super::gd08_support::fixture();
+    let mut foreign = local;
+    foreign["chain_id"] = json!(other.genesis.chain_id);
+    foreign["genesis"] = json!(other.genesis.hash);
+    foreign["config_digest"] = json!(hex::encode([3u8; 32]));
+    let payload = other.pin.payload();
+    let sig = sign_hybrid(&seed, &secret, payload).unwrap();
+    assert!(other.pin.authenticate(payload, &ed, &pq, &sig).is_some());
+    let signed = json!({
+        "payload": hex::encode(payload),
+        "signature": encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap(),
+    });
+    let alt = dir.join("other");
+    fs::create_dir(&alt).unwrap();
+    fs::write(alt.join("pin.json"), foreign.to_string()).unwrap();
+    fs::write(alt.join("signed.json"), signed.to_string()).unwrap();
     Fixture {
         genesis,
         pin,
@@ -114,6 +132,11 @@ async fn signed_cli_mines_one_durable_block() {
         assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
         assert!(output.stdout.is_empty());
     }
+    let output = invoke(&dir.join("other"), "signed.json", &address).await;
+    assert!(!output.status.success());
+    let reason = "GD-08 is restricted to the K=32 settlement study";
+    assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    assert!(output.stdout.is_empty());
     assert_eq!(node.rpc.journal().base().unwrap().generation, 0);
     let now = host.clock.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(now, START + STEP);
