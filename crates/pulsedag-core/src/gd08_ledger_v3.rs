@@ -8,8 +8,9 @@
 //! every atom comes from the schedule, starting at the zero-issuance genesis.
 //!
 //! The order of a block extends the order of its selected parent by its merge set and
-//! itself. A writer can therefore clone the parent's ledger and apply that tail, and a
-//! reorganization restarts from the common selected ancestor.
+//! itself. [`Gd08LedgerV3::place`] applies one position in place and returns what it
+//! changed, so that a writer can move between the states of nearby blocks at the cost of
+//! those changes. Only the state root still reads every spendable output.
 //!
 //! The caller still owes:
 //!
@@ -23,7 +24,7 @@
 //!
 //! No storage, runtime, RPC, P2P or startup path calls this module yet.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
@@ -36,9 +37,10 @@ use crate::{
     native_gd08_hybrid_ordinary_trial_v3::live_root,
     native_gd08_order_kernel_v3::{DormantGd08OrderPreview, DormantGd08Role},
     reward_settlement_v3::settlement_outpoint_v3,
-    spend_authorization_v3::{SpendApplicationV3, SpendProvenanceV3},
+    spend_authorization_v3::{ProvenanceUndoV3, SpendApplicationV3, SpendProvenanceV3},
     tx_v3::ChainBindingV3,
     types::{OutPoint, Transaction, Utxo},
+    undo_map_v3::{UndoMap, UndoRows},
 };
 
 type BlockId = String;
@@ -116,10 +118,20 @@ pub struct Gd08LedgerV3<'a> {
     binding: &'a ChainBindingV3,
     cadence: &'a [MonetaryCadenceSegment],
     provenance: SpendProvenanceV3<'a>,
-    live: BTreeMap<OutPoint, Utxo>,
-    /// Immature rewards with their economic ordinal, oldest first.
-    pending: VecDeque<(u64, Utxo)>,
-    placed: BTreeSet<BlockId>,
+    live: UndoMap<OutPoint, Utxo>,
+    /// Immature rewards by their economic ordinal, oldest first.
+    pending: UndoMap<u64, Utxo>,
+    placed: UndoMap<BlockId, ()>,
+    totals: Gd08TotalsV3,
+}
+
+/// What one position changed in a ledger.
+#[derive(Debug)]
+pub(crate) struct Gd08UndoV3 {
+    provenance: ProvenanceUndoV3,
+    live: UndoRows<OutPoint, Utxo>,
+    pending: UndoRows<u64, Utxo>,
+    placed: UndoRows<BlockId, ()>,
     totals: Gd08TotalsV3,
 }
 
@@ -147,9 +159,9 @@ impl<'a> Gd08LedgerV3<'a> {
             binding,
             cadence,
             provenance,
-            live: BTreeMap::new(),
-            pending: VecDeque::new(),
-            placed: BTreeSet::from([genesis.hash.clone()]),
+            live: UndoMap::new(BTreeMap::new()),
+            pending: UndoMap::new(BTreeMap::new()),
+            placed: UndoMap::new(BTreeMap::from([(genesis.hash.clone(), ())])),
             totals: Gd08TotalsV3::default(),
         })
     }
@@ -211,16 +223,55 @@ impl<'a> Gd08LedgerV3<'a> {
         mut self,
         next: Gd08PlacedBlockV3<'_>,
     ) -> Result<(Self, Gd08PositionV3), PulseError> {
+        let (position, _) = self.place(next)?;
+        Ok((self, position))
+    }
+
+    /// Apply the next block of the order in place. On error the ledger is unchanged.
+    pub(crate) fn place(
+        &mut self,
+        next: Gd08PlacedBlockV3<'_>,
+    ) -> Result<(Gd08PositionV3, Gd08UndoV3), PulseError> {
+        let totals = self.totals;
+        let placed = self.advance(next);
+        let undo = Gd08UndoV3 {
+            provenance: self.provenance.take_undo(),
+            live: self.live.take(),
+            pending: self.pending.take(),
+            placed: self.placed.take(),
+            totals,
+        };
+        match placed {
+            Ok(position) => Ok((position, undo)),
+            Err(error) => {
+                let _ = self.swap(undo);
+                Err(error)
+            }
+        }
+    }
+
+    /// Undo the newest position. The result does it again in the same way.
+    pub(crate) fn swap(&mut self, undo: Gd08UndoV3) -> Gd08UndoV3 {
+        Gd08UndoV3 {
+            provenance: self.provenance.swap(undo.provenance),
+            live: self.live.swap(undo.live),
+            pending: self.pending.swap(undo.pending),
+            placed: self.placed.swap(undo.placed),
+            totals: std::mem::replace(&mut self.totals, undo.totals),
+        }
+    }
+
+    fn advance(&mut self, next: Gd08PlacedBlockV3<'_>) -> Result<Gd08PositionV3, PulseError> {
         let envelope = next.envelope;
         let hash = &envelope.hash;
-        if envelope.header.height == 0 || self.placed.contains(hash) {
+        if envelope.header.height == 0 || self.placed.contains_key(hash) {
             return Err(reject("block is already placed"));
         }
         if !envelope
             .header
             .parents
             .iter()
-            .all(|parent| self.placed.contains(parent))
+            .all(|parent| self.placed.contains_key(parent))
         {
             return Err(reject("order is not parent-ready"));
         }
@@ -255,7 +306,14 @@ impl<'a> Gd08LedgerV3<'a> {
                 position.skipped.push((txid, Gd08SkipV3::RedPolicy));
                 continue;
             }
-            match spend.apply(&mut self.live, envelope.header.height)? {
+            let tx = spend.transaction();
+            let inputs = tx.inputs.iter().map(|input| input.previous_output.clone());
+            let outputs = (0..).zip(&tx.outputs).map(|(index, _)| OutPoint {
+                txid: txid.clone(),
+                index,
+            });
+            let live = self.live.changing(inputs.chain(outputs));
+            match spend.apply(live, envelope.header.height)? {
                 SpendApplicationV3::UnavailableInput => {
                     self.provenance.record_skipped(&txid);
                     position.skipped.push((txid, Gd08SkipV3::UnavailableInput));
@@ -289,14 +347,14 @@ impl<'a> Gd08LedgerV3<'a> {
             self.totals.reserved = add(self.totals.reserved, reward)?;
             coin.amount = reward;
             if reward > 0 {
-                self.pending.push_back((score, coin.clone()));
+                self.pending.insert(score, coin.clone());
             }
             self.release_mature(score, &mut position.released)?;
         }
         self.provenance.record_reward(&coin, hash)?;
         self.check_conservation()?;
-        self.placed.insert(hash.clone());
-        Ok((self, position))
+        self.placed.insert(hash.clone(), ());
+        Ok(position)
     }
 
     /// Rule 5: after this position's spends, release every reward that is now mature.
@@ -305,17 +363,16 @@ impl<'a> Gd08LedgerV3<'a> {
         score: u64,
         released: &mut Vec<OutPoint>,
     ) -> Result<(), PulseError> {
-        while let Some((origin, _)) = self.pending.front() {
-            if !economic_maturity_reached(*origin, score, self.cadence).map_err(schedule)? {
+        while let Some((&origin, coin)) = self.pending.first_key_value() {
+            if !economic_maturity_reached(origin, score, self.cadence).map_err(schedule)? {
                 break;
             }
-            let Some((_, coin)) = self.pending.pop_front() else {
-                break;
-            };
+            let coin = coin.clone();
+            self.pending.remove(&origin);
             self.totals.reserved = sub(self.totals.reserved, coin.amount)?;
             self.totals.balance = add(self.totals.balance, coin.amount)?;
             released.push(coin.outpoint.clone());
-            if self.live.insert(coin.outpoint.clone(), coin).is_some() {
+            if self.live.insert(coin.outpoint.clone(), coin) {
                 return Err(reject("reward identity reused"));
             }
         }

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     gd08_ledger_v3::{
         replay_with_cadence,
-        tests::{issue, rejected, FAST},
+        tests::{complete, issue, rejected, FAST},
     },
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     ghostdag_index_v3::tests::{random_parents, Rng},
@@ -106,6 +106,7 @@ fn check_against_replay(chain: &Gd08ChainV3<'_>, ids: &[BlockId]) {
         .collect();
     let (full, _) = replay_with_cadence(chain.binding, &order, &bodies, &FAST).unwrap();
     let ledger = chain.ledger().unwrap();
+    assert_eq!(complete(&full), complete(ledger));
     assert_eq!(full.totals(), ledger.totals());
     assert_eq!(full.state_root().unwrap(), ledger.state_root().unwrap());
 }
@@ -349,10 +350,12 @@ fn a_deep_reorganization_replays_to_the_same_state() {
         }
         blocks
     };
-    let depth = CHECKPOINT_INTERVAL + 10;
+    let depth = 40;
     let mut chain = open(&binding, &profile, &genesis);
+    // Deeper than the retained changes, so that going back needs a replay.
+    chain.max_retained = 16;
     let first = grow(&mut chain, &alice, &genesis.hash, depth);
-    assert_eq!(chain.checkpoints.len(), 1);
+    assert_eq!((chain.changes.len(), chain.retained.len()), (16, 16));
 
     let mut direct = open(&binding, &profile, &genesis);
     let rival = grow(&mut direct, &bob, &genesis.hash, depth + 1);
@@ -366,6 +369,7 @@ fn a_deep_reorganization_replays_to_the_same_state() {
     let (ours, theirs) = (chain.ledger().unwrap(), direct.ledger().unwrap());
     assert_eq!(ours.totals(), theirs.totals());
     assert_eq!(ours.state_root().unwrap(), theirs.state_root().unwrap());
+    assert_eq!(chain.changes.len(), 16);
     assert!(chain.index().contains(&first[depth - 1].hash));
 }
 
