@@ -9,8 +9,8 @@
 //! nonce of the same job is another valid block, with a reward of its own. Repeating a
 //! solution returns the first receipt, so a worker may retry when an answer is lost.
 //!
-//! This module owns no socket, route, clock, mempool or production identity, and no
-//! runtime path constructs it.
+//! This module owns no socket, clock, mempool or production identity, and no runtime
+//! path constructs it. [`gd08_work_router`] maps it to HTTP for a caller to mount.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -27,6 +27,9 @@ use pulsedag_storage::{Gd08BaseV3, Gd08JournalError, Gd08JournalV3};
 use sha3::{Digest, Sha3_256};
 
 use super::PulseHashD8NonceSubmission;
+
+mod http;
+pub use http::{gd08_work_router, Gd08WorkHost};
 
 /// Jobs kept open. The oldest is dropped beyond this.
 const MAX_OPEN_JOBS: usize = 16;
