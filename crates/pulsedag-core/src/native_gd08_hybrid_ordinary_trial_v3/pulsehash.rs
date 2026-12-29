@@ -106,7 +106,7 @@ fn zero_issuance_order(
         DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
         &[],
     )?;
-    let empty = UtxoState::default().compute_state_root()?;
+    let empty = live_root(&BTreeMap::new())?;
     for block in envelopes.values() {
         if block.header.state_root != empty {
             return Err(reject("nonempty pre-maturity branch root"));
