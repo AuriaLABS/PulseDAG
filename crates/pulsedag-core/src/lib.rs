@@ -26,6 +26,8 @@ pub mod finality_v2;
 #[cfg(any(test, feature = "pulsehash-study"))]
 pub mod gd08_chain_v3;
 pub mod gd08_ledger_v3;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod gd08_mempool_v3;
 pub mod genesis;
 pub mod genesis_v2;
 pub mod genesis_v3;

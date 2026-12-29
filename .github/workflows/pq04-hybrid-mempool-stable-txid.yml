@@ -40,11 +40,17 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          for symbol in DormantHybridMempoolV3 AttemptedAuthorizationBudgetV3 DormantHybridMempoolLimitsV3 DormantHybridMempoolMetadataBoundsV3; do
-            test "$(git grep -l "$symbol" -- '*.rs')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs"
+          core=crates/pulsedag-core/src
+          # One consumer holds the pool: the feature-gated GD-08 study (#1466).
+          grep -B1 -Fx 'pub mod gd08_mempool_v3;' "$core/lib.rs" | grep -Fxq '#[cfg(any(test, feature = "pulsehash-study"))]'
+          for symbol in DormantHybridMempoolV3 DormantHybridMempoolLimitsV3; do
+            test "$(git grep -l "$symbol" -- '*.rs' | paste -sd' ')" = "$core/gd08_mempool_v3.rs $core/hybrid_mempool_v3.rs"
           done
-          # Only the module declaration; no re-export.
-          test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ':!crates/pulsedag-core/src/hybrid_mempool_v3.rs')" = "crates/pulsedag-core/src/lib.rs"
+          test "$(git grep -l DormantHybridMempoolMetadataBoundsV3 -- '*.rs')" = "$core/hybrid_mempool_v3.rs"
+          # The study's work service and its test only pass the budget and read answers.
+          rpc=crates/pulsedag-rpc
+          test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ":!$core/hybrid_mempool_v3.rs" | paste -sd' ')" = "$core/gd08_mempool_v3.rs $core/lib.rs $rpc/src/pulsehash_d8_study/gd08_work.rs $rpc/tests/gd08_work.rs"
+          grep -Fxq '#![cfg(feature = "pulsehash-study")]' "$rpc/tests/gd08_work.rs"
           test "$(git grep -c 'hybrid_mempool_v3' -- crates/pulsedag-core/src/lib.rs)" = "crates/pulsedag-core/src/lib.rs:1"
           # Repeat the dormant validator guard here, where it runs on every change.
           test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/spend_authorization_v3.rs crates/pulsedag-core/src/tx_v3.rs"

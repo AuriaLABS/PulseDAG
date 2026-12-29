@@ -21,7 +21,8 @@ mod maturity;
 pub use maturity::{PulseHashMaturityRpc, PulseHashMaturityWork};
 mod gd08_work;
 pub use gd08_work::{
-    gd08_work_router, Gd08Solution, Gd08Work, Gd08WorkError, Gd08WorkHost, Gd08WorkRpc,
+    gd08_work_router, Gd08AdmissionError, Gd08Solution, Gd08Work, Gd08WorkError, Gd08WorkHost,
+    Gd08WorkRpc,
 };
 
 /// Verified header history for an offline RPC mining job. The caller supplies
