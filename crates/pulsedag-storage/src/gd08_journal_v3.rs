@@ -97,15 +97,20 @@ struct State<'a> {
     head: Vec<u8>,
 }
 
-impl State<'_> {
+impl<'a> State<'a> {
     fn base(&self) -> Result<Gd08BaseV3, String> {
+        self.base_and_ledger().map(|(base, _)| base)
+    }
+
+    fn base_and_ledger(&self) -> Result<(Gd08BaseV3, &Gd08LedgerV3<'a>), String> {
         let ledger = self.chain.ledger().map_err(message)?;
-        Ok(Gd08BaseV3 {
+        let base = Gd08BaseV3 {
             generation: self.generation,
             tip: self.chain.index().selected_tip().to_owned(),
             state_root: ledger.state_root().map_err(message)?,
             totals: ledger.totals(),
-        })
+        };
+        Ok((base, ledger))
     }
 
     fn encode_head(&self, pin: &[u8]) -> Result<Vec<u8>, String> {
@@ -279,6 +284,20 @@ impl<'a> Gd08JournalV3<'a> {
             .chain
             .compose(parents, timestamp_ns, claim, candidates)
             .map_err(|error| Gd08JournalError::Rejected(message(error)))
+    }
+
+    /// Return the published base and a value derived from its exact ledger.
+    /// The callback runs under the writer lock and must not reenter the journal.
+    pub fn read_with_base<R>(
+        &self,
+        read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
+    ) -> Result<(Gd08BaseV3, R), Gd08JournalError> {
+        let guard = self.lock()?;
+        let (base, ledger) = published(&guard)?
+            .base_and_ledger()
+            .map_err(Gd08JournalError::Unavailable)?;
+        let value = read(base.generation, ledger);
+        Ok((base, value))
     }
 
     /// Read the monetary state of the selected tip with its generation, under the

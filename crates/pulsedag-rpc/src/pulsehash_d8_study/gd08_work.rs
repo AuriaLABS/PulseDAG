@@ -149,9 +149,21 @@ impl<'a> Gd08WorkRpc<'a> {
             .map_err(Gd08AdmissionError::Refused)
     }
 
-    /// Spends waiting for a block.
+    /// Spends still eligible at the published tip, even if mining has stopped.
     pub fn pending(&self) -> Result<usize, Gd08WorkError> {
-        self.pool().map(|pool| pool.len())
+        let pool = self.pool()?;
+        Ok(self
+            .journal
+            .read_ledger(|state, ledger| pool.pending(state, ledger))?)
+    }
+
+    /// Hold the pool before the journal, as in admission and work selection.
+    /// A peer can publish a block without taking the jobs lock.
+    fn wallet_status(&self) -> Result<(Gd08BaseV3, usize), Gd08WorkError> {
+        let pool = self.pool()?;
+        Ok(self
+            .journal
+            .read_with_base(|state, ledger| pool.pending(state, ledger))?)
     }
 
     /// Peer blocks go straight to the writer. Open jobs remain valid.

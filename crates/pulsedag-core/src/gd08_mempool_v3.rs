@@ -56,6 +56,16 @@ impl Gd08MempoolV3 {
         self.admitted
     }
 
+    /// Count all pending spends for this generation, even beyond one job's limit.
+    /// Observing a temporary tip must not evict spends during a reorganization.
+    pub fn pending(&self, state: u64, ledger: &Gd08LedgerV3<'_>) -> usize {
+        if self.pool.epoch() == state {
+            self.pool.len()
+        } else {
+            self.pool.eligible_count(ledger.live())
+        }
+    }
+
     /// Verify and hold one canonical spend. `state` must identify `ledger`: the same
     /// number may never name two different states.
     pub fn admit(
