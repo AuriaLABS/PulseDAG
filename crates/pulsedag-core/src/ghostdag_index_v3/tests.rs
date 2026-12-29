@@ -249,6 +249,54 @@ fn arrival_order_does_not_change_the_result() {
 
 /// Far beyond the replays' limits, with constant local work per block.
 #[test]
+fn mining_parents_extend_the_selected_tip_and_merge_the_other_tips() {
+    for (seed, width) in [(11, 4), (12, 9), (13, 20)] {
+        let (mut index, ids) = random_dag(seed, GHOSTDAG_K_V3, width, 120);
+        let childless = |index: &GhostdagIndexV3| -> BTreeSet<BlockId> {
+            let parents: BTreeSet<_> = ids
+                .iter()
+                .flat_map(|id| index.header(id).unwrap().parents.clone())
+                .collect();
+            ids.iter()
+                .filter(|id| !parents.contains(*id))
+                .cloned()
+                .collect()
+        };
+        let tips = |index: &GhostdagIndexV3| -> BTreeSet<BlockId> {
+            index
+                .tips
+                .iter()
+                .map(|tip| index.nodes[*tip].id.clone())
+                .collect()
+        };
+        let open = childless(&index);
+        assert_eq!(tips(&index), open);
+
+        let best = index.selected_tip().to_owned();
+        let latest = index.header(&best).unwrap().timestamp_ns;
+        // A clock behind the selected tip is raised just past it.
+        assert_eq!(index.mining_parents(1).unwrap().timestamp_ns, latest + 1);
+        let plan = index.mining_parents(u64::MAX).unwrap();
+        assert!(plan.parents.contains(&best));
+        assert!(plan.parents.iter().all(|parent| open.contains(parent)));
+        assert_eq!(plan.parents.len(), open.len().min(MAX_DIRECT_PARENTS_V3));
+        let template = index.template(&plan.parents, plan.timestamp_ns).unwrap();
+        assert_eq!(template.selected_parent, best);
+        assert_eq!(template.height, plan.height);
+
+        let next = header(&index, plan.parents.clone(), plan.timestamp_ns);
+        let id = index.insert_unsolved(&next).unwrap();
+        let mut after: BTreeSet<_> = open.clone();
+        after.retain(|tip| !plan.parents.contains(tip));
+        after.insert(id.clone());
+        assert_eq!(tips(&index), after);
+        index.undo_insert(&id, &best).unwrap();
+        assert_eq!(tips(&index), open);
+        assert_eq!(index.mining_parents(u64::MAX).unwrap(), plan);
+    }
+}
+
+#[test]
 fn history_has_no_length_limit() {
     let (index, ids) = random_dag(0x10_000, 3, 6, 3_000);
     assert_eq!(index.len(), 3_000);

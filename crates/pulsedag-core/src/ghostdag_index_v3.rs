@@ -34,6 +34,8 @@ pub const GHOSTDAG_K_V3: usize = 32;
 pub const MAX_DIRECT_PARENTS_V3: usize = 8;
 /// Provisional limit on the blocks one header may merge besides its selected past.
 pub const PROVISIONAL_MAX_MERGE_SET_V3: usize = 256;
+/// Tips considered for one mining template. A local work bound, not a consensus rule.
+const MAX_MINING_CANDIDATES: usize = 32;
 
 fn reject(reason: impl Into<String>) -> PulseError {
     PulseError::InvalidBlock(format!("native v3 GHOSTDAG index: {}", reason.into()))
@@ -46,6 +48,8 @@ struct Node {
     id: BlockId,
     header: BlockHeaderV3,
     parents: Vec<Index>,
+    /// Accepted blocks that name this one as a direct parent.
+    children: usize,
     selected: Option<Index>,
     blue_score: u64,
     blue_work: CandidateWork512,
@@ -80,6 +84,14 @@ pub struct GhostdagTemplateV3 {
     pub expected_bits: u32,
 }
 
+/// Parents and earliest valid timestamp for the next locally mined block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiningParentsV3 {
+    pub parents: Vec<BlockId>,
+    pub timestamp_ns: u64,
+    pub height: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct GhostdagIndexV3 {
     chain_id: String,
@@ -87,6 +99,8 @@ pub struct GhostdagIndexV3 {
     nodes: Vec<Node>,
     by_id: BTreeMap<BlockId, Index>,
     best: Index,
+    /// Blocks without children.
+    tips: BTreeSet<Index>,
 }
 
 impl GhostdagIndexV3 {
@@ -104,6 +118,7 @@ impl GhostdagIndexV3 {
                 id,
                 header: genesis.clone(),
                 parents: Vec::new(),
+                children: 0,
                 selected: None,
                 blue_score: 0,
                 blue_work: CandidateWork512::default(),
@@ -112,6 +127,7 @@ impl GhostdagIndexV3 {
                 anticone_sizes: BTreeMap::from([(0, 0)]),
             }],
             best: 0,
+            tips: BTreeSet::from([0]),
         })
     }
 
@@ -178,6 +194,47 @@ impl GhostdagIndexV3 {
         })
     }
 
+    /// Choose what the next local block should build on: the selected tip, which GD-04
+    /// then selects again, and as many other tips as it may merge, best first. A tip
+    /// that does not fit is left for a later block. `now_ns` is only raised when the
+    /// selected tip is not older.
+    pub fn mining_parents(&self, now_ns: u64) -> Result<MiningParentsV3, PulseError> {
+        let best = &self.nodes[self.best];
+        let earliest = best
+            .header
+            .timestamp_ns
+            .checked_add(1)
+            .ok_or_else(|| reject("timestamp overflow"))?;
+        let timestamp_ns = now_ns.max(earliest);
+        let mut parents = vec![best.id.clone()];
+        let mut height = self.derive(&parents, timestamp_ns)?.height;
+        let mut others: Vec<Index> = self
+            .tips
+            .iter()
+            .copied()
+            .filter(|tip| *tip != self.best)
+            .collect();
+        others.sort_unstable_by(|a, b| self.priority(*b, *a));
+        for tip in others.into_iter().take(MAX_MINING_CANDIDATES) {
+            if parents.len() == MAX_DIRECT_PARENTS_V3 {
+                break;
+            }
+            parents.push(self.nodes[tip].id.clone());
+            match self.derive(&parents, timestamp_ns) {
+                Ok(derived) => height = derived.height,
+                Err(_) => {
+                    parents.pop();
+                }
+            }
+        }
+        parents.sort_unstable();
+        Ok(MiningParentsV3 {
+            parents,
+            timestamp_ns,
+            height,
+        })
+    }
+
     /// Verify and insert one solved header. Cheap structure and context checks come
     /// before the proof. On error the index is unchanged.
     pub fn insert(
@@ -216,7 +273,14 @@ impl GhostdagIndexV3 {
         let best = self.by_id.get(tip).copied();
         match best {
             Some(best) if newest > 0 && best < newest && self.nodes[newest].id == id => {
-                self.nodes.pop();
+                let removed = self.nodes.pop();
+                for parent in removed.into_iter().flat_map(|node| node.parents) {
+                    self.nodes[parent].children -= 1;
+                    if self.nodes[parent].children == 0 {
+                        self.tips.insert(parent);
+                    }
+                }
+                self.tips.remove(&newest);
                 self.by_id.remove(id);
                 self.best = best;
                 Ok(())
@@ -256,10 +320,16 @@ impl GhostdagIndexV3 {
         let mut anticone_sizes = derived.anticone_sizes;
         // The block descends from every blue of its past.
         anticone_sizes.insert(index, 0);
+        for &parent in &derived.parents {
+            self.nodes[parent].children += 1;
+            self.tips.remove(&parent);
+        }
+        self.tips.insert(index);
         self.nodes.push(Node {
             id: id.clone(),
             header: header.clone(),
             parents: derived.parents,
+            children: 0,
             selected: Some(derived.selected),
             blue_score: derived.blue_score,
             blue_work,

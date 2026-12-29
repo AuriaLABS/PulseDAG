@@ -11,7 +11,8 @@
 //!
 //! Opening is a full replay and bodies are never pruned: a signed checkpoint and a
 //! pruning rule are still required for long runs. The caller owes the local clock
-//! check. No runtime, RPC, P2P or startup path uses this writer yet.
+//! check. Only the feature-gated mining-work study in `pulsedag-rpc` uses this writer;
+//! no runtime, P2P or startup path does.
 
 use std::{
     path::Path,
@@ -22,6 +23,7 @@ use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
     gd08_chain_v3::{Gd08AcceptanceV3, Gd08ChainV3},
     gd08_ledger_v3::Gd08TotalsV3,
+    ghostdag_index_v3::MiningParentsV3,
     pow_v3::pulsehash_cpu_study::CpuProfile,
     pulsehash_startup_study::AuthenticatedD8Startup,
     types::{BlockId, Transaction},
@@ -218,6 +220,23 @@ impl<'a> Gd08JournalV3<'a> {
         published(&state)?
             .base()
             .map_err(Gd08JournalError::Unavailable)
+    }
+
+    /// The accepted state and the parents that local work should build on it, read
+    /// together. Pass both to [`Self::draft`], which refuses them once they are stale.
+    pub fn mining_parents(
+        &self,
+        now_ns: u64,
+    ) -> Result<(Gd08BaseV3, MiningParentsV3), Gd08JournalError> {
+        let guard = self.lock()?;
+        let state = published(&guard)?;
+        let base = state.base().map_err(Gd08JournalError::Unavailable)?;
+        state
+            .chain
+            .index()
+            .mining_parents(now_ns)
+            .map(|parents| (base, parents))
+            .map_err(|error| Gd08JournalError::Rejected(message(error)))
     }
 
     /// Build unsolved work on exactly the state named by `base`.
