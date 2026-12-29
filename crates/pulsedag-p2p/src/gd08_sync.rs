@@ -1,0 +1,762 @@
+//! Block and spend exchange between GD-08 study nodes (#1410, #1466).
+//!
+//! Nodes connect over TCP and Noise, and only with peers whose ID was configured. The
+//! protocol name carries the genesis hash, so two networks cannot talk to each other.
+//!
+//! A node tells its peers how many blocks it has accepted. A peer that is behind asks
+//! for the IDs after its cursor, in the order of acceptance, and then for the bodies it
+//! lacks. That order always puts parents first, so one path serves both a new node and
+//! a live relay, and there are no orphans to hold. Cursors live as long as a connection.
+//!
+//! Nothing a peer says is trusted. [`Gd08SyncHost::accept`] validates every block, and a
+//! peer that sends an invalid one is refused until the node restarts.
+//!
+//! Noise identities are classical Ed25519. IDs are listed from the first block on every
+//! new connection, and two peers may send the same body.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::Future,
+    io,
+    sync::Arc,
+    time::Duration,
+};
+
+use libp2p::{
+    allow_block_list::{self, AllowedPeers},
+    connection_limits::{self, ConnectionLimits},
+    futures::{
+        io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+        StreamExt,
+    },
+    noise, ping,
+    request_response::{
+        self, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
+    },
+    swarm::{
+        dial_opts::{DialOpts, PeerCondition},
+        NetworkBehaviour, SwarmEvent,
+    },
+    tcp, yamux, StreamProtocol, Swarm, SwarmBuilder,
+};
+pub use libp2p::{identity::Keypair, multiaddr::Protocol, Multiaddr, PeerId};
+use pulsedag_core::{block_envelope_v3::BlockEnvelopeV3, types::BlockId};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::{Instant, MissedTickBehavior},
+};
+
+/// IDs in one page.
+const PAGE: usize = 512;
+/// Bodies asked for at once. The answer may hold fewer.
+const BATCH: usize = 64;
+/// An answer stops growing here. It always holds at least one block of up to 2 MiB.
+const ANSWER_TARGET_BYTES: usize = 4 << 20;
+const MAX_ANSWER_BYTES: u64 = 8 << 20;
+const MAX_REQUEST_BYTES: u64 = 2 << 20;
+/// Requests of one connection served at the same time.
+const MAX_STREAMS: usize = 8;
+/// Local spends waiting to be relayed. A spend that does not fit is only mined here.
+const SPEND_QUEUE: usize = 1_024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Before a peer is asked again after a failure, and between the first dials.
+const RETRY: Duration = Duration::from_secs(1);
+/// The wait between dials doubles up to this until the peer answers something.
+const MAX_REDIAL: Duration = Duration::from_secs(32);
+
+/// What [`Gd08SyncHost::accept`] did with a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gd08Verdict {
+    /// Accepted now. It is on disk.
+    New,
+    Known,
+    /// Its timestamp is ahead of the local clock. It is asked for again later.
+    Early,
+    Invalid(String),
+}
+
+/// The accepted history. Calls block and run outside the async workers. An error means
+/// that the history cannot be used any more, and ends the exchange.
+pub trait Gd08SyncHost: Send + Sync + 'static {
+    /// Blocks accepted so far and up to `limit` IDs after `since`, in that order.
+    fn accepted_since(&self, since: u64, limit: usize) -> Result<(u64, Vec<BlockId>), String>;
+    /// Those of `ids` that are not accepted, in the given order.
+    fn missing(&self, ids: Vec<BlockId>) -> Result<Vec<BlockId>, String>;
+    fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, String>;
+    fn accept(&self, block: &BlockEnvelopeV3) -> Result<Gd08Verdict, String>;
+    /// Canonical bytes of the spends waiting for a block.
+    fn pending(&self) -> Result<Vec<Vec<u8>>, String>;
+    /// Offer a peer's spend. True if it was new and is held now.
+    fn admit(&self, wire: &[u8]) -> Result<bool, String>;
+    fn event(&self, event: Gd08SyncEvent);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gd08SyncEvent {
+    Connected(PeerId),
+    Disconnected(PeerId),
+    /// The peer broke the protocol. It is refused until the node restarts.
+    Refused(PeerId, String),
+}
+
+/// Tells a running exchange what happened locally.
+#[derive(Clone)]
+pub struct Gd08Relay {
+    blocks: Arc<Notify>,
+    spends: mpsc::Sender<Vec<u8>>,
+}
+
+impl Gd08Relay {
+    /// A block was accepted.
+    pub fn block(&self) {
+        self.blocks.notify_one();
+    }
+
+    /// A spend was admitted.
+    pub fn spend(&self, wire: Vec<u8>) {
+        let _ = self.spends.try_send(wire);
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Request {
+    /// The sender has accepted this many blocks.
+    News(u64),
+    Since(u64),
+    Blocks(Vec<BlockId>),
+    Spends,
+    /// Lowercase hex of one canonical spend.
+    Spend(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Answer {
+    Done,
+    Page { accepted: u64, ids: Vec<BlockId> },
+    Blocks(Vec<BlockEnvelopeV3>),
+    Spends(Vec<String>),
+}
+
+#[derive(Debug, Clone, Default)]
+struct Codec;
+
+async fn read<T: DeserializeOwned>(
+    io: &mut (impl AsyncRead + Unpin + Send),
+    max: u64,
+) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    io.take(max + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "too long"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn write(
+    io: &mut (impl AsyncWrite + Unpin + Send),
+    message: &(impl Serialize + Sync),
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(message)?;
+    io.write_all(&bytes).await?;
+    io.close().await
+}
+
+impl request_response::Codec for Codec {
+    type Protocol = StreamProtocol;
+    type Request = Request;
+    type Response = Answer;
+
+    async fn read_request<T>(&mut self, _: &StreamProtocol, io: &mut T) -> io::Result<Request>
+    where
+        T: AsyncRead + Unpin + Send,
+    {
+        read(io, MAX_REQUEST_BYTES).await
+    }
+
+    async fn read_response<T>(&mut self, _: &StreamProtocol, io: &mut T) -> io::Result<Answer>
+    where
+        T: AsyncRead + Unpin + Send,
+    {
+        read(io, MAX_ANSWER_BYTES).await
+    }
+
+    async fn write_request<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+        request: Request,
+    ) -> io::Result<()>
+    where
+        T: AsyncWrite + Unpin + Send,
+    {
+        write(io, &request).await
+    }
+
+    async fn write_response<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+        answer: Answer,
+    ) -> io::Result<()>
+    where
+        T: AsyncWrite + Unpin + Send,
+    {
+        write(io, &answer).await
+    }
+}
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    allowed: allow_block_list::Behaviour<AllowedPeers>,
+    limits: connection_limits::Behaviour,
+    ping: ping::Behaviour,
+    exchange: request_response::Behaviour<Codec>,
+}
+
+/// What the node is doing to catch up with one peer.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Idle,
+    /// Asked and not answered yet.
+    Asked(OutboundRequestId),
+    /// The answer is being checked.
+    Working,
+}
+
+struct Peer {
+    address: Multiaddr,
+    dial_at: Instant,
+    redial: Duration,
+}
+
+struct Link {
+    /// Distinguishes this connection from an earlier one to the same peer.
+    session: u64,
+    /// Blocks the peer says it has accepted.
+    theirs: u64,
+    /// How many of those, in its order, are accepted here.
+    cursor: u64,
+    /// Missing here, of the page that ends at `page_end`.
+    page: VecDeque<BlockId>,
+    page_end: u64,
+    step: Step,
+    not_before: Instant,
+    /// What the peer was last told, and whether it has answered.
+    told: Option<u64>,
+    telling: Option<OutboundRequestId>,
+}
+
+/// Results of blocking work. Sessions tell whether the connection is still the same.
+enum Done {
+    /// `None` if the request was not acceptable.
+    Serve(PeerId, ResponseChannel<Answer>, Option<Answer>),
+    /// The blocks of a page that are missing here.
+    Page(PeerId, u64, Vec<BlockId>),
+    /// How many blocks of a batch are accepted here, and what stopped the rest.
+    Batch(PeerId, u64, usize, Option<Gd08Verdict>),
+    /// A peer's spend that is new here.
+    Relay(PeerId, Vec<u8>),
+    /// Blocks accepted here.
+    Count(u64),
+    Failed(String),
+}
+
+pub struct Gd08Sync<H> {
+    host: Arc<H>,
+    swarm: Swarm<Behaviour>,
+    peers: BTreeMap<PeerId, Peer>,
+    links: BTreeMap<PeerId, Link>,
+    sessions: u64,
+    /// Blocks accepted here, as last read.
+    ours: u64,
+    blocks: Arc<Notify>,
+    spends: mpsc::Receiver<Vec<u8>>,
+    sender: mpsc::UnboundedSender<Done>,
+    done: mpsc::UnboundedReceiver<Done>,
+}
+
+/// The two ends that connect a node to its exchange. The relay end exists first, because
+/// the host that [`Gd08Sync::listen`] takes may already need it.
+pub fn gd08_relay() -> (Gd08Relay, Gd08RelayEnd) {
+    let blocks = Arc::new(Notify::new());
+    let (spends, received) = mpsc::channel(SPEND_QUEUE);
+    (
+        Gd08Relay {
+            blocks: blocks.clone(),
+            spends,
+        },
+        Gd08RelayEnd {
+            blocks,
+            spends: received,
+        },
+    )
+}
+
+pub struct Gd08RelayEnd {
+    blocks: Arc<Notify>,
+    spends: mpsc::Receiver<Vec<u8>>,
+}
+
+impl<H: Gd08SyncHost> Gd08Sync<H> {
+    /// Listen for `peers` and nobody else. `genesis` is the hash of the pinned genesis.
+    /// Returns once the address is bound.
+    pub async fn listen(
+        host: Arc<H>,
+        relay: Gd08RelayEnd,
+        key: Keypair,
+        genesis: &str,
+        address: Multiaddr,
+        peers: BTreeMap<PeerId, Multiaddr>,
+    ) -> Result<(Self, Multiaddr), String> {
+        let protocol = StreamProtocol::try_from_owned(format!("/pulsedag/gd08-study/{genesis}/1"))
+            .map_err(message)?;
+        let mut allowed = allow_block_list::Behaviour::<AllowedPeers>::default();
+        for peer in peers.keys() {
+            allowed.allow_peer(*peer);
+        }
+        let behaviour = Behaviour {
+            allowed,
+            // Two nodes may dial each other at the same time.
+            limits: connection_limits::Behaviour::new(
+                ConnectionLimits::default()
+                    .with_max_established_per_peer(Some(2))
+                    .with_max_pending_incoming(Some(32)),
+            ),
+            ping: ping::Behaviour::default(),
+            exchange: request_response::Behaviour::with_codec(
+                Codec,
+                [(protocol, ProtocolSupport::Full)],
+                request_response::Config::default()
+                    .with_request_timeout(REQUEST_TIMEOUT)
+                    .with_max_concurrent_streams(MAX_STREAMS),
+            ),
+        };
+        let mut swarm = SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default().nodelay(true),
+                noise::Config::new,
+                yamux::Config::default,
+            )
+            .map_err(message)?
+            .with_behaviour(|_| behaviour)
+            .map_err(message)?
+            .with_swarm_config(|config| {
+                config.with_idle_connection_timeout(Duration::from_secs(u64::from(u32::MAX)))
+            })
+            .build();
+        swarm.listen_on(address).map_err(message)?;
+        let bound = loop {
+            match swarm.select_next_some().await {
+                SwarmEvent::NewListenAddr { address, .. } => break address,
+                SwarmEvent::ListenerClosed { reason, .. } => {
+                    return Err(format!("listener closed: {reason:?}"))
+                }
+                SwarmEvent::ListenerError { error, .. } => return Err(message(error)),
+                _ => {}
+            }
+        };
+        let peers = peers.into_iter().map(|(id, address)| {
+            let peer = Peer {
+                address,
+                dial_at: Instant::now(),
+                redial: RETRY,
+            };
+            (id, peer)
+        });
+        let peers = peers.collect();
+        let (sender, done) = mpsc::unbounded_channel();
+        let sync = Self {
+            host,
+            swarm,
+            peers,
+            links: BTreeMap::new(),
+            sessions: 0,
+            ours: 0,
+            blocks: relay.blocks,
+            spends: relay.spends,
+            sender,
+            done,
+        };
+        Ok((sync, bound))
+    }
+
+    /// Exchange until `stop` is ready. Blocking work that has started still finishes
+    /// after this returns, and holds the host until then.
+    pub async fn run(mut self, stop: impl Future<Output = ()>) -> Result<(), String> {
+        tokio::pin!(stop);
+        let mut tick = tokio::time::interval(RETRY);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        self.count();
+        loop {
+            tokio::select! {
+                () = &mut stop => return Ok(()),
+                event = self.swarm.select_next_some() => self.network(event),
+                Some(done) = self.done.recv() => self.finished(done)?,
+                () = self.blocks.notified() => self.count(),
+                Some(wire) = self.spends.recv() => self.relay(None, &wire),
+                _ = tick.tick() => self.tick(),
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        for (id, peer) in &mut self.peers {
+            if self.links.contains_key(id) || peer.dial_at > now {
+                continue;
+            }
+            peer.dial_at = now + peer.redial;
+            peer.redial = (peer.redial * 2).min(MAX_REDIAL);
+            // An error means that it is already dialing.
+            let _ = self.swarm.dial(
+                DialOpts::peer_id(*id)
+                    .condition(PeerCondition::DisconnectedAndNotDialing)
+                    .addresses(vec![peer.address.clone()])
+                    .build(),
+            );
+        }
+        self.advance();
+    }
+
+    fn network(&mut self, event: SwarmEvent<BehaviourEvent>) {
+        match event {
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                if !self.peers.contains_key(&peer_id) {
+                    return;
+                }
+                // Also start over on a second connection: the peer may have restarted
+                // before the loss of the first one was noticed.
+                self.sessions += 1;
+                let known = self.links.insert(peer_id, Link::new(self.sessions));
+                let exchange = &mut self.swarm.behaviour_mut().exchange;
+                exchange.send_request(&peer_id, Request::Spends);
+                if known.is_none() {
+                    self.host.event(Gd08SyncEvent::Connected(peer_id));
+                }
+                self.advance();
+            }
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established: 0,
+                ..
+            } => {
+                if self.links.remove(&peer_id).is_some() {
+                    self.host.event(Gd08SyncEvent::Disconnected(peer_id));
+                }
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Exchange(event)) => self.exchange(event),
+            _ => {}
+        }
+    }
+
+    fn exchange(&mut self, event: request_response::Event<Request, Answer>) {
+        match event {
+            request_response::Event::Message { peer, message, .. } => match message {
+                request_response::Message::Request {
+                    request, channel, ..
+                } => self.serve(peer, request, channel),
+                request_response::Message::Response {
+                    request_id,
+                    response,
+                } => self.answered(peer, request_id, response),
+            },
+            request_response::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => match error {
+                OutboundFailure::UnsupportedProtocols => {
+                    self.refuse(peer, "serves another network".into());
+                }
+                error => {
+                    // Timeouts and lost connections. A bad answer is not worth a new one.
+                    if matches!(&error, OutboundFailure::Io(io)
+                        if io.kind() == io::ErrorKind::InvalidData)
+                    {
+                        return self.refuse(peer, message(error));
+                    }
+                    let Some(link) = self.links.get_mut(&peer) else {
+                        return;
+                    };
+                    if link.step == Step::Asked(request_id) {
+                        link.step = Step::Idle;
+                    }
+                    if link.telling == Some(request_id) {
+                        link.telling = None;
+                        link.told = None;
+                    }
+                    link.not_before = Instant::now() + RETRY;
+                    if matches!(error, OutboundFailure::Timeout) {
+                        // Nobody may be there any more. The next tick dials again.
+                        let _ = self.swarm.disconnect_peer_id(peer);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn serve(&mut self, peer: PeerId, request: Request, channel: ResponseChannel<Answer>) {
+        if let Request::News(accepted) = request {
+            let _ = self
+                .swarm
+                .behaviour_mut()
+                .exchange
+                .send_response(channel, Answer::Done);
+            if let Some(link) = self.links.get_mut(&peer) {
+                link.theirs = link.theirs.max(accepted);
+            }
+            return self.advance();
+        }
+        let relay = self.sender.clone();
+        self.work(move |host| {
+            let answer = match request {
+                Request::News(_) => None,
+                Request::Since(since) => {
+                    let (accepted, ids) = host.accepted_since(since, PAGE)?;
+                    Some(Answer::Page { accepted, ids })
+                }
+                Request::Blocks(ids) => bodies(host, &ids)?.map(Answer::Blocks),
+                Request::Spends => {
+                    let mut room = ANSWER_TARGET_BYTES;
+                    let wires = host.pending()?.into_iter().map(hex::encode);
+                    let fits = |wire: &String| {
+                        let fits = wire.len() <= room;
+                        room = room.saturating_sub(wire.len());
+                        fits
+                    };
+                    Some(Answer::Spends(wires.take_while(fits).collect()))
+                }
+                Request::Spend(wire) => match hex::decode(wire) {
+                    Ok(wire) => {
+                        if host.admit(&wire)? {
+                            let _ = relay.send(Done::Relay(peer, wire));
+                        }
+                        Some(Answer::Done)
+                    }
+                    Err(_) => None,
+                },
+            };
+            Ok(Done::Serve(peer, channel, answer))
+        });
+    }
+
+    fn answered(&mut self, peer: PeerId, id: OutboundRequestId, answer: Answer) {
+        if let Some(peer) = self.peers.get_mut(&peer) {
+            peer.redial = RETRY;
+        }
+        let Some(link) = self.links.get_mut(&peer) else {
+            return;
+        };
+        if link.telling == Some(id) {
+            link.telling = None;
+            return self.advance();
+        }
+        if link.step != Step::Asked(id) {
+            // Spends, or an answer that needs nothing.
+            if let Answer::Spends(wires) = answer {
+                let relay = self.sender.clone();
+                self.work(move |host| {
+                    for wire in wires.iter().filter_map(|wire| hex::decode(wire).ok()) {
+                        if host.admit(&wire)? {
+                            let _ = relay.send(Done::Relay(peer, wire));
+                        }
+                    }
+                    count(host)
+                });
+            }
+            return;
+        }
+        let session = link.session;
+        match answer {
+            Answer::Page { accepted, ids } if link.page.is_empty() && ids.len() <= PAGE => {
+                let end = link.cursor + ids.len() as u64;
+                if end > accepted {
+                    return self.refuse(peer, "impossible page".into());
+                }
+                link.page_end = end;
+                link.step = Step::Working;
+                if ids.is_empty() {
+                    // It has less than it said.
+                    link.theirs = link.cursor;
+                }
+                self.work(move |host| Ok(Done::Page(peer, session, host.missing(ids)?)));
+            }
+            Answer::Blocks(blocks)
+                if !blocks.is_empty()
+                    && blocks.len() <= link.page.len()
+                    && blocks.iter().zip(&link.page).all(|(b, id)| b.hash == *id) =>
+            {
+                link.step = Step::Working;
+                self.work(move |host| {
+                    for (index, block) in blocks.iter().enumerate() {
+                        match host.accept(block)? {
+                            Gd08Verdict::New | Gd08Verdict::Known => {}
+                            other => return Ok(Done::Batch(peer, session, index, Some(other))),
+                        }
+                    }
+                    Ok(Done::Batch(peer, session, blocks.len(), None))
+                });
+            }
+            _ => self.refuse(peer, "answer does not match the request".into()),
+        }
+    }
+
+    fn finished(&mut self, done: Done) -> Result<(), String> {
+        match done {
+            Done::Failed(reason) => return Err(reason),
+            Done::Count(accepted) => self.ours = self.ours.max(accepted),
+            Done::Relay(from, wire) => self.relay(Some(from), &wire),
+            Done::Serve(_, channel, Some(answer)) => {
+                let exchange = &mut self.swarm.behaviour_mut().exchange;
+                // The peer may be gone.
+                let _ = exchange.send_response(channel, answer);
+            }
+            Done::Serve(peer, _, None) => self.refuse(peer, "malformed request".into()),
+            Done::Page(peer, session, missing) => {
+                if let Some(link) = self.link(peer, session) {
+                    link.page = missing.into();
+                    link.step = Step::Idle;
+                }
+            }
+            Done::Batch(peer, session, accepted, stopped) => {
+                if accepted > 0 {
+                    self.count();
+                }
+                let Some(link) = self.link(peer, session) else {
+                    return Ok(());
+                };
+                link.page.drain(..accepted);
+                link.step = Step::Idle;
+                match stopped {
+                    Some(Gd08Verdict::Invalid(reason)) => self.refuse(peer, reason),
+                    Some(_) => link.not_before = Instant::now() + RETRY,
+                    None => {}
+                }
+            }
+        }
+        self.advance();
+        Ok(())
+    }
+
+    /// Send whatever each peer needs next.
+    fn advance(&mut self) {
+        let now = Instant::now();
+        let exchange = &mut self.swarm.behaviour_mut().exchange;
+        for (peer, link) in &mut self.links {
+            if link.telling.is_none() && link.told != Some(self.ours) && link.not_before <= now {
+                link.told = Some(self.ours);
+                link.telling = Some(exchange.send_request(peer, Request::News(self.ours)));
+            }
+            if link.step != Step::Idle || link.not_before > now {
+                continue;
+            }
+            if link.page.is_empty() {
+                link.cursor = link.page_end;
+            }
+            let request = if !link.page.is_empty() {
+                Request::Blocks(link.page.iter().take(BATCH).cloned().collect())
+            } else if link.theirs > link.cursor {
+                Request::Since(link.cursor)
+            } else {
+                continue;
+            };
+            link.step = Step::Asked(exchange.send_request(peer, request));
+        }
+    }
+
+    fn relay(&mut self, from: Option<PeerId>, wire: &[u8]) {
+        let wire = hex::encode(wire);
+        let exchange = &mut self.swarm.behaviour_mut().exchange;
+        for peer in self.links.keys().filter(|peer| Some(**peer) != from) {
+            exchange.send_request(peer, Request::Spend(wire.clone()));
+        }
+    }
+
+    fn refuse(&mut self, peer: PeerId, reason: String) {
+        if self.peers.remove(&peer).is_none() {
+            return;
+        }
+        // Also closes its connections.
+        self.swarm.behaviour_mut().allowed.disallow_peer(peer);
+        self.links.remove(&peer);
+        self.host.event(Gd08SyncEvent::Refused(peer, reason));
+    }
+
+    fn link(&mut self, peer: PeerId, session: u64) -> Option<&mut Link> {
+        self.links
+            .get_mut(&peer)
+            .filter(|link| link.session == session)
+    }
+
+    fn count(&self) {
+        self.work(count);
+    }
+
+    /// Run outside the async workers. A failure or panic there ends the exchange.
+    fn work(&self, run: impl FnOnce(&H) -> Result<Done, String> + Send + 'static) {
+        let (host, sender) = (self.host.clone(), self.sender.clone());
+        let task = tokio::task::spawn_blocking(move || run(&host).unwrap_or_else(Done::Failed));
+        tokio::spawn(async move {
+            let done = task
+                .await
+                .unwrap_or_else(|error| Done::Failed(message(error)));
+            let _ = sender.send(done);
+        });
+    }
+}
+
+impl Link {
+    fn new(session: u64) -> Self {
+        Self {
+            session,
+            theirs: 0,
+            cursor: 0,
+            page: VecDeque::new(),
+            page_end: 0,
+            step: Step::Idle,
+            not_before: Instant::now(),
+            told: None,
+            telling: None,
+        }
+    }
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn count(host: &impl Gd08SyncHost) -> Result<Done, String> {
+    Ok(Done::Count(host.accepted_since(u64::MAX, 0)?.0))
+}
+
+/// The first of `ids`, as many as fit in one answer. `None` if the request is malformed or
+/// starts with an unknown block.
+fn bodies(
+    host: &impl Gd08SyncHost,
+    ids: &[BlockId],
+) -> Result<Option<Vec<BlockEnvelopeV3>>, String> {
+    if ids.len() > BATCH {
+        return Ok(None);
+    }
+    let mut blocks = Vec::new();
+    let mut bytes = 0;
+    for id in ids {
+        let Some(block) = host.body(id)? else { break };
+        bytes += serde_json::to_vec(&block).map_err(message)?.len();
+        blocks.push(block);
+        if bytes >= ANSWER_TARGET_BYTES {
+            break;
+        }
+    }
+    Ok((!blocks.is_empty()).then_some(blocks))
+}
+
+#[cfg(test)]
+#[path = "gd08_sync/tests.rs"]
+mod tests;

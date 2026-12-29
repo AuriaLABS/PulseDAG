@@ -31,6 +31,9 @@ const ED_PUBLIC: &str = "772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc5195
 /// Generous: it only bounds a hang.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[path = "gd08_node/peers.rs"]
+mod peers;
+
 /// Write the local pin and three signed profiles, two of them altered. Returns the chain.
 fn documents(dir: &Path) -> String {
     let study: Value = serde_json::from_str(include_str!(
@@ -97,7 +100,12 @@ struct Node {
 
 impl Node {
     fn start(dir: &Path, address: &str) -> Self {
+        Self::start_with(dir, address, &[])
+    }
+
+    fn start_with(dir: &Path, address: &str, network: &[&str]) -> Self {
         let mut child = command(dir, "signed.json", address)
+            .args(network)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

@@ -3,12 +3,13 @@
 //! One explicit command serves mining work and wallet requests on a loopback address. It
 //! is bound to the reserved K=32 settlement study by a locally pinned, hybrid-signed
 //! identity, and it returns before the daemon reads its configuration, storage or P2P
-//! settings. It has no peers and no public identity.
+//! settings. It can exchange blocks and spends with other study nodes on the same
+//! machine, each named by its peer ID. It has no public identity.
 
 use std::{
     net::SocketAddr,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,26 +22,36 @@ use pulsedag_core::{
     types::Transaction,
     ChainBindingV3,
 };
+use pulsedag_p2p::gd08_sync::{gd08_relay, Gd08Relay, Gd08Sync};
 use pulsedag_rpc::pulsehash_d8_study::{gd08_node_router, Gd08WorkHost, Gd08WorkRpc};
 use pulsedag_storage::Gd08JournalV3;
+use tokio::sync::watch;
 
 use crate::pulsehash_startup_check::StartupDocuments;
 
+mod peers;
+use peers::{Peers, SpendWindow};
+
 pub const USAGE: &str = concat!(
     "GD-08 study node: pulsedagd --gd08-study LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
-    "HISTORY_DIR LOOPBACK_IP:PORT REWARD_ADDRESS"
+    "HISTORY_DIR LOOPBACK_IP:PORT REWARD_ADDRESS ",
+    "[P2P_KEY_FILE P2P_LOOPBACK_IP:PORT PEER_ID@LOOPBACK_IP:PORT...]\n",
+    "Create the P2P key and print its peer ID: pulsedagd --gd08-peer-id P2P_KEY_FILE"
 );
 const FLAG: &str = "--gd08-study";
+const PEER_ID_FLAG: &str = "--gd08-peer-id";
 // Independent pins from docs/fixtures/pulsehash_v1_1_k32_settlement.json.
 const GENESIS: &str = "a23871576a3e922830805726c4acaa68b19c90aeddefe4f45cda3d21f92b4a2f";
 const CONFIG: &str = "fde8594bda329d93304540fcc6ccd9af0276bbb0956ca1e0ee8d1e1d2bce4183";
 const GENESIS_TIME: u64 = 1_800_000_000_000_000_001;
+/// Wall time at which the study clock shows the genesis time: 2026-12-29T00:00:00Z.
+const STUDY_EPOCH: u64 = 1_798_502_400_000_000_000;
 /// Bounds the wait for requests whose connection is already gone.
 const DRAIN: Duration = Duration::from_secs(30);
 
-/// Runs at the real rate from the wall clock or from the history's next valid time,
-/// whichever is later. The study genesis may lie in the future, and difficulty only
-/// makes sense if time advances between blocks.
+/// The study genesis lies in the future, and difficulty only makes sense if time advances
+/// between blocks. All study nodes therefore run ahead of the wall clock by the same
+/// constant, and agree on the time. A history that is even later sets its node's clock.
 struct StudyClock {
     origin_ns: u64,
     started: Instant,
@@ -49,8 +60,11 @@ struct StudyClock {
 impl StudyClock {
     fn new(earliest_ns: u64) -> Result<Self> {
         let wall = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let study = u64::try_from(wall)?
+            .checked_add(GENESIS_TIME - STUDY_EPOCH)
+            .context("study time")?;
         Ok(Self {
-            origin_ns: u64::try_from(wall)?.max(earliest_ns),
+            origin_ns: study.max(earliest_ns),
             started: Instant::now(),
         })
     }
@@ -65,6 +79,10 @@ struct Host {
     binding: &'static ChainBindingV3,
     reward_address: String,
     clock: StudyClock,
+    rpc: Arc<Gd08WorkRpc<'static>>,
+    /// Present if this node has peers.
+    relay: Option<Gd08Relay>,
+    peer_spends: Mutex<SpendWindow>,
 }
 
 impl Gd08WorkHost for Host {
@@ -84,14 +102,29 @@ impl Gd08WorkHost for Host {
             block.header.height,
             block.transactions.len()
         );
+        if let Some(relay) = &self.relay {
+            relay.block();
+        }
+    }
+
+    fn admitted(&self, wire: &[u8]) {
+        if let Some(relay) = &self.relay {
+            relay.spend(wire.to_vec());
+        }
     }
 }
 
 pub async fn run(args: &[String]) -> Result<()> {
-    let [flag, local, signed, history, address, reward_address] = args else {
+    if let [flag, key] = args {
+        ensure!(flag == PEER_ID_FLAG, "usage: {USAGE}");
+        println!("{}", peers::key(Path::new(key))?.public().to_peer_id());
+        return Ok(());
+    }
+    let [flag, local, signed, history, address, reward_address, network @ ..] = args else {
         bail!("usage: {USAGE}");
     };
     ensure!(flag == FLAG, "usage: {USAGE}");
+    let network = Peers::parse(network)?;
     let address: SocketAddr = address.parse().context("invalid listen address")?;
     ensure!(
         address.ip().is_loopback(),
@@ -132,13 +165,31 @@ pub async fn run(args: &[String]) -> Result<()> {
     let (base, next) = journal
         .mining_parents(0)
         .map_err(|error| anyhow!("GD-08 history: {error:?}"))?;
+    let rpc = Gd08WorkRpc::new(journal, profile).map_err(|error| anyhow!("{error:?}"))?;
+    let rpc = Arc::new(rpc);
+    let (relay, relay_end) = gd08_relay();
     let host = Arc::new(Host {
         binding,
         reward_address: reward_address.clone(),
         clock: StudyClock::new(next.timestamp_ns)?,
+        rpc: rpc.clone(),
+        relay: network.is_some().then_some(relay),
+        peer_spends: Mutex::default(),
     });
-    let rpc = Gd08WorkRpc::new(journal, profile).map_err(|error| anyhow!("{error:?}"))?;
-    let rpc = Arc::new(rpc);
+    let sync = match network {
+        None => None,
+        Some(Peers {
+            key,
+            address,
+            peers,
+        }) => {
+            let (sync, bound) =
+                Gd08Sync::listen(host.clone(), relay_end, key, GENESIS, address, peers)
+                    .await
+                    .map_err(|error| anyhow!("P2P: {error}"))?;
+            Some((sync, bound))
+        }
+    };
 
     println!(
         "GD08_STUDY_READY {} generation={} tip={}",
@@ -146,9 +197,30 @@ pub async fn run(args: &[String]) -> Result<()> {
         base.generation,
         base.tip
     );
+    // Ends both services: on a signal, or when the exchange loses the history.
+    let (stop, stopped) = watch::channel(false);
+    let wait = |mut stopped: watch::Receiver<bool>| async move {
+        let _ = stopped.wait_for(|stop| *stop).await;
+    };
+    let exchange = sync.map(|(sync, bound)| {
+        println!("GD08_STUDY_PEERS {bound}");
+        let (stop, stopped) = (stop.clone(), wait(stopped.clone()));
+        tokio::spawn(async move {
+            let ended = sync.run(stopped).await;
+            stop.send_replace(true);
+            ended
+        })
+    });
+    tokio::spawn(async move {
+        stop_requested().await;
+        stop.send_replace(true);
+    });
     axum::serve(listener, gd08_node_router(rpc.clone(), host))
-        .with_graceful_shutdown(stop_requested())
+        .with_graceful_shutdown(wait(stopped))
         .await?;
+    if let Some(exchange) = exchange {
+        exchange.await?.map_err(|error| anyhow!("P2P: {error}"))?;
+    }
     drain(rpc).await
 }
 

@@ -154,6 +154,14 @@ impl<'a> Gd08WorkRpc<'a> {
         self.pool().map(|pool| pool.len())
     }
 
+    /// Pending spends that a block could carry now, best fee rate first.
+    pub fn pending_spends(&self) -> Result<Vec<Transaction>, Gd08WorkError> {
+        let mut pool = self.pool()?;
+        self.journal
+            .read_ledger(|state, ledger| pool.candidates(state, ledger))?
+            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))
+    }
+
     /// Peer blocks go straight to the writer. Open jobs remain valid.
     pub fn journal(&self) -> &Gd08JournalV3<'a> {
         &self.journal
