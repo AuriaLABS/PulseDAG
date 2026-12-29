@@ -24,6 +24,9 @@ use pulsedag_core::{
 };
 use serde_json::{json, Value};
 
+#[path = "gd08_node/executable.rs"]
+mod executable;
+
 const SPEC: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
 const WORK: &str = "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6";
 // Public test key for the seed [73; 32].
