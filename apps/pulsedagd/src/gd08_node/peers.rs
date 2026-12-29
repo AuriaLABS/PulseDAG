@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, time::Instant};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
+    errors::PulseError,
     hybrid_mempool_v3::{
         AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3,
         DormantHybridMempoolRejectV3 as Refusal,
@@ -14,7 +15,8 @@ use pulsedag_core::{
 };
 use pulsedag_p2p::{
     gd08_sync::{
-        Gd08Offer, Gd08SyncEvent, Gd08SyncHost, Gd08Verdict, Keypair, Multiaddr, PeerId, Protocol,
+        Gd08Offer, Gd08Spends, Gd08SyncEvent, Gd08SyncHost, Gd08Verdict, Keypair, Multiaddr,
+        PeerId, Protocol,
     },
     load_or_create_identity,
 };
@@ -27,6 +29,8 @@ use super::{Duration, Gd08WorkHost, Host, USAGE};
 const MAX_AHEAD_NS: u64 = 2_000_000_000;
 /// Signature checks spent on the spends of all peers per window. A full block needs 128.
 const CHECKS_PER_WINDOW: u64 = 512;
+/// Spends in one answer.
+const SPENDS: usize = 512;
 const WINDOW: Duration = Duration::from_secs(1);
 
 pub struct Peers {
@@ -95,6 +99,20 @@ impl Default for SpendWindow {
     }
 }
 
+/// The first of `spends`, which are all until `until`, as many as fit and at least one.
+fn first(until: u64, spends: Vec<(u64, Vec<u8>)>, max_bytes: usize) -> Gd08Spends {
+    let (mut wires, mut bytes, mut last) = (Vec::new(), 0, 0);
+    for (admission, wire) in spends {
+        bytes += wire.len();
+        if bytes > max_bytes && !wires.is_empty() {
+            return Gd08Spends { until: last, wires };
+        }
+        last = admission;
+        wires.push(wire);
+    }
+    Gd08Spends { until, wires }
+}
+
 fn text(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
@@ -143,12 +161,23 @@ impl Gd08SyncHost for Host {
         }
     }
 
-    fn pending(&self) -> Result<Vec<Vec<u8>>, String> {
-        let spends = self.rpc.pending_spends().map_err(text)?;
-        spends
+    fn admitted(&self) -> Result<u64, String> {
+        self.rpc.admitted().map_err(text)
+    }
+
+    fn pending_since(&self, since: u64, max_bytes: usize) -> Result<Gd08Spends, String> {
+        let (admitted, spends) = self.rpc.pending_since(since, SPENDS).map_err(text)?;
+        let until = if spends.len() < SPENDS {
+            admitted
+        } else {
+            spends.last().map_or(since, |(admission, _)| *admission)
+        };
+        let wires = spends
             .iter()
-            .map(|spend| encode_transaction_v3_bin(spend).map_err(text))
-            .collect()
+            .map(|(admission, spend)| Ok((*admission, encode_transaction_v3_bin(spend)?)))
+            .collect::<Result<_, PulseError>>()
+            .map_err(text)?;
+        Ok(first(until, wires, max_bytes))
     }
 
     fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String> {
@@ -180,5 +209,24 @@ impl Gd08SyncHost for Host {
                 println!("GD08_STUDY_PEER {peer} refused: {reason}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_answer_ends_where_the_next_one_starts() {
+        let spends = || vec![(3, vec![1; 40]), (7, vec![2; 40]), (8, vec![3; 90])];
+        let answer = |max| {
+            let spends = first(9, spends(), max);
+            (spends.until, spends.wires.len())
+        };
+        assert_eq!(answer(1), (3, 1));
+        assert_eq!(answer(80), (7, 2));
+        assert_eq!(answer(169), (7, 2));
+        assert_eq!(answer(170), (9, 3));
+        assert_eq!(first(9, vec![], 1).until, 9);
     }
 }

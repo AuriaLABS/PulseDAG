@@ -22,7 +22,7 @@ use pulsedag_core::{
     types::Transaction,
     ChainBindingV3,
 };
-use pulsedag_p2p::gd08_sync::{gd08_relay, Gd08Relay, Gd08Sync};
+use pulsedag_p2p::gd08_sync::{Gd08Relay, Gd08Sync};
 use pulsedag_rpc::pulsehash_d8_study::{gd08_node_router, Gd08WorkHost, Gd08WorkRpc};
 use pulsedag_storage::Gd08JournalV3;
 use tokio::sync::watch;
@@ -103,13 +103,13 @@ impl Gd08WorkHost for Host {
             block.transactions.len()
         );
         if let Some(relay) = &self.relay {
-            relay.block();
+            relay.changed();
         }
     }
 
-    fn admitted(&self, wire: &[u8]) {
+    fn admitted(&self) {
         if let Some(relay) = &self.relay {
-            relay.spend(wire.to_vec());
+            relay.changed();
         }
     }
 }
@@ -167,13 +167,13 @@ pub async fn run(args: &[String]) -> Result<()> {
         .map_err(|error| anyhow!("GD-08 history: {error:?}"))?;
     let rpc = Gd08WorkRpc::new(journal, profile).map_err(|error| anyhow!("{error:?}"))?;
     let rpc = Arc::new(rpc);
-    let (relay, relay_end) = gd08_relay();
+    let relay = Gd08Relay::default();
     let host = Arc::new(Host {
         binding,
         reward_address: reward_address.clone(),
         clock: StudyClock::new(next.timestamp_ns)?,
         rpc: rpc.clone(),
-        relay: network.is_some().then_some(relay),
+        relay: network.is_some().then(|| relay.clone()),
         peer_spends: Mutex::default(),
     });
     let sync = match network {
@@ -183,10 +183,9 @@ pub async fn run(args: &[String]) -> Result<()> {
             address,
             peers,
         }) => {
-            let (sync, bound) =
-                Gd08Sync::listen(host.clone(), relay_end, key, GENESIS, address, peers)
-                    .await
-                    .map_err(|error| anyhow!("P2P: {error}"))?;
+            let (sync, bound) = Gd08Sync::listen(host.clone(), relay, key, GENESIS, address, peers)
+                .await
+                .map_err(|error| anyhow!("P2P: {error}"))?;
             Some((sync, bound))
         }
     };

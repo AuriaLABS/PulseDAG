@@ -427,6 +427,8 @@ jobs:
           grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
           cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib gd08_sync 2>&1 | tee -a "$log"
           grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          cargo test --locked -p pulsedagd --features pulsehash-study --bin pulsedagd gd08_node:: 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
           # An ordinary build refuses the whole flag namespace before its configuration.
           cargo build --locked -p pulsedagd
           if PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid target/debug/pulsedagd --gd08-study 2>disabled.txt; then exit 1; fi

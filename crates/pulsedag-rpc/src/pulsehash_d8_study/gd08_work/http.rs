@@ -41,8 +41,8 @@ pub trait Gd08WorkHost: Send + Sync + 'static {
     /// `block` was mined here and is on disk, ready to relay. Calls may overlap, so a
     /// block can be reported before its parent.
     fn published(&self, block: &BlockEnvelopeV3);
-    /// A wallet's canonical spend was new and is held here, ready to relay.
-    fn admitted(&self, _wire: &[u8]) {}
+    /// A wallet's spend was new and is held here, ready to relay.
+    fn admitted(&self) {}
 }
 
 struct Service<H> {
@@ -203,7 +203,7 @@ async fn spend<H: Gd08WorkHost>(
             Ok(admission) => {
                 let txid = match admission {
                     Admission::Admitted { txid, .. } => {
-                        wallets.host.admitted(&wire);
+                        wallets.host.admitted();
                         txid
                     }
                     Admission::WitnessVariantRecorded { txid, .. } => txid,

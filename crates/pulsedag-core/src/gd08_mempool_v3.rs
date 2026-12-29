@@ -10,6 +10,8 @@
 //!
 //! The caller owes the state number, the authorization budget and any relay.
 
+use std::collections::BTreeMap;
+
 use crate::{
     gd08_ledger_v3::Gd08LedgerV3,
     hybrid_mempool_v3::{
@@ -17,7 +19,7 @@ use crate::{
         DormantHybridMempoolLimitsV3, DormantHybridMempoolRejectV3, DormantHybridMempoolV3,
     },
     tx_v3::ChainBindingV3,
-    types::Transaction,
+    types::{Hash, Transaction},
 };
 
 /// Local policy, not consensus.
@@ -34,6 +36,8 @@ pub struct Gd08MempoolV3 {
     pool: DormantHybridMempoolV3,
     /// Admissions so far. It tells whether new candidates may exist.
     admitted: u64,
+    /// Transactions by the admission that brought them. Some may have left the pool.
+    order: BTreeMap<u64, Hash>,
 }
 
 impl Gd08MempoolV3 {
@@ -41,6 +45,7 @@ impl Gd08MempoolV3 {
         Ok(Self {
             pool: DormantHybridMempoolV3::new(binding.clone(), LIMITS, 0)?,
             admitted: 0,
+            order: BTreeMap::new(),
         })
     }
 
@@ -68,7 +73,34 @@ impl Gd08MempoolV3 {
         self.follow(state, ledger);
         let admission = self.pool.admit_wire(wire, state, ledger.live(), budget)?;
         self.admitted += 1;
+        if let DormantHybridMempoolAdmissionV3::Admitted { txid, .. } = &admission {
+            self.order.insert(self.admitted, txid.clone());
+        }
         Ok(admission)
+    }
+
+    /// Up to `limit` pending spends that came after admission `since`, oldest first, each
+    /// with its admission. A peer that takes them all and asks again misses none.
+    pub fn pending_since(
+        &mut self,
+        state: u64,
+        ledger: &Gd08LedgerV3<'_>,
+        since: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, Transaction)>, DormantHybridMempoolRejectV3> {
+        self.follow(state, ledger);
+        let pool: BTreeMap<_, _> = self
+            .pool
+            .by_fee_rate(state)?
+            .into_iter()
+            .map(|spend| (&spend.txid, spend))
+            .collect();
+        self.order.retain(|_, txid| pool.contains_key(txid));
+        let after = self.order.range(since.saturating_add(1)..);
+        Ok(after
+            .take(limit)
+            .filter_map(|(admission, txid)| Some((*admission, (*pool.get(txid)?).clone())))
+            .collect())
     }
 
     /// Spends to offer to the next block, best fee rate first.

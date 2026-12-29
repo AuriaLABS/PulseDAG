@@ -154,12 +154,24 @@ impl<'a> Gd08WorkRpc<'a> {
         self.pool().map(|pool| pool.len())
     }
 
-    /// Pending spends that a block could carry now, best fee rate first.
-    pub fn pending_spends(&self) -> Result<Vec<Transaction>, Gd08WorkError> {
+    /// Spends admitted so far, whether or not they are still pending.
+    pub fn admitted(&self) -> Result<u64, Gd08WorkError> {
+        self.pool().map(|pool| pool.admitted())
+    }
+
+    /// The admissions so far and up to `limit` pending spends after admission `since`.
+    /// See `Gd08MempoolV3::pending_since`.
+    pub fn pending_since(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> Result<(u64, Vec<(u64, Transaction)>), Gd08WorkError> {
         let mut pool = self.pool()?;
-        self.journal
-            .read_ledger(|state, ledger| pool.candidates(state, ledger))?
-            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))
+        let spends = self
+            .journal
+            .read_ledger(|state, ledger| pool.pending_since(state, ledger, since, limit))?
+            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
+        Ok((pool.admitted(), spends))
     }
 
     /// Peer blocks go straight to the writer. Open jobs remain valid.

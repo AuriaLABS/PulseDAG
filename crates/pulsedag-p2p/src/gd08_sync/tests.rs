@@ -22,11 +22,13 @@ const EARLY: u64 = 2;
 #[derive(Default)]
 struct Toy {
     blocks: Mutex<Vec<BlockEnvelopeV3>>,
-    spends: Mutex<BTreeSet<Vec<u8>>>,
+    /// Each names the block that it needs.
+    spends: Mutex<Vec<Vec<u8>>>,
     events: Mutex<Vec<Gd08SyncEvent>>,
     late: AtomicBool,
     /// Has no signature checks left for the next spend.
     busy: AtomicBool,
+    refused: AtomicBool,
     relay: Mutex<Option<Gd08Relay>>,
 }
 
@@ -37,7 +39,7 @@ impl Toy {
             .unwrap()
             .push(block(name, parents, nonce));
         if let Some(relay) = &*self.relay.lock().unwrap() {
-            relay.block();
+            relay.changed();
         }
     }
 
@@ -50,9 +52,9 @@ impl Toy {
     }
 
     fn spend(&self, block: &str) {
-        self.spends.lock().unwrap().insert(block.into());
+        self.spends.lock().unwrap().push(block.into());
         if let Some(relay) = &*self.relay.lock().unwrap() {
-            relay.spend(block.into());
+            relay.changed();
         }
     }
 
@@ -105,24 +107,37 @@ impl Gd08SyncHost for Toy {
         Ok(Gd08Verdict::New)
     }
 
-    fn pending(&self) -> Result<Vec<Vec<u8>>, String> {
-        Ok(self.spends.lock().unwrap().iter().cloned().collect())
+    fn admitted(&self) -> Result<u64, String> {
+        Ok(self.spends.lock().unwrap().len() as u64)
+    }
+
+    /// Three at a time.
+    fn pending_since(&self, since: u64, _: usize) -> Result<Gd08Spends, String> {
+        let spends = self.spends.lock().unwrap();
+        let after = spends.iter().skip(since.try_into().unwrap());
+        let wires: Vec<_> = after.take(3).cloned().collect();
+        Ok(Gd08Spends {
+            until: since + wires.len() as u64,
+            wires,
+        })
     }
 
     /// A spend is valid once the block that it names is accepted.
     fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String> {
         let name = String::from_utf8(wire.to_vec()).unwrap();
         if !self.names().contains(&name) {
+            self.refused.store(true, Ordering::Relaxed);
             return Ok(Gd08Offer::Refused);
         }
         if self.busy.swap(false, Ordering::Relaxed) {
             return Ok(Gd08Offer::Busy);
         }
-        Ok(if self.spends.lock().unwrap().insert(wire.to_vec()) {
-            Gd08Offer::New
-        } else {
-            Gd08Offer::Known
-        })
+        let mut spends = self.spends.lock().unwrap();
+        if spends.iter().any(|known| known == wire) {
+            return Ok(Gd08Offer::Known);
+        }
+        spends.push(wire.to_vec());
+        Ok(Gd08Offer::New)
     }
 
     fn event(&self, event: Gd08SyncEvent) {
@@ -170,11 +185,11 @@ fn nowhere() -> Multiaddr {
 }
 
 async fn start(toy: &Arc<Toy>, seed: u8, genesis: &str, peers: &[(PeerId, Multiaddr)]) -> Node {
-    let (relay, end) = gd08_relay();
-    *toy.relay.lock().unwrap() = Some(relay);
+    let relay = Gd08Relay::default();
+    *toy.relay.lock().unwrap() = Some(relay.clone());
     let any = "/ip4/127.0.0.1/tcp/0".parse().unwrap();
     let peers = peers.iter().cloned().collect();
-    let (sync, address) = Gd08Sync::listen(toy.clone(), end, key(seed), genesis, any, peers)
+    let (sync, address) = Gd08Sync::listen(toy.clone(), relay, key(seed), genesis, any, peers)
         .await
         .unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -232,23 +247,25 @@ async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
     // Both ends mine at the same time.
     a.extend("x", 20);
     c.extend("y", 20);
-    c.spend("y19");
+    // A burst, far beyond one answer and the streams of a connection.
+    for n in 0..20 {
+        c.spend(&format!("y{n}"));
+        a.spend(&format!("x{n}"));
+    }
     until("all agree", || {
         a.names().len() == PAGE + 2 * BATCH + 44 && a.names() == b.names() && b.names() == c.names()
     })
     .await;
-    until("A has the spend", || a.spends.lock().unwrap().len() == 2).await;
+    let held = |count| [&a, &b, &c].map(|toy| toy.spends.lock().unwrap().len()) == [count; 3];
+    until("all have every spend", || held(41)).await;
 
-    // A spend that arrives before its block is asked for again.
-    let relay = a.relay.lock().unwrap().clone().unwrap();
-    relay.spend(b"w0".to_vec());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    a.spends.lock().unwrap().insert(b"w0".to_vec());
-    a.extend("w", 1);
-    until("C has the early spend", || {
-        c.spends.lock().unwrap().len() == 3
-    })
-    .await;
+    // Spends of new blocks race against these blocks.
+    for n in 0..20 {
+        a.mine(&format!("w{n}"), &["a3"], VALID);
+        a.spend(&format!("w{n}"));
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    until("all have the late spends", || held(61)).await;
 
     // B restarts with an empty history while the others go on.
     node_b.stop().await;
@@ -260,11 +277,12 @@ async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
     })
     .await;
     until("B has every pending spend", || {
-        b.spends.lock().unwrap().len() == 3
+        b.spends.lock().unwrap().len() == 61
     })
     .await;
     for toy in [&a, &b, &c] {
         assert_eq!(toy.refusals(), 0);
+        assert!(!toy.refused.load(Ordering::Relaxed), "offered too early");
     }
     for node in [node_a, node_b, node_c] {
         node.stop().await;

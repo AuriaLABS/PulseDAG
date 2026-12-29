@@ -3,20 +3,22 @@
 //! Nodes connect over TCP and Noise, and only with peers whose ID was configured. The
 //! protocol name carries the genesis hash, so two networks cannot talk to each other.
 //!
-//! A node tells its peers how many blocks it has accepted. A peer that is behind asks
-//! for the IDs after its cursor, in the order of acceptance, and then for the bodies it
-//! lacks. That order always puts parents first, so one path serves both a new node and
-//! a live relay, and there are no orphans to hold. Cursors live as long as a connection.
+//! A node tells its peers how many blocks and spends it has accepted. A peer that is
+//! behind asks for the IDs after its cursor, in the order of acceptance, and then for the
+//! bodies it lacks. That order always puts parents first, so one path serves both a new
+//! node and a live relay, and there are no orphans to hold. Cursors live as long as a
+//! connection.
 //!
-//! Pending spends are asked for once a node is level with the peer, because they may use
-//! coins of the blocks in between. New ones are pushed. If a pushed one comes too early,
-//! the node asks again when it is level.
+//! Pending spends are asked for in the same way, but their bodies come at once. An answer
+//! says how many blocks its sender had. The spends wait here until that many are
+//! accepted, because they may use coins of those blocks.
 //!
 //! Nothing a peer says is trusted. [`Gd08SyncHost::accept`] validates every block, and a
 //! peer that sends an invalid one is refused until the node restarts.
 //!
 //! Noise identities are classical Ed25519. IDs are listed from the first block on every
-//! new connection, and two peers may send the same body.
+//! new connection. Two peers may send the same body, and a spend also comes back once
+//! from every peer that got it from here.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -61,8 +63,6 @@ const MAX_ANSWER_BYTES: u64 = 8 << 20;
 const MAX_REQUEST_BYTES: u64 = 2 << 20;
 /// Requests of one connection served at the same time.
 const MAX_STREAMS: usize = 8;
-/// Local spends waiting to be relayed. A spend that does not fit is only mined here.
-const SPEND_QUEUE: usize = 1_024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Before a peer is asked again after a failure, and between the first dials.
 const RETRY: Duration = Duration::from_secs(1);
@@ -86,10 +86,19 @@ pub enum Gd08Offer {
     /// Held now, and worth relaying.
     New,
     Known,
-    /// Not valid on the local state. A node that is behind may still need it later.
+    /// Not valid on the local state.
     Refused,
     /// No signature checks are left for now.
     Busy,
+}
+
+/// Pending spends of a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gd08Spends {
+    /// The admission up to which these are all.
+    pub until: u64,
+    /// Canonical bytes.
+    pub wires: Vec<Vec<u8>>,
 }
 
 /// The accepted history. Calls block and run outside the async workers. An error means
@@ -101,8 +110,11 @@ pub trait Gd08SyncHost: Send + Sync + 'static {
     fn missing(&self, ids: Vec<BlockId>) -> Result<Vec<BlockId>, String>;
     fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, String>;
     fn accept(&self, block: &BlockEnvelopeV3) -> Result<Gd08Verdict, String>;
-    /// Canonical bytes of the spends waiting for a block.
-    fn pending(&self) -> Result<Vec<Vec<u8>>, String>;
+    /// Spends admitted so far, pending or not.
+    fn admitted(&self) -> Result<u64, String>;
+    /// Pending spends after admission `since`, oldest first and up to `max_bytes`, unless
+    /// the first one alone is longer.
+    fn pending_since(&self, since: u64, max_bytes: usize) -> Result<Gd08Spends, String>;
     /// Offer a peer's spend.
     fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String>;
     fn event(&self, event: Gd08SyncEvent);
@@ -116,44 +128,49 @@ pub enum Gd08SyncEvent {
     Refused(PeerId, String),
 }
 
-/// Tells a running exchange what happened locally.
-#[derive(Clone)]
-pub struct Gd08Relay {
-    blocks: Arc<Notify>,
-    spends: mpsc::Sender<Vec<u8>>,
-}
+/// Tells a running exchange that a block or a spend was accepted locally.
+#[derive(Clone, Default)]
+pub struct Gd08Relay(Arc<Notify>);
 
 impl Gd08Relay {
-    /// A block was accepted.
-    pub fn block(&self) {
-        self.blocks.notify_one();
-    }
-
-    /// A spend was admitted.
-    pub fn spend(&self, wire: Vec<u8>) {
-        let _ = self.spends.try_send(wire);
+    pub fn changed(&self) {
+        self.0.notify_one();
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Request {
-    /// The sender has accepted this many blocks.
-    News(u64),
+    /// What the sender has accepted.
+    News(Counts),
     Since(u64),
     Blocks(Vec<BlockId>),
-    Spends,
-    /// Lowercase hex of one canonical spend.
-    Spend(String),
+    Spends(u64),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counts {
+    blocks: u64,
+    spends: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Answer {
     Done,
-    Page { accepted: u64, ids: Vec<BlockId> },
+    Page {
+        accepted: u64,
+        ids: Vec<BlockId>,
+    },
     Blocks(Vec<BlockEnvelopeV3>),
-    Spends(Vec<String>),
+    Spends {
+        /// Blocks accepted by the sender when these were valid.
+        blocks: u64,
+        until: u64,
+        /// Lowercase hex of canonical spends.
+        wires: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -260,13 +277,23 @@ struct Link {
     page_end: u64,
     step: Step,
     not_before: Instant,
-    /// Its pending spends are due at this time, as soon as this node is level with it.
-    spends_at: Option<Instant>,
-    /// Whether it has said how many blocks it has since the spends became due.
-    heard: bool,
+    spends: SpendLink,
     /// What the peer was last told, and whether it has answered.
-    told: Option<u64>,
+    told: Option<Counts>,
     telling: Option<OutboundRequestId>,
+}
+
+/// The same for its spends.
+struct SpendLink {
+    theirs: u64,
+    cursor: u64,
+    /// Received and not offered yet, up to admission `until`. They need `blocks` of the
+    /// peer's blocks.
+    held: VecDeque<Vec<u8>>,
+    until: u64,
+    blocks: u64,
+    step: Step,
+    not_before: Instant,
 }
 
 /// Results of blocking work. Sessions tell whether the connection is still the same.
@@ -277,10 +304,10 @@ enum Done {
     Page(PeerId, u64, Vec<BlockId>),
     /// How many blocks of a batch are accepted here, and what stopped the rest.
     Batch(PeerId, u64, usize, Option<Gd08Verdict>),
-    /// Spends of a peer that are new here, and what stopped any others.
-    Offers(PeerId, u64, Vec<Vec<u8>>, Option<Gd08Offer>),
-    /// Blocks accepted here.
-    Count(u64),
+    /// The spends of a peer that are left because no signature checks are.
+    Offered(PeerId, u64, VecDeque<Vec<u8>>),
+    /// What is accepted here.
+    Count(Counts),
     Failed(String),
 }
 
@@ -290,34 +317,11 @@ pub struct Gd08Sync<H> {
     peers: BTreeMap<PeerId, Peer>,
     links: BTreeMap<PeerId, Link>,
     sessions: u64,
-    /// Blocks accepted here, as last read.
-    ours: u64,
-    blocks: Arc<Notify>,
-    spends: mpsc::Receiver<Vec<u8>>,
+    /// What is accepted here, as last read.
+    ours: Counts,
+    relay: Gd08Relay,
     sender: mpsc::UnboundedSender<Done>,
     done: mpsc::UnboundedReceiver<Done>,
-}
-
-/// The two ends that connect a node to its exchange. The relay end exists first, because
-/// the host that [`Gd08Sync::listen`] takes may already need it.
-pub fn gd08_relay() -> (Gd08Relay, Gd08RelayEnd) {
-    let blocks = Arc::new(Notify::new());
-    let (spends, received) = mpsc::channel(SPEND_QUEUE);
-    (
-        Gd08Relay {
-            blocks: blocks.clone(),
-            spends,
-        },
-        Gd08RelayEnd {
-            blocks,
-            spends: received,
-        },
-    )
-}
-
-pub struct Gd08RelayEnd {
-    blocks: Arc<Notify>,
-    spends: mpsc::Receiver<Vec<u8>>,
 }
 
 impl<H: Gd08SyncHost> Gd08Sync<H> {
@@ -325,7 +329,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     /// Returns once the address is bound.
     pub async fn listen(
         host: Arc<H>,
-        relay: Gd08RelayEnd,
+        relay: Gd08Relay,
         key: Keypair,
         genesis: &str,
         address: Multiaddr,
@@ -395,9 +399,8 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             peers,
             links: BTreeMap::new(),
             sessions: 0,
-            ours: 0,
-            blocks: relay.blocks,
-            spends: relay.spends,
+            ours: Counts::default(),
+            relay,
             sender,
             done,
         };
@@ -408,6 +411,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     /// after this returns, and holds the host until then.
     pub async fn run(mut self, stop: impl Future<Output = ()>) -> Result<(), String> {
         tokio::pin!(stop);
+        let changed = self.relay.clone();
         let mut tick = tokio::time::interval(RETRY);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.count();
@@ -416,8 +420,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 () = &mut stop => return Ok(()),
                 event = self.swarm.select_next_some() => self.network(event),
                 Some(done) = self.done.recv() => self.finished(done)?,
-                () = self.blocks.notified() => self.count(),
-                Some(wire) = self.spends.recv() => self.relay(None, &wire),
+                () = changed.0.notified() => self.count(),
                 _ = tick.tick() => self.tick(),
             }
         }
@@ -503,12 +506,17 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     };
                     if link.step == Step::Asked(request_id) {
                         link.step = Step::Idle;
+                        link.not_before = Instant::now() + RETRY;
+                    }
+                    if link.spends.step == Step::Asked(request_id) {
+                        link.spends.step = Step::Idle;
+                        link.spends.not_before = Instant::now() + RETRY;
                     }
                     if link.telling == Some(request_id) {
                         link.telling = None;
                         link.told = None;
+                        link.not_before = Instant::now() + RETRY;
                     }
-                    link.not_before = Instant::now() + RETRY;
                     if matches!(error, OutboundFailure::Timeout) {
                         // Nobody may be there any more. The next tick dials again.
                         let _ = self.swarm.disconnect_peer_id(peer);
@@ -527,13 +535,11 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 .exchange
                 .send_response(channel, Answer::Done);
             if let Some(link) = self.links.get_mut(&peer) {
-                link.theirs = link.theirs.max(accepted);
-                link.heard = true;
+                link.theirs = link.theirs.max(accepted.blocks);
+                link.spends.theirs = link.spends.theirs.max(accepted.spends);
             }
             return self.advance();
         }
-        let session = self.links.get(&peer).map_or(0, |link| link.session);
-        let offers = self.sender.clone();
         self.work(move |host| {
             let answer = match request {
                 Request::News(_) => None,
@@ -542,23 +548,16 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     Some(Answer::Page { accepted, ids })
                 }
                 Request::Blocks(ids) => bodies(host, &ids)?.map(Answer::Blocks),
-                Request::Spends => {
-                    let mut room = ANSWER_TARGET_BYTES;
-                    let wires = host.pending()?.into_iter().map(hex::encode);
-                    let fits = |wire: &String| {
-                        let fits = wire.len() <= room;
-                        room = room.saturating_sub(wire.len());
-                        fits
-                    };
-                    Some(Answer::Spends(wires.take_while(fits).collect()))
+                Request::Spends(since) => {
+                    // Hex takes two characters a byte. The block count is read last, so
+                    // that it covers the state on which the spends are valid.
+                    let spends = host.pending_since(since, ANSWER_TARGET_BYTES / 2)?;
+                    Some(Answer::Spends {
+                        blocks: host.accepted_since(u64::MAX, 0)?.0,
+                        until: spends.until,
+                        wires: spends.wires.iter().map(hex::encode).collect(),
+                    })
                 }
-                Request::Spend(wire) => match hex::decode(wire) {
-                    Ok(wire) => {
-                        let _ = offers.send(offer(host, peer, session, vec![wire])?);
-                        Some(Answer::Done)
-                    }
-                    Err(_) => None,
-                },
             };
             Ok(Done::Serve(peer, channel, answer))
         });
@@ -576,13 +575,33 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             return self.advance();
         }
         let session = link.session;
-        if link.step != Step::Asked(id) {
-            // Spends, or an answer that needs nothing.
-            if let Answer::Spends(wires) = answer {
-                let wires = wires.iter().filter_map(|wire| hex::decode(wire).ok());
-                let wires = wires.collect();
-                self.work(move |host| offer(host, peer, session, wires));
+        if link.spends.step == Step::Asked(id) {
+            let Answer::Spends {
+                blocks,
+                until,
+                wires,
+            } = answer
+            else {
+                return self.refuse(peer, "answer does not match the request".into());
+            };
+            let wires: Result<VecDeque<_>, _> = wires.iter().map(hex::decode).collect();
+            let Ok(held) = wires else {
+                return self.refuse(peer, "malformed spend".into());
+            };
+            let spends = &mut link.spends;
+            spends.step = Step::Idle;
+            if until <= spends.cursor {
+                // It has less than it said.
+                spends.theirs = spends.cursor;
+            } else {
+                spends.held = held;
+                spends.until = until;
+                spends.blocks = blocks;
+                link.theirs = link.theirs.max(blocks);
             }
+            return self.advance();
+        }
+        if link.step != Step::Asked(id) {
             return;
         }
         match answer {
@@ -622,22 +641,19 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     fn finished(&mut self, done: Done) -> Result<(), String> {
         match done {
             Done::Failed(reason) => return Err(reason),
-            Done::Count(accepted) => self.ours = self.ours.max(accepted),
-            Done::Offers(peer, session, new, stopped) => {
-                for wire in &new {
-                    self.relay(Some(peer), wire);
-                }
+            Done::Count(accepted) => {
+                // Counts may arrive out of order.
+                self.ours.blocks = self.ours.blocks.max(accepted.blocks);
+                self.ours.spends = self.ours.spends.max(accepted.spends);
+            }
+            Done::Offered(peer, session, left) => {
+                self.count();
                 if let Some(link) = self.link(peer, session) {
-                    let behind = link.step != Step::Idle || link.theirs > link.page_end;
-                    match stopped {
-                        Some(Gd08Offer::Busy) => link.spends_at = Some(Instant::now() + RETRY),
-                        Some(_) => {
-                            link.spends_at = Some(Instant::now());
-                            // Otherwise wait for the news of the block that it may need.
-                            link.heard = behind;
-                        }
-                        None => {}
+                    link.spends.step = Step::Idle;
+                    if !left.is_empty() {
+                        link.spends.not_before = Instant::now() + RETRY;
                     }
+                    link.spends.held = left;
                 }
             }
             Done::Serve(_, channel, Some(answer)) => {
@@ -675,38 +691,55 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     /// Send whatever each peer needs next.
     fn advance(&mut self) {
         let now = Instant::now();
+        let mut offers = Vec::new();
         let exchange = &mut self.swarm.behaviour_mut().exchange;
         for (peer, link) in &mut self.links {
             if link.telling.is_none() && link.told != Some(self.ours) && link.not_before <= now {
                 link.told = Some(self.ours);
                 link.telling = Some(exchange.send_request(peer, Request::News(self.ours)));
             }
-            if link.step != Step::Idle || link.not_before > now {
-                continue;
-            }
-            if link.page.is_empty() {
-                link.cursor = link.page_end;
-            }
-            let request = if !link.page.is_empty() {
-                Request::Blocks(link.page.iter().take(BATCH).cloned().collect())
-            } else if link.theirs > link.cursor {
-                Request::Since(link.cursor)
-            } else {
-                if link.heard && link.spends_at.is_some_and(|due| due <= now) {
-                    link.spends_at = None;
-                    exchange.send_request(peer, Request::Spends);
+            if link.step == Step::Idle && link.not_before <= now {
+                if link.page.is_empty() {
+                    link.cursor = link.page_end;
                 }
+                let request = if !link.page.is_empty() {
+                    let ids = link.page.iter().take(BATCH).cloned().collect();
+                    Some(Request::Blocks(ids))
+                } else if link.theirs > link.cursor {
+                    Some(Request::Since(link.cursor))
+                } else {
+                    None
+                };
+                if let Some(request) = request {
+                    link.step = Step::Asked(exchange.send_request(peer, request));
+                }
+            }
+            let spends = &mut link.spends;
+            if spends.step != Step::Idle || spends.not_before > now {
                 continue;
-            };
-            link.step = Step::Asked(exchange.send_request(peer, request));
+            }
+            if spends.held.is_empty() {
+                spends.cursor = spends.until;
+                if spends.theirs > spends.cursor {
+                    let request = Request::Spends(spends.cursor);
+                    spends.step = Step::Asked(exchange.send_request(peer, request));
+                }
+            } else if link.cursor >= spends.blocks {
+                spends.step = Step::Working;
+                offers.push((*peer, link.session, std::mem::take(&mut spends.held)));
+            }
         }
-    }
-
-    fn relay(&mut self, from: Option<PeerId>, wire: &[u8]) {
-        let wire = hex::encode(wire);
-        let exchange = &mut self.swarm.behaviour_mut().exchange;
-        for peer in self.links.keys().filter(|peer| Some(**peer) != from) {
-            exchange.send_request(peer, Request::Spend(wire.clone()));
+        for (peer, session, mut wires) in offers {
+            self.work(move |host| {
+                while let Some(wire) = wires.front() {
+                    // A refused one is left out: the blocks that it may need are here.
+                    if host.admit(wire)? == Gd08Offer::Busy {
+                        break;
+                    }
+                    wires.pop_front();
+                }
+                Ok(Done::Offered(peer, session, wires))
+            });
         }
     }
 
@@ -753,8 +786,15 @@ impl Link {
             page_end: 0,
             step: Step::Idle,
             not_before: Instant::now(),
-            spends_at: Some(Instant::now()),
-            heard: false,
+            spends: SpendLink {
+                theirs: 0,
+                cursor: 0,
+                held: VecDeque::new(),
+                until: 0,
+                blocks: 0,
+                step: Step::Idle,
+                not_before: Instant::now(),
+            },
             told: None,
             telling: None,
         }
@@ -765,30 +805,11 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Offer a peer's spends until no signature checks are left.
-fn offer(
-    host: &impl Gd08SyncHost,
-    peer: PeerId,
-    session: u64,
-    wires: Vec<Vec<u8>>,
-) -> Result<Done, String> {
-    let (mut new, mut stopped) = (Vec::new(), None);
-    for wire in wires {
-        match host.admit(&wire)? {
-            Gd08Offer::New => new.push(wire),
-            Gd08Offer::Known => {}
-            Gd08Offer::Refused => stopped = Some(Gd08Offer::Refused),
-            Gd08Offer::Busy => {
-                stopped = Some(Gd08Offer::Busy);
-                break;
-            }
-        }
-    }
-    Ok(Done::Offers(peer, session, new, stopped))
-}
-
 fn count(host: &impl Gd08SyncHost) -> Result<Done, String> {
-    Ok(Done::Count(host.accepted_since(u64::MAX, 0)?.0))
+    Ok(Done::Count(Counts {
+        blocks: host.accepted_since(u64::MAX, 0)?.0,
+        spends: host.admitted()?,
+    }))
 }
 
 /// The first of `ids`, as many as fit in one answer. `None` if the request is malformed or
