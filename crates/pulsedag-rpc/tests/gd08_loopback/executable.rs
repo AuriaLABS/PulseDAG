@@ -1,0 +1,134 @@
+//! Exercise the separately built CLI with a real router and disposable journal.
+use std::{fs, path::Path, process::Output};
+
+use pulsedag_core::{
+    genesis_v3::dormant_native_genesis_envelope_v3_ns,
+    hybrid_authorization::sign_hybrid,
+    ml_dsa_65,
+    pow_v3::{pulsehash_cpu_study::CpuProfile, K32_SETTLEMENT_CHAIN},
+    pqc::{encode_hybrid_public_key_v1, encode_hybrid_signature_v1},
+    pulsehash_startup_study::D8StartupPin,
+    ChainBindingV3,
+};
+use serde_json::{json, Value};
+
+use super::{
+    authenticate, gd08_support::Fixture, open, Arc, AtomicU64, Gd08JournalV3, Host, Mutex, Node,
+    PATIENCE, START, STEP,
+};
+
+const SPEC: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
+const WORK: &str = "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6";
+
+fn documents(dir: &Path) -> Fixture {
+    let study: Value = serde_json::from_str(include_str!(
+        "../../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"
+    ))
+    .unwrap();
+    let chain = study["chain"].as_str().unwrap();
+    assert_eq!(chain, K32_SETTLEMENT_CHAIN);
+    let digest = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, START).unwrap();
+    assert_eq!(genesis.hash, study["genesis"].as_str().unwrap());
+    let binding = ChainBindingV3::new(chain, digest(&genesis.hash)).unwrap();
+    let pin = D8StartupPin::new(
+        binding,
+        digest(SPEC),
+        digest(WORK),
+        digest(study["config"].as_str().unwrap()),
+        START,
+    )
+    .unwrap();
+    // Public test seeds, matching gd08_support::authenticate.
+    let seed = [73; 32];
+    let ed = ed25519_dalek::SigningKey::from_bytes(&seed)
+        .verifying_key()
+        .to_bytes();
+    let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
+    let local = json!({
+        "chain_id": chain, "genesis": genesis.hash, "genesis_timestamp_ns": START,
+        "algorithm_digest": SPEC, "work_rule_digest": WORK, "config_digest": study["config"],
+        "authority": encode_hybrid_public_key_v1(&ed, &pq).unwrap(),
+    });
+    fs::write(dir.join("pin.json"), local.to_string()).unwrap();
+    let original = sign_hybrid(&seed, &secret, pin.payload()).unwrap();
+    for file in ["signed.json", "bad-ed.json", "bad-pq.json"] {
+        let mut sig = original.clone();
+        match file {
+            "bad-ed.json" => sig.ed25519[0] ^= 1,
+            "bad-pq.json" => sig.ml_dsa_65[0] ^= 1,
+            _ => {}
+        }
+        let signed = json!({
+            "payload": hex::encode(pin.payload()),
+            "signature": encode_hybrid_signature_v1(&sig.ed25519, &sig.ml_dsa_65).unwrap(),
+        });
+        fs::write(dir.join(file), signed.to_string()).unwrap();
+    }
+    Fixture {
+        genesis,
+        pin,
+        profile: CpuProfile::new(chain).unwrap(),
+    }
+}
+
+async fn invoke(dir: &Path, profile: &str, address: &str) -> Output {
+    let binary = std::env::var_os("PULSEDAG_GD08_TEST_MINER").unwrap();
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .kill_on_drop(true)
+        .current_dir(dir)
+        .args(["--gd08-study", "pin.json", profile, address, "1", "3"]);
+    tokio::time::timeout(PATIENCE, command.output())
+        .await
+        .expect("miner stalled")
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "CI supplies the separately built pulsedag-miner binary"]
+async fn signed_cli_mines_one_durable_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let fixture: &'static _ = Box::leak(Box::new(documents(dir)));
+    let startup: &'static _ = Box::leak(Box::new(authenticate(&fixture.pin)));
+    let path = dir.join("journal");
+    let host = Arc::new(Host {
+        binding: startup.binding(),
+        clock: AtomicU64::new(START + STEP),
+        published: Mutex::new(Vec::new()),
+    });
+    let journal =
+        Gd08JournalV3::create(&path, startup, &fixture.profile, &fixture.genesis).unwrap();
+    let node = Node::start(journal, &fixture.profile, &host, "127.0.0.1:0").await;
+    let address = node.address.to_string();
+    let wrong_pin = "failed D=8 startup authentication";
+    let remote = "requires a loopback address";
+    for (profile, endpoint, expected) in [
+        ("bad-ed.json", address.as_str(), wrong_pin),
+        ("bad-pq.json", address.as_str(), wrong_pin),
+        ("signed.json", "192.0.2.1:8000", remote),
+    ] {
+        let output = invoke(dir, profile, endpoint).await;
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(node.rpc.journal().base().unwrap().generation, 0);
+    let now = host.clock.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(now, START + STEP);
+
+    let output = invoke(dir, "signed.json", &address).await;
+    assert!(output.status.success(), "{output:?}");
+    let last = node.stop().await;
+    assert_eq!(last.generation, 1);
+    let published = host.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].header.nonce % 3, 1);
+    assert_eq!(last.tip, published[0].hash);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("GD08_STUDY_RECEIPT {}", last.tip)
+    );
+    assert_eq!(open(&path, startup, fixture).base().unwrap(), last);
+}

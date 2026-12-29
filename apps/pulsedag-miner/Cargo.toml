@@ -5,7 +5,7 @@ edition = "2021"
 default-run = "pulsedag-miner"
 
 [features]
-pulsehash-study = ["pulsedag-core/pulsehash-study"]
+pulsehash-study = ["dep:hex", "pulsedag-core/pulsehash-study"]
 default = []
 gpu = ["dep:libloading", "dep:sha3"]
 cuda = ["dep:libloading", "dep:sha3"]
@@ -22,6 +22,7 @@ required-features = ["gpu", "cuda"]
 
 [dependencies]
 anyhow = "1"
+hex = { version = "0.4", optional = true }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

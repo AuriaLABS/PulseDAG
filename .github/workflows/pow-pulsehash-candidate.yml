@@ -34,6 +34,10 @@ on:
       - "crates/pulsedag-rpc/tests/gd08_*.rs"
       - "crates/pulsedag-rpc/tests/gd08_support/**"
       - "apps/pulsedag-miner/src/gd08_worker.rs"
+      - "apps/pulsedag-miner/src/gd08_command.rs"
+      - "apps/pulsedag-miner/src/main.rs"
+      - "apps/pulsedag-miner/src/lib.rs"
+      - "crates/pulsedag-rpc/tests/gd08_loopback/**"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
@@ -285,9 +289,28 @@ jobs:
           log=ci-evidence/pulsehash/gd08-work.txt
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work 2>&1 | tee "$log"
           grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
-          # Separate miner processes; the ignored test is the body of each one.
+          # Separate processes. CI also invokes the ignored real-binary test below.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 1 ignored' "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 2 ignored' "$log"
+
+      - name: GD-08 real CPU miner with a signed local study pin
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-cli.txt
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --no-default-features
+          miner="$(realpath "${CARGO_TARGET_DIR:-target}/debug/pulsedag-miner")"
+          for flag in --gd08-study --gd08-study=invalid; do
+            if "$miner" --version "$flag" >"$log" 2>&1; then
+              echo "study argument reached the normal CLI" >&2
+              exit 1
+            fi
+            grep -Fq 'GD-08 study requires the pulsehash-study feature' "$log"
+          done
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --features pulsehash-study
+          export PULSEDAG_GD08_TEST_MINER="$miner"
+          case_name=executable::signed_cli_mines_one_durable_block
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback "$case_name" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |
