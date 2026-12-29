@@ -5,12 +5,17 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, time::Instant};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
-    hybrid_mempool_v3::{AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3},
+    hybrid_mempool_v3::{
+        AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3,
+        DormantHybridMempoolRejectV3 as Refusal,
+    },
     tx_v3_bin::encode_transaction_v3_bin,
     types::BlockId,
 };
 use pulsedag_p2p::{
-    gd08_sync::{Gd08SyncEvent, Gd08SyncHost, Gd08Verdict, Keypair, Multiaddr, PeerId, Protocol},
+    gd08_sync::{
+        Gd08Offer, Gd08SyncEvent, Gd08SyncHost, Gd08Verdict, Keypair, Multiaddr, PeerId, Protocol,
+    },
     load_or_create_identity,
 };
 use pulsedag_rpc::pulsehash_d8_study::Gd08AdmissionError;
@@ -146,16 +151,24 @@ impl Gd08SyncHost for Host {
             .collect()
     }
 
-    fn admit(&self, wire: &[u8]) -> Result<bool, String> {
+    fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String> {
         let mut window = self.peer_spends.lock().map_err(text)?;
         if window.0.elapsed() >= WINDOW {
             *window = SpendWindow::default();
         }
         match self.rpc.admit(wire, &mut window.1) {
-            Ok(DormantHybridMempoolAdmissionV3::Admitted { .. }) => Ok(true),
-            // Not held against the peer: its state may differ from this one.
-            Ok(_) | Err(Gd08AdmissionError::Refused(_)) => Ok(false),
+            Ok(DormantHybridMempoolAdmissionV3::Admitted { .. }) => Ok(Gd08Offer::New),
+            Ok(DormantHybridMempoolAdmissionV3::WitnessVariantRecorded { .. }) => {
+                Ok(Gd08Offer::Known)
+            }
             Err(Gd08AdmissionError::Unavailable(error)) => Err(text(error)),
+            // Not held against the peer: its state may differ from this one.
+            Err(Gd08AdmissionError::Refused(refusal)) => Ok(match refusal {
+                Refusal::AuthorizationBudget { .. } => Gd08Offer::Busy,
+                Refusal::Invalid(_) => Gd08Offer::Refused,
+                // Held already, or not wanted beside what is held.
+                _ => Gd08Offer::Known,
+            }),
         }
     }
 

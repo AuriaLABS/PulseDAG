@@ -25,6 +25,8 @@ struct Toy {
     spends: Mutex<BTreeSet<Vec<u8>>>,
     events: Mutex<Vec<Gd08SyncEvent>>,
     late: AtomicBool,
+    /// Has no signature checks left for the next spend.
+    busy: AtomicBool,
     relay: Mutex<Option<Gd08Relay>>,
 }
 
@@ -44,6 +46,13 @@ impl Toy {
             let parent = self.blocks.lock().unwrap().last().map(|b| b.hash.clone());
             let parents: Vec<_> = parent.iter().map(String::as_str).collect();
             self.mine(&format!("{prefix}{n}"), &parents, VALID);
+        }
+    }
+
+    fn spend(&self, block: &str) {
+        self.spends.lock().unwrap().insert(block.into());
+        if let Some(relay) = &*self.relay.lock().unwrap() {
+            relay.spend(block.into());
         }
     }
 
@@ -100,8 +109,20 @@ impl Gd08SyncHost for Toy {
         Ok(self.spends.lock().unwrap().iter().cloned().collect())
     }
 
-    fn admit(&self, wire: &[u8]) -> Result<bool, String> {
-        Ok(self.spends.lock().unwrap().insert(wire.to_vec()))
+    /// A spend is valid once the block that it names is accepted.
+    fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String> {
+        let name = String::from_utf8(wire.to_vec()).unwrap();
+        if !self.names().contains(&name) {
+            return Ok(Gd08Offer::Refused);
+        }
+        if self.busy.swap(false, Ordering::Relaxed) {
+            return Ok(Gd08Offer::Busy);
+        }
+        Ok(if self.spends.lock().unwrap().insert(wire.to_vec()) {
+            Gd08Offer::New
+        } else {
+            Gd08Offer::Known
+        })
     }
 
     fn event(&self, event: Gd08SyncEvent) {
@@ -194,7 +215,9 @@ async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
     // More than one page, with a fork.
     a.extend("a", PAGE + 2 * BATCH + 3);
     a.mine("side", &["a7"], VALID);
-    a.spends.lock().unwrap().insert(b"early spend".to_vec());
+    // Only valid on the newest block, so it is useless to a node that is behind.
+    a.spend("side");
+    b.busy.store(true, Ordering::Relaxed);
 
     // A - B - C. A and C do not know each other.
     let node_a = start(&a, 1, "g", &[(id(2), nowhere())]).await;
@@ -209,14 +232,23 @@ async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
     // Both ends mine at the same time.
     a.extend("x", 20);
     c.extend("y", 20);
-    let relay = c.relay.lock().unwrap().clone().unwrap();
-    c.spends.lock().unwrap().insert(b"spend".to_vec());
-    relay.spend(b"spend".to_vec());
+    c.spend("y19");
     until("all agree", || {
         a.names().len() == PAGE + 2 * BATCH + 44 && a.names() == b.names() && b.names() == c.names()
     })
     .await;
     until("A has the spend", || a.spends.lock().unwrap().len() == 2).await;
+
+    // A spend that arrives before its block is asked for again.
+    let relay = a.relay.lock().unwrap().clone().unwrap();
+    relay.spend(b"w0".to_vec());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.spends.lock().unwrap().insert(b"w0".to_vec());
+    a.extend("w", 1);
+    until("C has the early spend", || {
+        c.spends.lock().unwrap().len() == 3
+    })
+    .await;
 
     // B restarts with an empty history while the others go on.
     node_b.stop().await;
@@ -225,6 +257,10 @@ async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
     let node_b = start(&b, 2, "g", &[node_a.peer(), node_c.peer()]).await;
     until("all agree again", || {
         a.names() == b.names() && b.names() == c.names()
+    })
+    .await;
+    until("B has every pending spend", || {
+        b.spends.lock().unwrap().len() == 3
     })
     .await;
     for toy in [&a, &b, &c] {

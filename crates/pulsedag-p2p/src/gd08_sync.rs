@@ -8,6 +8,10 @@
 //! lacks. That order always puts parents first, so one path serves both a new node and
 //! a live relay, and there are no orphans to hold. Cursors live as long as a connection.
 //!
+//! Pending spends are asked for once a node is level with the peer, because they may use
+//! coins of the blocks in between. New ones are pushed. If a pushed one comes too early,
+//! the node asks again when it is level.
+//!
 //! Nothing a peer says is trusted. [`Gd08SyncHost::accept`] validates every block, and a
 //! peer that sends an invalid one is refused until the node restarts.
 //!
@@ -76,6 +80,18 @@ pub enum Gd08Verdict {
     Invalid(String),
 }
 
+/// What [`Gd08SyncHost::admit`] did with a spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gd08Offer {
+    /// Held now, and worth relaying.
+    New,
+    Known,
+    /// Not valid on the local state. A node that is behind may still need it later.
+    Refused,
+    /// No signature checks are left for now.
+    Busy,
+}
+
 /// The accepted history. Calls block and run outside the async workers. An error means
 /// that the history cannot be used any more, and ends the exchange.
 pub trait Gd08SyncHost: Send + Sync + 'static {
@@ -87,8 +103,8 @@ pub trait Gd08SyncHost: Send + Sync + 'static {
     fn accept(&self, block: &BlockEnvelopeV3) -> Result<Gd08Verdict, String>;
     /// Canonical bytes of the spends waiting for a block.
     fn pending(&self) -> Result<Vec<Vec<u8>>, String>;
-    /// Offer a peer's spend. True if it was new and is held now.
-    fn admit(&self, wire: &[u8]) -> Result<bool, String>;
+    /// Offer a peer's spend.
+    fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String>;
     fn event(&self, event: Gd08SyncEvent);
 }
 
@@ -244,6 +260,10 @@ struct Link {
     page_end: u64,
     step: Step,
     not_before: Instant,
+    /// Its pending spends are due at this time, as soon as this node is level with it.
+    spends_at: Option<Instant>,
+    /// Whether it has said how many blocks it has since the spends became due.
+    heard: bool,
     /// What the peer was last told, and whether it has answered.
     told: Option<u64>,
     telling: Option<OutboundRequestId>,
@@ -257,8 +277,8 @@ enum Done {
     Page(PeerId, u64, Vec<BlockId>),
     /// How many blocks of a batch are accepted here, and what stopped the rest.
     Batch(PeerId, u64, usize, Option<Gd08Verdict>),
-    /// A peer's spend that is new here.
-    Relay(PeerId, Vec<u8>),
+    /// Spends of a peer that are new here, and what stopped any others.
+    Offers(PeerId, u64, Vec<Vec<u8>>, Option<Gd08Offer>),
     /// Blocks accepted here.
     Count(u64),
     Failed(String),
@@ -432,8 +452,6 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 // before the loss of the first one was noticed.
                 self.sessions += 1;
                 let known = self.links.insert(peer_id, Link::new(self.sessions));
-                let exchange = &mut self.swarm.behaviour_mut().exchange;
-                exchange.send_request(&peer_id, Request::Spends);
                 if known.is_none() {
                     self.host.event(Gd08SyncEvent::Connected(peer_id));
                 }
@@ -510,10 +528,12 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 .send_response(channel, Answer::Done);
             if let Some(link) = self.links.get_mut(&peer) {
                 link.theirs = link.theirs.max(accepted);
+                link.heard = true;
             }
             return self.advance();
         }
-        let relay = self.sender.clone();
+        let session = self.links.get(&peer).map_or(0, |link| link.session);
+        let offers = self.sender.clone();
         self.work(move |host| {
             let answer = match request {
                 Request::News(_) => None,
@@ -534,9 +554,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 }
                 Request::Spend(wire) => match hex::decode(wire) {
                     Ok(wire) => {
-                        if host.admit(&wire)? {
-                            let _ = relay.send(Done::Relay(peer, wire));
-                        }
+                        let _ = offers.send(offer(host, peer, session, vec![wire])?);
                         Some(Answer::Done)
                     }
                     Err(_) => None,
@@ -557,22 +575,16 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             link.telling = None;
             return self.advance();
         }
+        let session = link.session;
         if link.step != Step::Asked(id) {
             // Spends, or an answer that needs nothing.
             if let Answer::Spends(wires) = answer {
-                let relay = self.sender.clone();
-                self.work(move |host| {
-                    for wire in wires.iter().filter_map(|wire| hex::decode(wire).ok()) {
-                        if host.admit(&wire)? {
-                            let _ = relay.send(Done::Relay(peer, wire));
-                        }
-                    }
-                    count(host)
-                });
+                let wires = wires.iter().filter_map(|wire| hex::decode(wire).ok());
+                let wires = wires.collect();
+                self.work(move |host| offer(host, peer, session, wires));
             }
             return;
         }
-        let session = link.session;
         match answer {
             Answer::Page { accepted, ids } if link.page.is_empty() && ids.len() <= PAGE => {
                 let end = link.cursor + ids.len() as u64;
@@ -611,7 +623,23 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
         match done {
             Done::Failed(reason) => return Err(reason),
             Done::Count(accepted) => self.ours = self.ours.max(accepted),
-            Done::Relay(from, wire) => self.relay(Some(from), &wire),
+            Done::Offers(peer, session, new, stopped) => {
+                for wire in &new {
+                    self.relay(Some(peer), wire);
+                }
+                if let Some(link) = self.link(peer, session) {
+                    let behind = link.step != Step::Idle || link.theirs > link.page_end;
+                    match stopped {
+                        Some(Gd08Offer::Busy) => link.spends_at = Some(Instant::now() + RETRY),
+                        Some(_) => {
+                            link.spends_at = Some(Instant::now());
+                            // Otherwise wait for the news of the block that it may need.
+                            link.heard = behind;
+                        }
+                        None => {}
+                    }
+                }
+            }
             Done::Serve(_, channel, Some(answer)) => {
                 let exchange = &mut self.swarm.behaviour_mut().exchange;
                 // The peer may be gone.
@@ -664,6 +692,10 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             } else if link.theirs > link.cursor {
                 Request::Since(link.cursor)
             } else {
+                if link.heard && link.spends_at.is_some_and(|due| due <= now) {
+                    link.spends_at = None;
+                    exchange.send_request(peer, Request::Spends);
+                }
                 continue;
             };
             link.step = Step::Asked(exchange.send_request(peer, request));
@@ -721,6 +753,8 @@ impl Link {
             page_end: 0,
             step: Step::Idle,
             not_before: Instant::now(),
+            spends_at: Some(Instant::now()),
+            heard: false,
             told: None,
             telling: None,
         }
@@ -729,6 +763,28 @@ impl Link {
 
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// Offer a peer's spends until no signature checks are left.
+fn offer(
+    host: &impl Gd08SyncHost,
+    peer: PeerId,
+    session: u64,
+    wires: Vec<Vec<u8>>,
+) -> Result<Done, String> {
+    let (mut new, mut stopped) = (Vec::new(), None);
+    for wire in wires {
+        match host.admit(&wire)? {
+            Gd08Offer::New => new.push(wire),
+            Gd08Offer::Known => {}
+            Gd08Offer::Refused => stopped = Some(Gd08Offer::Refused),
+            Gd08Offer::Busy => {
+                stopped = Some(Gd08Offer::Busy);
+                break;
+            }
+        }
+    }
+    Ok(Done::Offers(peer, session, new, stopped))
 }
 
 fn count(host: &impl Gd08SyncHost) -> Result<Done, String> {
