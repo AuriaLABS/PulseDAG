@@ -47,10 +47,9 @@ jobs:
             test "$(git grep -l "$symbol" -- '*.rs' | paste -sd' ')" = "$core/gd08_mempool_v3.rs $core/hybrid_mempool_v3.rs"
           done
           test "$(git grep -l DormantHybridMempoolMetadataBoundsV3 -- '*.rs')" = "$core/hybrid_mempool_v3.rs"
-          # The study's work service and its test only pass the budget and read answers.
+          # The study's work service only passes the budget and reads answers.
           rpc=crates/pulsedag-rpc
-          test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ":!$core/hybrid_mempool_v3.rs" | paste -sd' ')" = "$core/gd08_mempool_v3.rs $core/lib.rs $rpc/src/pulsehash_d8_study/gd08_work.rs $rpc/tests/gd08_work.rs"
-          grep -Fxq '#![cfg(feature = "pulsehash-study")]' "$rpc/tests/gd08_work.rs"
+          test "$(git grep -l 'hybrid_mempool_v3' -- '*.rs' ":!$core/hybrid_mempool_v3.rs" | paste -sd' ')" = "$core/gd08_mempool_v3.rs $core/lib.rs $rpc/src/pulsehash_d8_study/gd08_work.rs $rpc/src/pulsehash_d8_study/gd08_work/http.rs"
           test "$(git grep -c 'hybrid_mempool_v3' -- crates/pulsedag-core/src/lib.rs)" = "crates/pulsedag-core/src/lib.rs:1"
           # Repeat the dormant validator guard here, where it runs on every change.
           test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/spend_authorization_v3.rs crates/pulsedag-core/src/tx_v3.rs"
