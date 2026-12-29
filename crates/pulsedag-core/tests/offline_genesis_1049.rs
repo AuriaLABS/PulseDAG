@@ -15,7 +15,9 @@ use pulsedag_core::pow_pulsehash_v1::PulseHashV1Chain;
 use pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3;
 use pulsedag_core::pulsehash_startup_study::D8StartupPin;
 use pulsedag_core::retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS};
-use pulsedag_core::retarget_v3::{PRODUCTION_V3_MAX_FUTURE_DRIFT_NS, PRODUCTION_V3_RETARGET_WINDOW};
+use pulsedag_core::retarget_v3::{
+    PRODUCTION_V3_MAX_FUTURE_DRIFT_NS, PRODUCTION_V3_RETARGET_WINDOW,
+};
 use pulsedag_core::tx_v3_bin::{MAX_INPUTS_V3_BIN, MAX_OUTPUTS_V3_BIN, TX_SIGNATURE_V3_DOMAIN};
 use pulsedag_core::ChainBindingV3;
 use sha2::{Digest, Sha256};
