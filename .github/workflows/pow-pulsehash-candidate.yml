@@ -43,6 +43,9 @@ on:
       - "crates/pulsedag-rpc/tests/gd08_loopback/**"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
+      - "crates/pulsedag-wallet/src/gd08_spend.rs"
+      - "crates/pulsedag-wallet/src/bin/pulsedag-wallet-gd08.rs"
+      - "crates/pulsedag-wallet/tests/gd08_wallet.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
@@ -411,6 +414,13 @@ jobs:
           cargo test --locked -p pulsedag-wallet --features pulsehash-study --lib \
             pulsehash_wallet_requires_authenticated_startup_binding \
             2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
+
+      - name: GD-08 study wallet
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --features pulsehash-study \
+            --test gd08_wallet 2>&1 | tee ci-evidence/pulsehash/gd08-wallet.txt
+          grep -Fq 'test result: ok. 2 passed; 0 failed' ci-evidence/pulsehash/gd08-wallet.txt
 
       - name: Authenticated D=8 startup pin (approved proof and work digests)
         run: |
