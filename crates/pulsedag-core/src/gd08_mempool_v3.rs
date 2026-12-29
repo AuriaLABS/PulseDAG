@@ -36,7 +36,7 @@ pub struct Gd08MempoolV3 {
     pool: DormantHybridMempoolV3,
     /// Admissions so far. It tells whether new candidates may exist.
     admitted: u64,
-    /// Transactions by the admission that brought them. Some may have left the pool.
+    /// The pool in order of admission.
     order: BTreeMap<u64, Hash>,
 }
 
@@ -95,7 +95,6 @@ impl Gd08MempoolV3 {
             .into_iter()
             .map(|spend| (&spend.txid, spend))
             .collect();
-        self.order.retain(|_, txid| pool.contains_key(txid));
         let after = self.order.range(since.saturating_add(1)..);
         Ok(after
             .take(limit)
@@ -117,6 +116,8 @@ impl Gd08MempoolV3 {
     fn follow(&mut self, state: u64, ledger: &Gd08LedgerV3<'_>) {
         if self.pool.epoch() != state {
             self.pool.revalidate(state, ledger.live());
+            let pool = &self.pool;
+            self.order.retain(|_, txid| pool.held_wtxid(txid).is_some());
         }
     }
 }

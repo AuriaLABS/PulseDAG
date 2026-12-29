@@ -88,7 +88,7 @@ pub enum Gd08Offer {
     Known,
     /// Not valid on the local state.
     Refused,
-    /// No signature checks are left for now.
+    /// No room or no signature checks are left for now. It is offered again later.
     Busy,
 }
 
@@ -304,7 +304,7 @@ enum Done {
     Page(PeerId, u64, Vec<BlockId>),
     /// How many blocks of a batch are accepted here, and what stopped the rest.
     Batch(PeerId, u64, usize, Option<Gd08Verdict>),
-    /// The spends of a peer that are left because no signature checks are.
+    /// The spends of a peer that are left because the host was busy.
     Offered(PeerId, u64, VecDeque<Vec<u8>>),
     /// What is accepted here.
     Count(Counts),

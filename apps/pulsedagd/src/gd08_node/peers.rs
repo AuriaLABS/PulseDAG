@@ -99,6 +99,21 @@ impl Default for SpendWindow {
     }
 }
 
+/// What a refusal by the pool means for a peer's spend.
+fn offer(refusal: &Refusal) -> Gd08Offer {
+    match refusal {
+        // Blocks make room, and time brings new checks.
+        Refusal::Capacity | Refusal::AuthorizationBudget { .. } | Refusal::StaleEpoch { .. } => {
+            Gd08Offer::Busy
+        }
+        Refusal::Invalid(_) | Refusal::Decode(_) | Refusal::InvalidLimits => Gd08Offer::Refused,
+        // Held already, or not wanted beside what is held.
+        Refusal::DuplicateWitness | Refusal::WitnessVariantLimit | Refusal::Conflict { .. } => {
+            Gd08Offer::Known
+        }
+    }
+}
+
 /// The first of `spends`, which are all until `until`, as many as fit and at least one.
 fn first(until: u64, spends: Vec<(u64, Vec<u8>)>, max_bytes: usize) -> Gd08Spends {
     let (mut wires, mut bytes, mut last) = (Vec::new(), 0, 0);
@@ -192,12 +207,7 @@ impl Gd08SyncHost for Host {
             }
             Err(Gd08AdmissionError::Unavailable(error)) => Err(text(error)),
             // Not held against the peer: its state may differ from this one.
-            Err(Gd08AdmissionError::Refused(refusal)) => Ok(match refusal {
-                Refusal::AuthorizationBudget { .. } => Gd08Offer::Busy,
-                Refusal::Invalid(_) => Gd08Offer::Refused,
-                // Held already, or not wanted beside what is held.
-                _ => Gd08Offer::Known,
-            }),
+            Err(Gd08AdmissionError::Refused(refusal)) => Ok(offer(&refusal)),
         }
     }
 
@@ -215,6 +225,18 @@ impl Gd08SyncHost for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_pool_only_delays_a_spend() {
+        for refusal in [
+            Refusal::Capacity,
+            Refusal::AuthorizationBudget { required: 1 },
+        ] {
+            assert_eq!(offer(&refusal), Gd08Offer::Busy);
+        }
+        assert_eq!(offer(&Refusal::DuplicateWitness), Gd08Offer::Known);
+        assert_eq!(offer(&Refusal::Invalid(String::new())), Gd08Offer::Refused);
+    }
 
     #[test]
     fn a_long_answer_ends_where_the_next_one_starts() {
