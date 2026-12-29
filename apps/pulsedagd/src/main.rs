@@ -7,6 +7,7 @@ mod config;
 mod dependency_evidence;
 mod direct_getblock_authority;
 mod fast_sync_bootstrap;
+mod final_quiescence;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
 #[cfg(feature = "pulsehash-study")]
@@ -44,6 +45,7 @@ use block_request::{
 };
 use compact_relay::{CompactRelayDaemonRuntimeV1, CompactRelayProbeScheduleV1};
 use config::Config;
+use final_quiescence::{attempt_failed, final_quiescence_reconcile_pending, SelectedSyncRounds};
 use pulsedag_core::accept::{AcceptSource, BlockAcceptanceResult, TxAcceptanceResult};
 use pulsedag_core::{
     reconcile_mempool_with_production_policy_v3,
@@ -439,10 +441,6 @@ where
         pruned_terminal_missing_parent_entries,
         quarantined_missing_parent_entries: pulsedag_core::quarantined_missing_parent_count(chain),
     }
-}
-
-fn final_quiescence_reconcile_pending(total: u64, success: u64, blocked: u64) -> bool {
-    total > success.saturating_add(blocked)
 }
 
 fn selected_segment_recovery_has_priority(
@@ -2667,6 +2665,7 @@ async fn main() -> Result<()> {
             let mut task27_last_eligible_v2_peers = Vec::<String>::new();
             let mut final_quiescence_higher_tip_requests: HashSet<String> = HashSet::new();
             let mut final_quiescence_same_height_tip_requests: HashSet<String> = HashSet::new();
+            let mut selected_sync_rounds = SelectedSyncRounds::default();
             let mut selected_segment_session: Option<SelectedSegmentSession> = None;
             let mut selected_segment_peer_poison: BTreeMap<
                 (String, String),
@@ -3184,6 +3183,16 @@ async fn main() -> Result<()> {
                             warn!(block_hash = %hash, "GetBlock request expired after retry limit; clearing inflight state");
                         }
                     }
+                }
+                let ended_rounds =
+                    selected_sync_rounds.ended(|hash| block_requests.pending.contains_key(hash));
+                if !ended_rounds.is_empty() {
+                    let mut rt = runtime.write().await;
+                    for hash in &ended_rounds {
+                        selected_sync_rounds.settle(&mut rt, hash, false);
+                    }
+                    rt.final_quiescence_selected_sync_blocked_reason =
+                        Some("block_request_ended".to_string());
                 }
                 recovery_tick = recovery_tick.saturating_add(1);
                 if recovery_tick.is_multiple_of(5) {
@@ -6560,9 +6569,7 @@ async fn main() -> Result<()> {
                                 rt.final_quiescence_missing_segment_apply_rejected_total = rt
                                     .final_quiescence_missing_segment_apply_rejected_total
                                     .saturating_add(1);
-                                rt.final_quiescence_selected_sync_blocked_total = rt
-                                    .final_quiescence_selected_sync_blocked_total
-                                    .saturating_add(1);
+                                selected_sync_rounds.settle(&mut rt, &block.hash, false);
                                 rt.final_quiescence_selected_sync_blocked_reason =
                                     Some("block_received_but_validation_failed".to_string());
                                 rt.final_quiescence_height_reconcile_blocked_total = rt
@@ -6588,9 +6595,7 @@ async fn main() -> Result<()> {
                                 rt.final_quiescence_missing_segment_apply_rejected_total = rt
                                     .final_quiescence_missing_segment_apply_rejected_total
                                     .saturating_add(1);
-                                rt.final_quiescence_selected_sync_blocked_total = rt
-                                    .final_quiescence_selected_sync_blocked_total
-                                    .saturating_add(1);
+                                selected_sync_rounds.settle(&mut rt, &block.hash, false);
                                 rt.final_quiescence_selected_sync_blocked_reason =
                                     Some("block_received_but_validation_failed".to_string());
                                 rt.final_quiescence_same_height_reconcile_blocked_total = rt
@@ -6732,6 +6737,7 @@ async fn main() -> Result<()> {
                             let mut selected_segment_continuation = None;
                             {
                                 let mut rt = runtime.write().await;
+                                selected_sync_rounds.settle(&mut rt, &block.hash, true);
                                 if final_height_reconcile_block {
                                     final_quiescence_higher_tip_requests.remove(&block.hash);
                                     rt.final_quiescence_higher_tip_fetch_success_total = rt
@@ -6742,9 +6748,6 @@ async fn main() -> Result<()> {
                                         .saturating_add(1);
                                     rt.final_quiescence_missing_segment_apply_success_total = rt
                                         .final_quiescence_missing_segment_apply_success_total
-                                        .saturating_add(1);
-                                    rt.final_quiescence_selected_sync_success_total = rt
-                                        .final_quiescence_selected_sync_success_total
                                         .saturating_add(1);
                                     rt.final_quiescence_height_reconcile_success_total = rt
                                         .final_quiescence_height_reconcile_success_total
@@ -7611,9 +7614,7 @@ async fn main() -> Result<()> {
                             rt.final_quiescence_selected_locator_empty_total = rt
                                 .final_quiescence_selected_locator_empty_total
                                 .saturating_add(1);
-                            rt.final_quiescence_selected_sync_blocked_total = rt
-                                .final_quiescence_selected_sync_blocked_total
-                                .saturating_add(1);
+                            // The open rounds belong to block requests, which settle them.
                             rt.final_quiescence_selected_sync_blocked_reason =
                                 Some("selected_locator_empty".to_string());
                         }
@@ -7916,8 +7917,6 @@ async fn main() -> Result<()> {
                                 }
                                 rt.final_quiescence_higher_tip_seen_total =
                                     rt.final_quiescence_higher_tip_seen_total.saturating_add(1);
-                                rt.final_quiescence_selected_sync_total =
-                                    rt.final_quiescence_selected_sync_total.saturating_add(1);
                             }
                             if final_same_height_pending {
                                 let mut rt = runtime.write().await;
@@ -7927,13 +7926,10 @@ async fn main() -> Result<()> {
                                 rt.final_quiescence_same_height_candidate_seen_total = rt
                                     .final_quiescence_same_height_candidate_seen_total
                                     .saturating_add(1);
-                                rt.final_quiescence_selected_sync_total =
-                                    rt.final_quiescence_selected_sync_total.saturating_add(1);
                             }
                             if selected_segment_priority {
                                 let mut rt = runtime.write().await;
-                                rt.final_quiescence_selected_sync_blocked_reason =
-                                    Some("selected_locator_priority".to_string());
+                                selected_sync_rounds.deferred_to_selected_segment(&mut rt);
                                 continue;
                             }
                             let readiness = block_requests.classify_getblock_for_peers(
@@ -7953,6 +7949,9 @@ async fn main() -> Result<()> {
                                 }
                                 let mut rt = runtime.write().await;
                                 rt.getblock_sent = rt.getblock_sent.saturating_add(1);
+                                if final_height_pending || final_same_height_pending {
+                                    selected_sync_rounds.request_sent(&mut rt, &tip);
+                                }
                                 if final_height_pending {
                                     final_quiescence_higher_tip_requests.insert(tip.clone());
                                     rt.final_quiescence_higher_tip_fetch_attempt_total = rt
@@ -8011,9 +8010,9 @@ async fn main() -> Result<()> {
                                     rt.final_quiescence_same_height_reconcile_blocked_reason =
                                         Some(reason.to_string());
                                 }
-                                rt.final_quiescence_selected_sync_blocked_total = rt
-                                    .final_quiescence_selected_sync_blocked_total
-                                    .saturating_add(1);
+                                if final_height_pending || final_same_height_pending {
+                                    selected_sync_rounds.request_suppressed(&mut rt, &tip);
+                                }
                                 rt.final_quiescence_selected_sync_blocked_reason =
                                     Some(reason.to_string());
                                 rt.duplicate_block_requests_suppressed =
@@ -9500,9 +9499,7 @@ async fn main() -> Result<()> {
                                                 .selected_segment_header_requests_total
                                                 .saturating_add(1);
                                         } else {
-                                            rt.final_quiescence_selected_sync_blocked_total = rt
-                                                .final_quiescence_selected_sync_blocked_total
-                                                .saturating_add(1);
+                                            attempt_failed(&mut rt);
                                             rt.final_quiescence_selected_sync_blocked_reason =
                                                 Some("selected_locator_request_failed".to_string());
                                         }
