@@ -34,7 +34,7 @@ use sha3::{Digest, Sha3_256};
 use super::PulseHashD8NonceSubmission;
 
 mod http;
-pub use http::{gd08_work_router, Gd08WorkHost};
+pub use http::{gd08_node_router, gd08_work_router, Gd08WorkHost};
 
 /// Jobs kept open. The oldest is dropped beyond this.
 const MAX_OPEN_JOBS: usize = 16;

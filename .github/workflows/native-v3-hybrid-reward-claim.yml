@@ -81,6 +81,15 @@ jobs:
                   expected.add(str(mixed))
               if symbol == "build_dormant_hybrid_reward_claim_v3":
                   expected.update(unit_tests)
+                  # The explicit study node issues its own claims. It must stay gated and
+                  # return before the daemon reads any configuration.
+                  node, main = Path("apps/pulsedagd/src/gd08_node.rs"), Path("apps/pulsedagd/src/main.rs")
+                  source = main.read_text(encoding="utf-8")
+                  assert '#[cfg(feature = "pulsehash-study")]\nmod gd08_node;\n' in source
+                  call = '#[cfg(feature = "pulsehash-study")]\n        return gd08_node::run(&cli_args).await;'
+                  assert source.count("gd08_node::run") == 1
+                  assert source.index(call) < source.index("Config::from_env()")
+                  expected.add(str(node))
               if symbol == "validate_dormant_hybrid_non_genesis_reward_v3":
                   expected.add(str(authorization))
                   trial = core / "native_gd08_hybrid_ordinary_trial_v3.rs"
