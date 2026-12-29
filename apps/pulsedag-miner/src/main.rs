@@ -6,6 +6,8 @@ mod accelerator_reconnect;
 mod accelerator_scheduler;
 #[cfg(feature = "cuda")]
 mod cuda_backend;
+#[cfg(feature = "pulsehash-study")]
+mod gd08_command;
 #[cfg(all(feature = "gpu", feature = "cuda"))]
 mod heterogeneous_backend;
 mod submit_finality;
@@ -626,6 +628,19 @@ fn task39_cooperative_stop_requested(stop_file: Option<&Path>) -> bool {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // The historical parser ignores unknown flags. Reserve this namespace
+    // even in ordinary builds, including malformed and mixed invocations.
+    let mut args = std::env::args().skip(1);
+    if args.any(|arg| arg.starts_with("--gd08")) {
+        #[cfg(feature = "pulsehash-study")]
+        {
+            let study_args = std::env::args().skip(1).collect::<Vec<_>>();
+            return gd08_command::run(&study_args).await;
+        }
+        #[cfg(not(feature = "pulsehash-study"))]
+        anyhow::bail!("GD-08 study requires the pulsehash-study feature");
+    }
+
     let cfg = parse_args()?;
     let client = Client::builder().build()?;
     let selection = mining_backend(&cfg)?;
