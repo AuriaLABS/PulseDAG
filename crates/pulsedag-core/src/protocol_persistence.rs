@@ -8,8 +8,8 @@ use crate::{
     },
     ordering_v2::GHOSTDAG_V1_ORDERING_VERSION,
     protocol::{ProtocolActivationIdentity, ProtocolConsensusMode, BLOCK_HEADER_VERSION_V1},
+    reward_settlement_v3::REWARD_FINALITY_POLICY_VERSION_V3,
     state::ChainState,
-    state_replay_v3::REWARD_FINALITY_POLICY_VERSION_V3,
     tx::TRANSACTION_VERSION_V1,
 };
 
@@ -176,7 +176,7 @@ impl ProtocolMonetaryActivationRecordV2 {
         Ok(())
     }
 
-    /// Construct the canonical v3.0.0 production monetary sidecar contract.
+    /// Construct the canonical v1.0.0 production monetary sidecar contract for protocol v3.
     ///
     /// This helper deliberately leaves chain ID and genesis identity as explicit
     /// caller inputs for #1049, while requiring every other protocol field to

@@ -10,13 +10,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNBOOKS = ROOT / "docs/runbooks"
 INDEX = RUNBOOKS / "INDEX.md"
-OPERATIONS = RUNBOOKS / "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md"
-INCIDENT = RUNBOOKS / "V2_3_0_INCIDENT_RESPONSE.md"
-SECURITY = RUNBOOKS / "V2_3_0_SECURITY_AND_CAPACITY.md"
+OPERATIONS = RUNBOOKS / "NODE_OPERATIONS.md"
+INCIDENT = RUNBOOKS / "INCIDENT_RESPONSE.md"
+SECURITY = RUNBOOKS / "SECURITY_AND_CAPACITY.md"
 COLLECTOR = ROOT / "scripts/private_testnet/collect_incident_evidence.py"
-ALERTS = ROOT / "ops/observability/v3.0.0/alert-rules.yml"
-LAUNCH = RUNBOOKS / "V3_0_0_TESTNET_FIRST_LAUNCH.md"
-PREP = RUNBOOKS / "V3_0_0_PUBLIC_TESTNET_PREP.md"
+ALERTS = ROOT / "ops/observability/v1.0.0/alert-rules.yml"
+LAUNCH = RUNBOOKS / "V1_0_0_TESTNET_FIRST_LAUNCH.md"
+PREP = RUNBOOKS / "V1_0_0_PUBLIC_TESTNET_PREP.md"
 PATH_REFERENCE = re.compile(r"`((?:docs|scripts|ops|configs)/[A-Za-z0-9_./-]+)`")
 RUNBOOK_ANNOTATION = re.compile(r"^\s*runbook:\s*(\S+)\s*$", re.MULTILINE)
 FORBIDDEN_CLAIM = re.compile(
@@ -52,16 +52,23 @@ def validate_required_files(validation: Validation) -> None:
     for path in (INDEX, OPERATIONS, INCIDENT, SECURITY, COLLECTOR, ALERTS, LAUNCH, PREP):
         validation.require(path.is_file(), f"required file exists: {path.relative_to(ROOT)}")
 
+    for retired in (
+        "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md",
+        "V2_3_0_INCIDENT_RESPONSE.md",
+        "V2_3_0_SECURITY_AND_CAPACITY.md",
+    ):
+        validation.require(not (RUNBOOKS / retired).exists(), f"retired runbook absent: {retired}")
+
 
 def validate_index(validation: Validation) -> None:
-    """Validate active and compatibility runbook index references."""
+    """Validate active and transitional runbook index references."""
 
     text = read(INDEX)
     validation.require(text.startswith("# PulseDAG first-network"), "runbook index identifies the first network")
     required_references = [
-        "V2_3_0_PRIVATE_TESTNET_OPERATIONS.md",
-        "V2_3_0_INCIDENT_RESPONSE.md",
-        "V2_3_0_SECURITY_AND_CAPACITY.md",
+        "NODE_OPERATIONS.md",
+        "INCIDENT_RESPONSE.md",
+        "SECURITY_AND_CAPACITY.md",
         "SNAPSHOT_RESTORE.md",
         "REBUILD_FROM_SNAPSHOT_AND_DELTA.md",
         "RELEASE_EVIDENCE.md",
@@ -69,9 +76,9 @@ def validate_index(validation: Validation) -> None:
         "STAGING_UPGRADE.md",
         "STAGING_ROLLBACK.md",
         "../dashboard/README.md",
-        "V3_0_0_TESTNET_FIRST_LAUNCH.md",
+        "V1_0_0_TESTNET_FIRST_LAUNCH.md",
         "V3_FIRST_NETWORK_NATIVE_ONLY.md",
-        "V3_0_0_PUBLIC_TESTNET_PREP.md",
+        "V1_0_0_PUBLIC_TESTNET_PREP.md",
         "V3_PUBLIC_TESTNET_IDENTITY_DRAFT_OFFLINE.md",
         "NATIVE_V3_PULL_SYNC_FIRST_PUBLIC_TESTNET.md",
         "collect_incident_evidence.py",

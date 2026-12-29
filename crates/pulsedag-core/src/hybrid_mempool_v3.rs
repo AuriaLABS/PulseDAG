@@ -7,7 +7,7 @@
 //! outpoint.
 //!
 //! - Admission decodes canonical D8 wire bytes with the exact-length decoder, then
-//!   runs `validate_dormant_hybrid_utxo_spend_v3` (ownership, value, stable txid and
+//!   obtains its proof from `authorize_spend_v3` (ownership, value, stable txid and
 //!   the full Ed25519 AND ML-DSA-65 authorization). A structural preflight is never
 //!   authority.
 //! - Stale state epochs, duplicate witnesses, the per-txid variant cap, conflicts and
@@ -43,7 +43,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    tx_v3::{compute_txid_v3, validate_dormant_hybrid_utxo_spend_v3, ChainBindingV3},
+    spend_authorization_v3::{authorize_spend_v3, same_record},
+    tx_v3::{compute_txid_v3, ChainBindingV3},
     tx_v3_bin::{decode_transaction_v3_bin, wtxid_from_wire_v3_bin, MAX_INPUTS_V3_BIN},
     types::{OutPoint, Transaction, Utxo},
 };
@@ -163,14 +164,6 @@ struct EntryV3 {
     variants: BTreeSet<String>,
     /// The eligible records this entry was validated against, in input order.
     inputs: Vec<Utxo>,
-}
-
-fn same_record(a: &Utxo, b: &Utxo) -> bool {
-    a.outpoint == b.outpoint
-        && a.address == b.address
-        && a.amount == b.amount
-        && a.coinbase == b.coinbase
-        && a.height == b.height
 }
 
 /// In-memory dormant pool of hybrid v3 spends, keyed by stable txid.
@@ -320,8 +313,9 @@ impl DormantHybridMempoolV3 {
                 required: tx.inputs.len(),
             });
         }
-        validate_dormant_hybrid_utxo_spend_v3(&tx, &self.binding, eligible_utxos)
-            .map_err(|e| DormantHybridMempoolRejectV3::Invalid(e.to_string()))?;
+        let inputs = authorize_spend_v3(&tx, &self.binding, eligible_utxos)
+            .map_err(|e| DormantHybridMempoolRejectV3::Invalid(e.to_string()))?
+            .into_inputs();
 
         // All fallible work is done; nothing below can fail.
         let txid = tx.txid.clone();
@@ -333,16 +327,6 @@ impl DormantHybridMempoolV3 {
                 .insert(wtxid.clone());
             return Ok(DormantHybridMempoolAdmissionV3::WitnessVariantRecorded { txid, wtxid });
         }
-        let inputs = tx
-            .inputs
-            .iter()
-            .map(|input| {
-                eligible_utxos
-                    .get(&input.previous_output)
-                    .expect("validated against this view above")
-                    .clone()
-            })
-            .collect();
         for input in &tx.inputs {
             self.spent_by
                 .insert(input.previous_output.clone(), txid.clone());

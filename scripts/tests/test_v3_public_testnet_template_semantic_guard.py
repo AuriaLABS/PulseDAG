@@ -12,7 +12,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from validate_v3_0_0_public_hardening import (  # noqa: E402
+from validate_v1_0_0_public_hardening import (  # noqa: E402
     PUBLIC_MINER_ARGS_REQUIRED,
     PUBLIC_TEMPLATE_REQUIRED,
     validate_public_miner_args_template,

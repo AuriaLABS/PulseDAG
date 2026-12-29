@@ -7,7 +7,7 @@ on:
       - 'apps/pulsedagd/src/main.rs'
       - 'apps/pulsedagd/src/compact_relay.rs'
       - '.github/workflows/p2p_real_runtime_regression.yml'
-      - '.github/workflows/v3_0_0_workspace_validation.yml'
+      - '.github/workflows/v1_0_0_workspace_validation.yml'
   workflow_dispatch:
     inputs:
       candidate_sha:

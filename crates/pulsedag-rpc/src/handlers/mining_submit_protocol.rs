@@ -8,22 +8,18 @@ use crate::api::{ApiResponse, RpcStateLike, SubmitMinedBlockRequest};
 use axum::{extract::State, Json};
 use pulsedag_core::{
     accept_activated_v2_mined_block_atomically, accept_block_atomically,
-    accept_monetary_v3_mined_block_atomically,
-    drive_activated_v2_p2p_block_with_runtime_persistence,
-    drive_monetary_v3_p2p_block_with_runtime_persistence, evaluate_pow_for_protocol,
-    materialize_activated_v2_mining_overlay,
-    materialize_activated_v2_mining_overlay_with_materializer,
-    materialize_authoritative_pre_candidate_state_v3, materialize_authoritative_state_v3,
-    pow_validation_result, preferred_tip_hash, resolve_pow_validation_path, AcceptSource,
-    ActivatedV2P2pRuntimeOutcome, ActivatedV2P2pRuntimePersistence, AtomicBlockAcceptance, Block,
-    BlockAcceptanceResult, ChainState, PowValidationPath, ProtocolActivationIdentity, PulseError,
-    BLOCK_HEADER_VERSION_V1,
+    drive_activated_v2_p2p_block_with_runtime_persistence, evaluate_pow_for_protocol,
+    materialize_activated_v2_mining_overlay, pow_validation_result, preferred_tip_hash,
+    resolve_pow_validation_path, AcceptSource, ActivatedV2P2pRuntimeOutcome,
+    ActivatedV2P2pRuntimePersistence, AtomicBlockAcceptance, Block, BlockAcceptanceResult,
+    ChainState, PowValidationPath, ProtocolActivationIdentity, PulseError, BLOCK_HEADER_VERSION_V1,
 };
 use tokio::time::timeout;
 
 pub use super::mining_submit_legacy::MiningSubmitData;
 use super::monetary_activation_guard::{
     ensure_legacy_mining_disabled_when_monetary_v3_active, MONETARY_V3_LEGACY_MINING_DISABLED,
+    MONETARY_V3_MINING_INACTIVE,
 };
 
 const MAX_TEMPLATE_PROTOCOL_BINDINGS: usize = 4_096;
@@ -438,47 +434,19 @@ async fn post_activated_v2_mining_submit<S: RpcStateLike>(
             );
         }
     };
-    if let Some(record) = monetary_activation.as_ref() {
-        if record.identity != local_identity {
-            return rejected_response(
-                &req,
-                "protocol_mismatch",
-                "v3 monetary activation identity does not match the local protocol identity",
-                None,
-            );
-        }
-        if record.reward_finality_policy_version != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-        {
-            return rejected_response(
-                &req,
-                "protocol_mismatch",
-                format!(
-                    "unsupported v3 reward-finality policy {}; implemented live policy is {}",
-                    record.reward_finality_policy_version,
-                    pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-                ),
-                None,
-            );
-        }
-        if chain.contracts.config.enabled {
-            return rejected_response(
-                &req,
-                "protocol_mismatch",
-                "v3.0.0 monetary activation requires smart-contract execution to remain inactive",
-                None,
-            );
-        }
+    if let Some(record) = monetary_activation {
+        return rejected_response(
+            &req,
+            "protocol_mismatch",
+            format!(
+                "{MONETARY_V3_MINING_INACTIVE}: persisted monetary-v3 activation {} cannot accept seconds-based mined blocks",
+                record.binding_fingerprint
+            ),
+            None,
+        );
     }
 
-    let durable_runtime_snapshot = if let Some(record) = monetary_activation.as_ref() {
-        storage.load_monetary_v3_p2p_runtime_snapshot(
-            &local_identity,
-            &record.monetary_cadence_segments,
-            &record.reward_finality_policy_version,
-        )
-    } else {
-        storage.load_activated_v2_p2p_runtime_snapshot(&local_identity)
-    };
+    let durable_runtime_snapshot = storage.load_activated_v2_p2p_runtime_snapshot(&local_identity);
     let (durable_chain, mut activated_v2_runtime) = match durable_runtime_snapshot {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -530,29 +498,11 @@ async fn post_activated_v2_mining_submit<S: RpcStateLike>(
         .iter()
         .any(|parent| activated_v2_runtime.staging().contains(parent));
     let pow_chain = if staged_parent_context {
-        let overlay = if let Some(record) = monetary_activation.as_ref() {
-            materialize_activated_v2_mining_overlay_with_materializer(
-                &chain,
-                activated_v2_runtime.staging(),
-                &local_identity,
-                &|prepared: &ChainState| {
-                    materialize_authoritative_state_v3(prepared, &record.monetary_cadence_segments)
-                },
-                &|context: &ChainState, candidate_hash: &pulsedag_core::Hash| {
-                    materialize_authoritative_pre_candidate_state_v3(
-                        context,
-                        candidate_hash,
-                        &record.monetary_cadence_segments,
-                    )
-                },
-            )
-        } else {
-            materialize_activated_v2_mining_overlay(
-                &chain,
-                activated_v2_runtime.staging(),
-                &local_identity,
-            )
-        };
+        let overlay = materialize_activated_v2_mining_overlay(
+            &chain,
+            activated_v2_runtime.staging(),
+            &local_identity,
+        );
         match overlay {
             Ok(overlay) => overlay,
             Err(error) => {
@@ -592,82 +542,42 @@ async fn post_activated_v2_mining_submit<S: RpcStateLike>(
     }
 
     if staged_parent_context {
-        let drive_result = if let Some(record) = monetary_activation.as_ref() {
-            drive_monetary_v3_p2p_block_with_runtime_persistence(
-                req.block.clone(),
-                &mut chain,
-                &mut activated_v2_runtime,
-                &local_identity,
-                &record.monetary_cadence_segments,
-                |state, durable_runtime| {
-                    storage.persist_monetary_v3_p2p_runtime_snapshot(
+        let drive_result = drive_activated_v2_p2p_block_with_runtime_persistence(
+            req.block.clone(),
+            &mut chain,
+            &mut activated_v2_runtime,
+            &local_identity,
+            ActivatedV2P2pRuntimePersistence::new(
+                |state: &ChainState, durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
+                    storage.persist_activated_v2_p2p_runtime_snapshot(
                         &local_identity,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
                         state,
                         durable_runtime,
                     )
                 },
-                |candidate, committed_chain, durable_runtime| {
-                    storage.persist_monetary_v3_p2p_block_and_runtime(
+                |candidate: &Block,
+                 committed_chain: &ChainState,
+                 durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
+                    storage.persist_activated_v2_p2p_block_and_runtime(
                         candidate,
                         &local_identity,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
                         committed_chain,
                         durable_runtime,
                     )
                 },
-                |bundle, committed_chain, durable_runtime| {
-                    storage.persist_monetary_v3_p2p_blocks_and_runtime(
+                |bundle: &[Block],
+                 committed_chain: &ChainState,
+                 durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
+                    storage.persist_activated_v2_p2p_blocks_and_runtime(
                         bundle,
                         &local_identity,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
                         committed_chain,
                         durable_runtime,
                     )
                 },
-                |_block| Ok(()),
-            )
-        } else {
-            drive_activated_v2_p2p_block_with_runtime_persistence(
-                req.block.clone(),
-                &mut chain,
-                &mut activated_v2_runtime,
-                &local_identity,
-                ActivatedV2P2pRuntimePersistence::new(
-                    |state: &ChainState, durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                        storage.persist_activated_v2_p2p_runtime_snapshot(
-                            &local_identity,
-                            state,
-                            durable_runtime,
-                        )
-                    },
-                    |candidate: &Block,
-                     committed_chain: &ChainState,
-                     durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                        storage.persist_activated_v2_p2p_block_and_runtime(
-                            candidate,
-                            &local_identity,
-                            committed_chain,
-                            durable_runtime,
-                        )
-                    },
-                    |bundle: &[Block],
-                     committed_chain: &ChainState,
-                     durable_runtime: &pulsedag_core::ActivatedV2P2pRuntime| {
-                        storage.persist_activated_v2_p2p_blocks_and_runtime(
-                            bundle,
-                            &local_identity,
-                            committed_chain,
-                            durable_runtime,
-                        )
-                    },
-                ),
-                |_block| Ok(()),
-            )
-        };
+            ),
+            |_block| Ok(()),
+        );
 
         let drive = match drive_result {
             Ok(drive) => drive,
@@ -710,40 +620,19 @@ async fn post_activated_v2_mining_submit<S: RpcStateLike>(
         )));
     }
 
-    let acceptance_result = if let Some(record) = monetary_activation.as_ref() {
-        accept_monetary_v3_mined_block_atomically(
-            req.block.clone(),
-            &mut chain,
-            AcceptSource::Rpc,
-            &local_identity,
-            &record.monetary_cadence_segments,
-            |block, committed_chain| {
-                storage.persist_monetary_v3_p2p_block_and_runtime(
-                    block,
-                    &local_identity,
-                    &record.monetary_cadence_segments,
-                    &record.reward_finality_policy_version,
-                    committed_chain,
-                    &activated_v2_runtime,
-                )
-            },
-            |_block| Ok(()),
-        )
-    } else {
-        accept_mined_block_for_protocol(
-            req.block.clone(),
-            &mut chain,
-            Some(&local_identity),
-            |block, committed_chain| {
-                storage.persist_activated_v2_p2p_block_and_runtime(
-                    block,
-                    &local_identity,
-                    committed_chain,
-                    &activated_v2_runtime,
-                )
-            },
-        )
-    };
+    let acceptance_result = accept_mined_block_for_protocol(
+        req.block.clone(),
+        &mut chain,
+        Some(&local_identity),
+        |block, committed_chain| {
+            storage.persist_activated_v2_p2p_block_and_runtime(
+                block,
+                &local_identity,
+                committed_chain,
+                &activated_v2_runtime,
+            )
+        },
+    );
     let acceptance = match acceptance_result {
         Ok(acceptance) => acceptance,
         Err(error) => {

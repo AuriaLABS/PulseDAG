@@ -1,9 +1,18 @@
+use std::collections::BTreeSet;
+
 use crate::{
+    apply::apply_transaction,
     errors::PulseError,
     state::ChainState,
     tx::compute_txid,
-    types::{compute_block_hash, compute_merkle_root, Block, BlockHeader, Transaction, TxOutput},
-    validation::compute_post_state_root,
+    types::{
+        compute_block_hash, compute_merkle_root, Block, BlockHeader, OutPoint, Transaction,
+        TxOutput,
+    },
+    validation::{
+        compute_post_state_root, parent_state_context, validate_created_utxo_outpoints,
+        validate_transaction,
+    },
 };
 
 pub fn current_ts() -> u64 {
@@ -68,7 +77,74 @@ pub fn refresh_block_consensus_ids_with_state(
     state: &ChainState,
 ) -> Result<(), PulseError> {
     block.header.merkle_root = compute_merkle_root(&block.transactions);
-    block.header.state_root = compute_post_state_root(block, state)?;
+    block.header.state_root = if state.dag.consensus_mode.ghostdag_metadata_active() {
+        let context = parent_state_context(block, state)?;
+        // The score is committed by the header hash and PoW, so derive it
+        // before mining instead of rewriting it during acceptance.
+        block.header.blue_score = crate::ghostdag::classify_merge_set(block, &context).blue_score;
+        compute_post_state_root(block, &context)?
+    } else {
+        compute_post_state_root(block, state)?
+    };
     block.hash = compute_block_hash(&block.header);
+    Ok(())
+}
+
+/// Finalize a coinbase-only GhostdagDev template from dependency-ordered
+/// mempool candidates. Selection and commitment use the same declared parent
+/// context, not the live UTXO or the mempool's view of unrelated siblings.
+/// Unavailable candidates remain in the live mempool and use no block budget.
+pub fn finalize_ghostdag_dev_template(
+    block: &mut Block,
+    state: &ChainState,
+    candidates: &[Transaction],
+) -> Result<(), PulseError> {
+    if !state.dag.consensus_mode.ghostdag_metadata_active()
+        || block.transactions.len() != 1
+        || !is_coinbase(&block.transactions[0])
+    {
+        return Err(PulseError::InvalidBlock(
+            "expected GhostdagDev coinbase-only template".into(),
+        ));
+    }
+    let context = parent_state_context(block, state)?;
+    validate_created_utxo_outpoints(block, &context)?;
+    // The budget must include the final root and hash lengths.
+    block.header.state_root = "0".repeat(64);
+    refresh_block_consensus_ids(block);
+    crate::block_size::validate_block_size_budget(block)?;
+
+    let mut working = context.clone();
+    let height = block.header.height;
+    apply_transaction(&block.transactions[0], &mut working, height)?;
+    let mut included_txids = BTreeSet::from([block.transactions[0].txid.clone()]);
+    let selected = crate::block_size::select_within_block_budget_if(block, candidates, |tx| {
+        if included_txids.contains(&tx.txid)
+            || tx.outputs.iter().enumerate().any(|(index, _)| {
+                context.utxo.utxos.contains_key(&OutPoint {
+                    txid: tx.txid.clone(),
+                    index: index as u32,
+                })
+            })
+            || validate_transaction(tx, &working).is_err()
+        {
+            return false;
+        }
+        // apply_transaction preflights all inputs and outputs, so errors
+        // cannot partially change the working state used by later candidates.
+        if apply_transaction(tx, &mut working, height).is_err() {
+            return false;
+        }
+        included_txids.insert(tx.txid.clone());
+        true
+    });
+    block.transactions.extend(selected);
+    validate_created_utxo_outpoints(block, &context)?;
+    block.header.blue_score = crate::ghostdag::classify_merge_set(block, &context).blue_score;
+    // Use the ordinary block commitment computation against the exact
+    // context just used for selection. No second ancestry reconstruction.
+    block.header.state_root = compute_post_state_root(block, &context)?;
+    refresh_block_consensus_ids(block);
+    crate::block_size::validate_block_size_budget(block)?;
     Ok(())
 }

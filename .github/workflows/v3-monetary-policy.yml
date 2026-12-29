@@ -16,11 +16,6 @@ on:
       - crates/pulsedag-core/src/monetary_audit_v3.rs
       - crates/pulsedag-core/src/validation_v3.rs
       - crates/pulsedag-core/src/reward_settlement_v3.rs
-      - crates/pulsedag-core/src/state_replay_v3.rs
-      - crates/pulsedag-core/src/mining_template_v3.rs
-      - crates/pulsedag-core/src/mined_block_v3.rs
-      - crates/pulsedag-core/src/network_block_v3.rs
-      - crates/pulsedag-core/src/network_runtime_v3.rs
       - crates/pulsedag-rpc/src/handlers/policy.rs
       - crates/pulsedag-rpc/src/handlers/monetary_activation_guard.rs
       - crates/pulsedag-rpc/src/handlers/mining_template_protocol.rs
@@ -181,7 +176,10 @@ jobs:
             --out ci-evidence/v3-monetary-policy/reachability.json
           jq -e '
             .result == "PASS" and
-            .auditor_version == 17 and
+            .auditor_version == 19 and
+            .claim_boundary.rejects_any_return_of_the_deleted_monetary_adapter == true and
+            (.retired_adapter_references | length) == 0 and
+            (.retired_adapter_modules | length) == 0 and
             (.monetary_policy_fingerprint | type) == "string" and
             .claim_boundary.proves_static_live_authority_shape == true and
             .claim_boundary.strips_all_cfg_test_items == true and
@@ -207,20 +205,6 @@ jobs:
             .claim_boundary.detects_destructuring_pattern_shadowing == true and
             .claim_boundary.tracks_legacy_aliases == true and
             .claim_boundary.verifies_live_call_expressions == true and
-            .claim_boundary.pins_underlying_calls_to_required_local_authority_helpers == true and
-            .claim_boundary.pins_required_local_callees_to_crate_paths == true and
-            .claim_boundary.pins_full_state_and_pre_candidate_replay_callbacks == true and
-            .claim_boundary.requires_authority_callback_return_value == true and
-            .claim_boundary.requires_direct_top_level_local_authority_calls == true and
-            .claim_boundary.resets_direct_statement_boundary_after_top_level_braces == true and
-            .claim_boundary.requires_runtime_authority_dynamic_regression == true and
-            .claim_boundary.pins_every_runtime_persistence_callback_to_authority_audit == true and
-            .claim_boundary.requires_authority_audit_before_runtime_persist == true and
-            .claim_boundary.requires_runtime_persistence_audit_result_propagation == true and
-            .claim_boundary.rejects_alternate_runtime_persistence_references == true and
-            .claim_boundary.rejects_runtime_persistence_callback_macros == true and
-            .claim_boundary.rejects_runtime_persistence_callback_attributes == true and
-            .claim_boundary.freezes_runtime_persistence_callback_execution_shape == true and
             .claim_boundary.authorizes_launch == false and
             (.legacy_height_subsidy_authority.unexpected_live_calls | length) == 0 and
             (.legacy_height_subsidy_authority.live_aliases | length) == 0 and
@@ -228,9 +212,6 @@ jobs:
             (.v3_live_forbidden_legacy_authority_hits | length) == 0 and
             ([.required_live_call_checks[].missing[]] | length) == 0 and
             ([.required_symbol_shadow_checks[].hits[]] | length) == 0 and
-            ([.required_local_call_checks[] | select(.missing_definition == true or (.missing_calls | length) > 0)] | length) == 0 and
-            ([.required_runtime_persistence_callback_checks[] | select(.missing_definition == true or .constructor_count != 1 or .callback_count != 3)] | length) == 0 and
-            ([.required_runtime_persistence_callback_checks[].callbacks[] | select(.missing_callback == true or .audit_reference_count != 1 or .persist_reference_count != 1 or .macro_invocation_count != 0 or .attribute_count != 0 or .execution_shape_matches != true or .missing_audit == true or .audit_result_propagated != true or .missing_persist == true or .audit_before_persist != true)] | length) == 0 and
             (.errors | length) == 0
           ' ci-evidence/v3-monetary-policy/reachability.json >/dev/null
 
@@ -255,7 +236,6 @@ jobs:
           run_required pulsedag-core monetary_audit_v3::tests monetary_audit_v3_vectors
           run_required pulsedag-core validation_v3::tests validation_v3_vectors
           run_required pulsedag-core reward_settlement_v3::tests reward_settlement_v3_vectors
-          run_required pulsedag-core state_replay_v3::tests state_replay_v3_vectors
 
       - name: Run monetary RPC and legacy-fallback guards
         shell: bash
@@ -274,21 +254,11 @@ jobs:
             cargo test --locked -p "$pkg" "$filter" -- --nocapture "${extra_harness[@]}" | tee "$log"
             python3 scripts/v3_require_cargo_test_log.py "$log" --filter "$filter"
           }
-          run_required pulsedag-core mined_block_v3::tests::legacy_height_subsidy_coinbase_is_rejected_under_monetary_activation mined_v3_rejects_legacy exact
-          run_required pulsedag-core network_block_v3::tests::legacy_height_subsidy_block_is_rejected_before_p2p_staging p2p_v3_rejects_legacy exact
-          run_required pulsedag-core mined_block_v3::tests::accepted_state_audit_rejects_hidden_historical_issuance_before_persist mined_v3_audit_boundary exact
-          run_required pulsedag-core network_block_v3::tests::accepted_state_audit_rejects_hidden_historical_issuance_before_persist p2p_v3_audit_boundary exact
-          run_required pulsedag-core network_runtime_v3::tests::authoritative_runtime_helper_executes_supply_audit runtime_v3_authority_audit exact
           run_required pulsedag-rpc monetary_v3_ rpc_monetary_v3
           run_required pulsedag-rpc monetary_sidecar_disables_every_legacy_mining_surface rpc_legacy_mining_surfaces_disabled
           run_required pulsedagd monetary_sidecar_without_activated_capabilities_refuses_legacy_startup daemon_legacy_startup_fallback_disabled
           {
             echo "result=PASS"
-            echo "mined_v3_rejects_legacy_height_subsidy=PASS"
-            echo "p2p_v3_rejects_legacy_height_subsidy=PASS"
-            echo "mined_v3_audit_boundary=PASS"
-            echo "p2p_v3_audit_boundary=PASS"
-            echo "runtime_v3_authority_audit=PASS"
             echo "rpc_legacy_mining_surfaces_disabled=PASS"
             echo "daemon_legacy_startup_fallback_disabled=PASS"
           } > ci-evidence/v3-monetary-policy/reachability-dynamic-tests.txt

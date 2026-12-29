@@ -21,6 +21,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "pulsehash-study")]
+use crate::spend_authorization_v3::authorize_spend_v3;
 use crate::{
     block_envelope_v3::{
         validate_dormant_native_hybrid_witness_envelope_v3, BlockEnvelopeV3,
@@ -33,8 +35,9 @@ use crate::{
         DormantGd08Role,
     },
     native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
+    spend_authorization_v3::{SpendApplicationV3, SpendPositionV3, SpendProvenanceV3},
     state::UtxoState,
-    tx_v3::{validate_dormant_hybrid_utxo_spend_v3, ChainBindingV3},
+    tx_v3::ChainBindingV3,
     types::{BlockId, OutPoint, Transaction, Utxo},
 };
 
@@ -100,8 +103,10 @@ fn reject(reason: impl Into<String>) -> PulseError {
 /// Evaluate one explicit hypothesis over an authenticated hybrid corpus.
 ///
 /// Fails closed on any malformed or unauthorized envelope or spend, unknown
-/// input provenance, repeated transaction or output identity, or u64
-/// overflow. Conflicts and policy exclusions are reported, not errors.
+/// input provenance, transaction repeated within one block's past, or u64
+/// overflow. Provenance is judged in each block's own past, so the verdict does
+/// not depend on the order. Conflicts, repetitions across parallel blocks and
+/// policy exclusions are reported, not errors.
 #[allow(clippy::too_many_arguments)]
 pub fn inspect_dormant_native_gd08_hybrid_ordinary_trial(
     binding: &ChainBindingV3,
@@ -193,7 +198,6 @@ fn account_ordinary(
     }
 
     let mut live: BTreeMap<OutPoint, Utxo> = BTreeMap::new();
-    let mut seen_txids: BTreeSet<String> = BTreeSet::new();
     let mut opening_balance = 0_u64;
     for coin in opening {
         if coin.outpoint.txid.is_empty() || coin.address.is_empty() || coin.amount == 0 {
@@ -202,36 +206,30 @@ fn account_ordinary(
         opening_balance = opening_balance
             .checked_add(coin.amount)
             .ok_or_else(|| reject("opening balance overflow"))?;
-        seen_txids.insert(coin.outpoint.txid.clone());
         if live.insert(coin.outpoint.clone(), coin.clone()).is_some() {
             return Err(reject("duplicate opening outpoint"));
         }
     }
 
     // Pass 1: authorize EVERY spend against its exact historical provenance
-    // (opening rows and outputs of earlier spends in this order, accepted or
+    // (opening rows and outputs of spends in its block's own past, accepted or
     // not) before any accounting. Provenance of a losing output records only
     // its signed address and amount; it is never spendable.
-    let mut history = live.clone();
+    let pasts = strict_pasts(envelopes, &order.ordered)?;
+    let mut provenance = SpendProvenanceV3::new(binding, live.clone())?;
+    let mut authorized = Vec::with_capacity(ordered.len());
     for block in &ordered {
-        for tx in ordinary(&envelopes[&block.block_hash])? {
-            if !seen_txids.insert(tx.txid.clone()) {
-                return Err(reject("duplicate transaction identity"));
-            }
-            let mut view = BTreeMap::new();
-            for input in &tx.inputs {
-                let coin = history
-                    .get(&input.previous_output)
-                    .ok_or_else(|| reject("unknown input provenance"))?;
-                view.insert(input.previous_output.clone(), coin.clone());
-            }
-            validate_dormant_hybrid_utxo_spend_v3(tx, binding, &view)?;
-            for (outpoint, coin) in outputs(tx, block.height)? {
-                if history.insert(outpoint, coin).is_some() {
-                    return Err(reject("output identity reused"));
-                }
-            }
-        }
+        let past = &pasts[&block.block_hash];
+        let at = SpendPositionV3 {
+            block: &block.block_hash,
+            height: block.height,
+            in_past: &|hash| past.contains(hash),
+        };
+        let spends = ordinary(&envelopes[&block.block_hash])?
+            .iter()
+            .map(|tx| provenance.authorize_spend(tx, at))
+            .collect::<Result<Vec<_>, _>>()?;
+        authorized.push(spends);
     }
 
     // Pass 2: first-in-order ordinary accounting under the explicit hypothesis.
@@ -239,31 +237,27 @@ fn account_ordinary(
     let mut skipped = Vec::new();
     let mut fees_by_block = Vec::with_capacity(ordered.len());
     let mut total_fee = 0_u64;
-    for block in &ordered {
+    for (block, spends) in ordered.iter().zip(&authorized) {
         let excluded = hypothesis == DormantGd08OrdinaryHypothesisV3::EligibleOnly
             && block.role == DormantGd08Role::MergeRed;
         let mut block_fee = 0_u64;
-        for tx in ordinary(&envelopes[&block.block_hash])? {
+        for spend in spends {
+            let txid = &spend.transaction().txid;
             if excluded {
-                skipped.push((tx.txid.clone(), DormantGd08OrdinarySkipV3::RedPolicy));
+                skipped.push((txid.clone(), DormantGd08OrdinarySkipV3::RedPolicy));
                 continue;
             }
-            if tx
-                .inputs
-                .iter()
-                .any(|input| !live.contains_key(&input.previous_output))
-            {
-                skipped.push((tx.txid.clone(), DormantGd08OrdinarySkipV3::UnavailableInput));
-                continue;
+            match spend.apply(&mut live, block.height)? {
+                SpendApplicationV3::UnavailableInput => {
+                    skipped.push((txid.clone(), DormantGd08OrdinarySkipV3::UnavailableInput));
+                }
+                SpendApplicationV3::Applied { fee } => {
+                    block_fee = block_fee
+                        .checked_add(fee)
+                        .ok_or_else(|| reject("block fee overflow"))?;
+                    accepted.push(txid.clone());
+                }
             }
-            for input in &tx.inputs {
-                live.remove(&input.previous_output);
-            }
-            live.extend(outputs(tx, block.height)?);
-            block_fee = block_fee
-                .checked_add(tx.fee)
-                .ok_or_else(|| reject("block fee overflow"))?;
-            accepted.push(tx.txid.clone());
         }
         total_fee = total_fee
             .checked_add(block_fee)
@@ -293,7 +287,28 @@ fn account_ordinary(
     })
 }
 
-fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
+/// Strict ancestors of every block. `order` is parent-ready and bounded by
+/// `MAX_DORMANT_V3_DAG_HEADERS`.
+pub(crate) fn strict_pasts<'e>(
+    envelopes: &'e BTreeMap<BlockId, BlockEnvelopeV3>,
+    order: &[BlockId],
+) -> Result<BTreeMap<BlockId, BTreeSet<&'e str>>, PulseError> {
+    let mut pasts: BTreeMap<BlockId, BTreeSet<&'e str>> = BTreeMap::new();
+    for hash in order {
+        let mut past = BTreeSet::new();
+        for parent in &envelopes[hash].header.parents {
+            let inherited = pasts
+                .get(parent)
+                .ok_or_else(|| reject("order is not parent-ready"))?;
+            past.extend(inherited.iter().copied());
+            past.insert(parent.as_str());
+        }
+        pasts.insert(hash.clone(), past);
+    }
+    Ok(pasts)
+}
+
+pub(crate) fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
     let mut state = UtxoState::default();
     for (outpoint, coin) in live {
         state
@@ -324,11 +339,11 @@ fn stage_linear_spends(
         return Err(reject("first maturity study allows at most one spend"));
     }
     for tx in spends {
-        validate_dormant_hybrid_utxo_spend_v3(tx, binding, live)?;
-        for input in &tx.inputs {
-            live.remove(&input.previous_output);
+        // A linear child spends the live eligible set, never mere provenance.
+        let spend = authorize_spend_v3(tx, binding, live)?;
+        if spend.apply(live, block.header.height)? == SpendApplicationV3::UnavailableInput {
+            return Err(reject("first maturity spend input is not live"));
         }
-        live.extend(outputs(tx, block.header.height)?);
     }
     Ok(())
 }
@@ -343,27 +358,6 @@ fn ordinary(envelope: &BlockEnvelopeV3) -> Result<&[Transaction], PulseError> {
         Some((claim, spends)) if claim.inputs.is_empty() => Ok(spends),
         _ => Err(reject("non-genesis body lacks a leading reward claim")),
     }
-}
-
-fn outputs(tx: &Transaction, height: u64) -> Result<Vec<(OutPoint, Utxo)>, PulseError> {
-    tx.outputs
-        .iter()
-        .enumerate()
-        .map(|(index, output)| {
-            let outpoint = OutPoint {
-                txid: tx.txid.clone(),
-                index: u32::try_from(index).map_err(|_| reject("output index overflow"))?,
-            };
-            let coin = Utxo {
-                outpoint: outpoint.clone(),
-                address: output.address.clone(),
-                amount: output.amount,
-                coinbase: false,
-                height,
-            };
-            Ok((outpoint, coin))
-        })
-        .collect()
 }
 
 #[cfg(feature = "pulsehash-study")]

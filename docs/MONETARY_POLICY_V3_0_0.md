@@ -1,4 +1,4 @@
-# PulseDAG v3.0.0 monetary policy
+# PulseDAG v1.0.0 monetary policy for initial protocol v3
 
 **GD-08 monetary authority approved and authorized by the protocol owner on 19 December 2026.** The smooth issuance policy is implemented. The production writer and network-bound activation remain pending.
 
@@ -34,7 +34,7 @@ Authority: #781, #794, #1045. The prior 500M year-one / annual-halving curve, th
 - coinbase maturity: **3,600 economic seconds**, plus the separately frozen settlement/finality rule
 - ordinary transaction fees: **100% to the eligible reward recipient**
 - consensus burn: **0%**
-- programmable resource fees: **consensus-unreachable on v3.0.0 mainnet because smart-contract deployment/execution is INACTIVE**
+- programmable resource fees: **consensus-unreachable on the v1.0.0 mainnet using protocol v3 because smart-contract deployment/execution is INACTIVE**
 - canonical monetary index: eligible ordinal in deterministic DAG order, genesis = score 0
 - production monetary cadence: **500 ms / 2 target score transitions per economic second**, from monetary score 0 **on each separately authorized native-v3 network**; public testnet starts first, mainnet only after its independent GO
 - production cadence fingerprint: `6c571a95c57b7987e6a65d744d2abc9ed83c2a064ddb53b42e50cf1d6d03277f`
@@ -114,7 +114,7 @@ Consensus economic time is derived from a versioned list of:
 
 A cadence change must activate at an exact canonical monetary score. Changing block cadence changes reward granularity only; equal economic time maps to equal cumulative issuance.
 
-The v3.0.0 production cadence candidate is the same one-segment monetary-time table for **the earlier public testnet and the separately authorized later mainnet**; a common policy/cadence fingerprint never authorizes launch or automatically transfers network identity:
+The v1.0.0 production cadence candidate is the same one-segment monetary-time table for **the earlier public testnet and the separately authorized later mainnet**; a common policy/cadence fingerprint never authorizes launch or automatically transfers network identity:
 
 | activation_score | target_interval_ns | target interval |
 |---:|---:|---:|
@@ -133,7 +133,7 @@ The selection is based on the Task39 exact-candidate three-point rehearsal on `d
 All 1000/500/250 ms points passed the runtime gate on a real three-node libp2p full mesh with complete convergence and zero observed orphan/stale/rejected submissions. The 500 ms point was selected rather than the fastest tested point:
 
 - **500 ms:** 21 accepted blocks in the measured window, zero stale/rejected/unknown-finality outcomes, Jain miner fairness `1.0`, worst observed template-to-submit p95 below 9 ms, worst-node canonical state-apply p95 below 0.4 ms, and storage-amplification proxy about 24.5 KB per accepted block.
-- **250 ms:** also passed, but worst observed template-to-submit p95 rose to about 603 ms, the storage proxy rose to about 40.0 KB per accepted block, and fairness was slightly below 1.0. That makes it an unnecessarily aggressive v3.0.0 production default despite passing the bounded rehearsal.
+- **250 ms:** also passed, but worst observed template-to-submit p95 rose to about 603 ms, the storage proxy rose to about 40.0 KB per accepted block, and fairness was slightly below 1.0. That makes it an unnecessarily aggressive production default for v1.0.0 despite passing the bounded rehearsal.
 - **1000 ms:** passed cleanly but provides lower throughput without a compensating correctness advantage in this evidence set.
 
 The three per-cadence evidence SHA-256 values are:
@@ -154,7 +154,7 @@ RPC policy metadata reports the frozen cadence fingerprint while the monetary ac
 
 The production v3 genesis creates **zero spendable PDG**. There is no premine, protocol treasury, foundation allocation, presale, ICO or bootstrap issuance path.
 
-v3.0.0 fee disposition remains:
+v1.0.0 fee disposition remains:
 
 `eligible miner reward = scheduled subsidy + 100% eligible ordinary transaction fees`
 
@@ -162,7 +162,7 @@ Consensus burn is zero. There is no reflection mechanism and no permanent tail i
 
 ## Smart-contract boundary
 
-v3.0.0 mainnet keeps smart-contract deployment/execution inactive. Monetary snapshot persistence fails closed if the chain state has contracts enabled. Programmable compute/state/proof fee paths cannot become consensus-active and cannot create, redirect or burn supply in this release.
+The v1.0.0 mainnet using protocol v3 keeps smart-contract deployment/execution inactive. Monetary snapshot persistence fails closed if the chain state has contracts enabled. Programmable compute/state/proof fee paths cannot become consensus-active and cannot create, redirect or burn supply in this release.
 
 ## Live integration status
 

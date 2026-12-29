@@ -93,8 +93,8 @@ jobs:
         run: |
           set -euo pipefail
           grep -q 'BASED_APP_RPC_ADMISSION_V0: BasedAppAdmissionV0 = BasedAppAdmissionV0::INACTIVE' crates/pulsedag-rpc/src/handlers/based_apps.rs
-          grep -q 'contracts_enabled=false' docs/ROADMAP_V3_0_0.md
-          grep -q 'generic ZK' docs/ROADMAP_V3_0_0.md
+          grep -q 'contracts_enabled=false' docs/ROADMAP_V1_0_0.md
+          grep -q 'generic ZK' docs/ROADMAP_V1_0_0.md
           echo 'based_apps_state_query=PASS'
           echo 'general_contract_activation=NOT_CLAIMED'
           echo 'generic_zk_activation=NOT_CLAIMED'

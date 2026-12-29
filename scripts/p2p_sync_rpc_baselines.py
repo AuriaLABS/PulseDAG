@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-facing baseline capture harness for v2.2.4.
+"""PulseDAG development baseline capture harness.
 
 Focuses on repeatable measurement capture for:
 - runtime/status responsiveness
@@ -349,7 +349,7 @@ def classify_thresholds(
 
 def write_markdown_report(path: Path, run_meta: dict[str, Any], endpoint_summary: list[dict[str, Any]], sync_summary: dict[str, Any], command_results: list[dict[str, Any],], threshold_summary: dict[str, Any] | None,) -> None:
     lines = [
-        f"# v2.2.4 p2p/sync/runtime/rpc baseline run ({run_meta['run_id']})",
+        f"# PulseDAG P2P/sync/runtime/RPC baseline run ({run_meta['run_id']})",
         "",
         f"- Captured at (UTC): **{run_meta['captured_at_utc']}**",
         f"- Target node: **{run_meta['base_url']}**",
@@ -404,7 +404,7 @@ def write_markdown_report(path: Path, run_meta: dict[str, Any], endpoint_summary
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Capture v2.2.4 p2p/sync/runtime/rpc baseline evidence")
+    parser = argparse.ArgumentParser(description="Capture PulseDAG P2P/sync/runtime/RPC baseline measurements")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080", help="node base URL")
     parser.add_argument("--iterations", type=int, default=25, help="samples per endpoint")
     parser.add_argument("--timeout-seconds", type=float, default=2.0, help="HTTP timeout")
@@ -445,7 +445,7 @@ def main() -> int:
             if endpoint not in endpoints:
                 endpoints.append(endpoint)
 
-    run_id = sanitize_slug(datetime.now(timezone.utc).strftime("v2_2_4_%Y%m%dT%H%M%SZ"))
+    run_id = sanitize_slug(datetime.now(timezone.utc).strftime("baseline_%Y%m%dT%H%M%SZ"))
     out_dir = Path(args.output_dir) / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
 

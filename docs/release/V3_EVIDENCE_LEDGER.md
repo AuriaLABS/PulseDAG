@@ -20,7 +20,7 @@ Testnet T0: native-consensus-monetary, local-native-regressions, testnet-only-ac
 
 Mainnet M0: production-release-security, native-replay-checkpoint, production-adversarial-25n16m, production-burn-in-168h, contracts-ready-inactive, mainnet-identity, public-testnet-acceptance.
 
-All required and additional evidence must PASS on the exact stage candidate before a GO record. Production burn-in timestamp span must be at least 168 hours. These labels require the substantive acceptance criteria in the [launch runbook](../runbooks/V3_0_0_TESTNET_FIRST_LAUNCH.md), not simply matching strings.
+All required and additional evidence must PASS on the exact stage candidate before a GO record. Production burn-in timestamp span must be at least 168 hours. These labels require the substantive acceptance criteria in the [launch runbook](../runbooks/V1_0_0_TESTNET_FIRST_LAUNCH.md), not simply matching strings.
 
 ## Prior testnet evidence
 

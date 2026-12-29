@@ -4,7 +4,7 @@ Status: **PLANNING SPEC**
 
 Date: 2026-09-16 UTC
 Parent issues: #1178, #794, #819
-Source thesis: `ROADMAP_V3_0_0.md` Task P7
+Source thesis: `ROADMAP_V1_0_0.md` Task P7
 Repos: `AuriaLABS/PulseDAG`, `AuriaLABS/pulsedag-explorer`, `AuriaLABS/PulseDAG-Desktop`
 
 Planning only. Does not add a custody wallet to the v2.4.0 node/miner candidate.
@@ -47,7 +47,7 @@ Operator + light wallet, not only a process supervisor:
 - loopback RPC by default;
 - optional wallet pane using the same non-custodial rules.
 
-## Demo gate (from ROADMAP_V3_0_0)
+## Demo gate (from ROADMAP_V1_0_0)
 
 1. two non-conflicting txs apply from parallel blocks;
 2. vault moves after N pulses and is visible in the explorer;

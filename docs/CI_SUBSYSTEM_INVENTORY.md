@@ -253,8 +253,8 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-tls-zlib-lock-candidate.yml`
 - `v3-yanked-lock-candidate.yml`
 - `v3-zstd-tokio-lock-candidate.yml`
-- `v3_0_0_observability.yml`
-- `v3_0_0_public_hardening.yml`
+- `v1_0_0_observability.yml`
+- `v1_0_0_public_hardening.yml`
 
 ### Quality / build (6)
 
@@ -262,8 +262,8 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `miner-smoke.yml`
 - `node-smoke.yml`
 - `repository_hygiene.yml`
-- `v3_0_0_single_node_profile.yml`
-- `v3_0_0_workspace_validation.yml`
+- `v1_0_0_single_node_profile.yml`
+- `v1_0_0_workspace_validation.yml`
 
 ### Consensus / monetary / crypto / mining (76)
 
@@ -329,7 +329,6 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-ghostdag-forged-score-parents.yml`
 - `v3-ghostdag-k32-k33-real-pow.yml`
 - `v3-kaspa-free-pow-reference.yml`
-- `v3-monetary-finality-reorg-regression.yml`
 - `v3-monetary-policy.yml`
 - `v3-monetary-reachability.yml`
 - `v3-native-firstseen-trace-research.yml`
@@ -341,7 +340,6 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-real-pow-weighted-fork.yml`
 - `v3-reward-claim-maturity-utxo-preview.yml`
 - `v3-signed-cold-frame-replay.yml`
-- `v3-signed-spend-aba-evidence.yml`
 - `v3-untrusted-ghostdag-cache-retarget.yml`
 
 ### Network / recovery (26)
@@ -371,7 +369,7 @@ tracked workflow directory at the exact candidate SHA for current counts.
 - `v3-native-noise-32-getblock-candidates.yml`
 - `v3-native-noise-pull-coordinator-inert.yml`
 - `v3-real-gossipsub-remote-sync-subscription-evidence.yml`
-- `v3_0_0_direct_peer_accounting.yml`
+- `v1_0_0_direct_peer_accounting.yml`
 
 ### Wallet / API (2)
 

@@ -4,7 +4,9 @@
 Input JSON: opening (UTXO rows), blocks (in supplied canonical order, each
 with id, role, height, txs). A UTXO row has txid/index/address/amount/coinbase/
 height. Each tx has txid, inputs ([txid,index] pairs), outputs (address/amount
-objects), and fee. Optional expected contains the exact result for both
+objects), and fee. If every block lists its parents, repetition and input
+provenance are judged in that block's own past; without parents a repeated
+transaction is rejected anywhere. Optional expected contains the exact result for both
 hypotheses. Supplied roles, ordering, IDs and authorization are NOT verified.
 No rewards, maturity, signatures, PoW, checkpoint or production authority.
 Run --self-test or pass an export JSON path. Python standard library only.
@@ -69,23 +71,41 @@ def replay(export, eligible_only):
     initial = sum(c["amount"] for c in live.values())
     history = dict(live)
     seen_txids = {key[0] for key in live}
+    opening_txids = {key[0] for key in live}
     seen_blocks = set()
+    ancestry = any("parents" in block for block in export["blocks"])
+    pasts, carriers = {}, {}
     accepted, skipped, fees = [], [], []
     for block in export["blocks"]:
         block_id = string(block["id"])
         require(block_id not in seen_blocks, "duplicate block")
         seen_blocks.add(block_id)
+        past = set()
+        if ancestry:
+            for parent in block["parents"]:
+                # Only the frozen genesis may be absent from the ordered blocks.
+                past |= {string(parent)} | pasts.get(parent, set())
+            pasts[block_id] = past
         role = block["role"]
         require(role in ("Selected", "MergeBlue", "MergeRed"), "unknown role")
         height = uint(block["height"])
         block_fee = 0
         for tx in block["txs"]:
             txid = string(tx["txid"])
-            require(txid not in seen_txids, "duplicate transaction ID")
-            seen_txids.add(txid)
+            def visible(identity):
+                if not ancestry:
+                    return identity in seen_txids
+                seen_in = carriers.get(identity, set())
+                return (identity in opening_txids or block_id in seen_in
+                        or bool(seen_in & past))
+            require(not visible(txid), "duplicate transaction ID")
             inputs = [outpoint(*key) for key in tx["inputs"]]
             require(bool(inputs) and len(inputs) == len(set(inputs)), "empty or duplicate inputs")
-            require(all(key in history for key in inputs), "unknown input provenance")
+            require(all(key in history and visible(key[0]) for key in inputs),
+                    "unknown input provenance")
+            repeated = txid in seen_txids
+            seen_txids.add(txid)
+            carriers.setdefault(txid, set()).add(block_id)
             outputs = [row(txid, i, output["address"], output["amount"], False, height)
                        for i, output in enumerate(tx["outputs"])]
             require(bool(outputs), "empty outputs")
@@ -110,8 +130,12 @@ def replay(export, eligible_only):
             # This does NOT establish cryptographic provenance for those outputs.
             for coin in outputs:
                 key = outpoint(txid, coin["index"])
-                require(key not in history, "output identity reused")
-                history[key] = coin
+                if repeated:
+                    require({**history[key], "height": height} == coin,
+                            "repeated transaction changed its outputs")
+                else:
+                    require(key not in history, "output identity reused")
+                    history[key] = coin
         fees.append([block_id, block_fee])
     total_fee = sum(value for _, value in fees)
     balance = sum(coin["amount"] for coin in live.values())
@@ -161,6 +185,29 @@ def self_test():
         except ValueError:
             continue
         raise ValueError("invalid fixture accepted")
+    # One transaction in parallel blocks: settled once; a red copy cannot
+    # suppress the eligible one; own-past repeats and cross-branch spends fail.
+    shared = spend("a", ["S"], 990, 10)
+    child = spend("c", ["a"], 987, 3)
+    def block(name, role, height, parents, txs):
+        return dict(id=name, role=role, height=height, parents=parents, txs=txs)
+    red = block("R", "MergeRed", 1, ["G"], [shared])
+    main_line = block("M", "Selected", 2, ["G"], [shared])
+    joined = block("J", "Selected", 3, ["R", "M"], [child])
+    merged = evaluate(dict(opening=opening, blocks=[red, main_line, joined]))
+    for result, skip, height_fees in (
+            (merged["all_envelopes"], "unavailable-input", [["R", 10], ["M", 0], ["J", 3]]),
+            (merged["eligible_only"], "red-policy", [["R", 0], ["M", 10], ["J", 3]])):
+        require(result["accepted"] == ["a", "c"] and result["skipped"] == [["a", skip]]
+                and result["fees_by_block"] == height_fees, "cross-branch repeat mismatch")
+    for blocks_ in ([red, dict(main_line, parents=["R"])],
+                    [red, dict(main_line, txs=[child])],
+                    [dict(red, txs=[shared, shared])]):
+        try:
+            evaluate(dict(opening=opening, blocks=blocks_))
+        except ValueError:
+            continue
+        raise ValueError("invalid cross-branch fixture accepted")
     # Rust transaction accounting rejects overflow even when every individual
     # coin and the mathematical (unbounded Python) conservation equation fit.
     maximum = 2**64 - 1
@@ -187,7 +234,7 @@ def self_test():
     for result in edge.values():
         require(result["balance"] == maximum - 1 and result["total_fee"] == 1,
                 "u64 boundary mismatch")
-    print("PASS: GD-08 diagnostic; two policies, six opening permutations, seven negative cases and u64 boundary")
+    print("PASS: GD-08 diagnostic; two policies, six opening permutations, cross-branch repeats, ten negative cases and u64 boundary")
 
 
 def main():

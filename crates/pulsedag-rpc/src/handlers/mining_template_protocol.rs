@@ -10,11 +10,8 @@ use crate::{
 };
 use axum::{extract::State, Json};
 use pulsedag_core::{
-    build_activated_v2_mining_template, build_monetary_mining_template_v3,
-    consensus_difficulty_snapshot, derive_activated_v2_mining_parent_context,
-    finalize_monetary_mining_template_v3, materialize_activated_v2_mining_overlay,
-    materialize_activated_v2_mining_overlay_with_materializer,
-    materialize_authoritative_pre_candidate_state_v3, materialize_authoritative_state_v3,
+    build_activated_v2_mining_template, consensus_difficulty_snapshot,
+    derive_activated_v2_mining_parent_context, materialize_activated_v2_mining_overlay,
     ActivatedV2MiningTemplateSpec, ChainState, PowValidationPath, ProtocolActivationIdentity,
     ProtocolMonetaryActivationRecordV2, PulseError, TRANSACTION_VERSION_V2,
 };
@@ -323,21 +320,10 @@ async fn mining_template_unavailable_reason<S: RpcStateLike>(state: &S) -> Optio
 fn activated_v2_template_data(
     chain: &ChainState,
     identity: &ProtocolActivationIdentity,
-    monetary_activation: Option<&ProtocolMonetaryActivationRecordV2>,
     miner_address: String,
     created_at_unix: u64,
     duplicate_tx_filtered_total: u64,
 ) -> Result<(MiningTemplateData, u64), PulseError> {
-    if let Some(record) = monetary_activation {
-        return activated_monetary_v3_template_data(
-            chain,
-            identity,
-            record,
-            miner_address,
-            created_at_unix,
-            duplicate_tx_filtered_total,
-        );
-    }
     let parent_context = derive_activated_v2_mining_parent_context(chain, identity)?;
     let (transactions, duplicate_tx_filtered) =
         protocol_ordered_transactions(chain, &parent_context.parents);
@@ -453,92 +439,6 @@ fn activated_v2_template_data(
                 .saturating_add(duplicate_tx_filtered),
         },
         duplicate_tx_filtered,
-    ))
-}
-
-/// Fail-closed v3 monetary RPC gate. Its retained monetary builder/finalizer
-/// calls are audited for issuance authority, but their seconds-based Block
-/// output can never be advertised as a native 500ms v3 mining template.
-fn activated_monetary_v3_template_data(
-    chain: &ChainState,
-    identity: &ProtocolActivationIdentity,
-    monetary_activation: &ProtocolMonetaryActivationRecordV2,
-    miner_address: String,
-    created_at_unix: u64,
-    _duplicate_tx_filtered_total: u64,
-) -> Result<(MiningTemplateData, u64), PulseError> {
-    if monetary_activation.identity != *identity {
-        return Err(PulseError::InvalidBlock(
-            "v3 monetary activation identity does not match mining protocol identity".to_string(),
-        ));
-    }
-    if monetary_activation.reward_finality_policy_version
-        != pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-    {
-        return Err(PulseError::InvalidBlock(format!(
-            "unsupported v3 reward-finality policy {}; implemented live policy is {}",
-            monetary_activation.reward_finality_policy_version,
-            pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3
-        )));
-    }
-    if chain.contracts.config.enabled {
-        return Err(PulseError::InvalidBlock(
-            "v3.0.0 monetary mining requires smart-contract execution to remain inactive"
-                .to_string(),
-        ));
-    }
-
-    // A monetary-v3 activation record cannot authorize v2 seconds/60s
-    // PoW as native 500ms mining work. Even if startup gates are bypassed,
-    // reject the current seconds-bound protocol identity before emission.
-    if identity.block_header_protocol_version != pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3 {
-        return Err(PulseError::InvalidBlock(
-            "monetary-v3 mining template is inactive: native v3 nanosecond headers, 500ms selected-parent retarget and mined/P2P/replay/storage authority are not integrated; refusing seconds-based v2 PoW template".to_string(),
-        ));
-    }
-
-    let parent_context = derive_activated_v2_mining_parent_context(chain, identity)?;
-    let (transactions, _duplicate_tx_filtered) =
-        protocol_ordered_transactions(chain, &parent_context.parents);
-    if transactions
-        .iter()
-        .any(|transaction| transaction.version != TRANSACTION_VERSION_V2)
-    {
-        return Err(PulseError::InvalidBlock(
-            "monetary-v3 mining template encountered a non-v2 mempool transaction".to_string(),
-        ));
-    }
-
-    let template = build_monetary_mining_template_v3(
-        chain,
-        identity,
-        &monetary_activation.monetary_cadence_segments,
-        &miner_address,
-        created_at_unix,
-        created_at_unix,
-        transactions,
-    )?;
-    let finalized = finalize_monetary_mining_template_v3(
-        chain,
-        identity,
-        &monetary_activation.monetary_cadence_segments,
-        &template,
-    )?;
-    // A claimed v3 identity alone cannot authorize a finalized v2 BlockHeader.
-    // The current finalizer creates version-2 seconds-based headers and must
-    // never supply nonce-search-ready RPC work.
-    if finalized.block.header.version != pulsedag_core::protocol::BLOCK_HEADER_VERSION_V3 {
-        return Err(PulseError::InvalidBlock(
-            "monetary-v3 mining template refuses a finalized seconds-based v2 header".to_string(),
-        ));
-    }
-    // Even a numeric version 3 in the old BlockHeader would remain a
-    // seconds-based v2 data type, not a native nanosecond BlockHeaderV3.
-    // Never fall through to canonical_pow_v2_adapter or issue v3 nonce
-    // work from this RPC response type. A future native-v3 RPC must use a
-    // distinct BlockEnvelopeV3/PoW schema and independent end-to-end tests.
-    Err(PulseError::InvalidBlock(
-        "monetary-v3 mining template remains inactive: legacy BlockHeader cannot represent native v3 nanosecond PoW work".to_string(),
     ))
 }
 
@@ -744,28 +644,8 @@ pub async fn post_mining_template<S: RpcStateLike>(
             let data = {
                 let chain_handle = state.chain();
                 let chain = chain_handle.read().await;
-                if let Some(record) = monetary_activation.as_ref() {
-                    if let Err(error) = pulsedag_core::validate_live_reward_settlement_v3(
-                        &chain,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
-                    ) {
-                        return Json(ApiResponse::err(
-                            "MINING_TEMPLATE_ERROR",
-                            format!("live v3 monetary snapshot is invalid: {error}"),
-                        ));
-                    }
-                }
-
-                let durable_runtime_snapshot = if let Some(record) = monetary_activation.as_ref() {
-                    storage.load_monetary_v3_p2p_runtime_snapshot(
-                        &identity,
-                        &record.monetary_cadence_segments,
-                        &record.reward_finality_policy_version,
-                    )
-                } else {
-                    storage.load_activated_v2_p2p_runtime_snapshot(&identity)
-                };
+                let durable_runtime_snapshot =
+                    storage.load_activated_v2_p2p_runtime_snapshot(&identity);
                 let template_chain = match durable_runtime_snapshot {
                     Ok((durable_chain, runtime))
                         if durable_chain.chain_state_generation == chain.chain_state_generation
@@ -776,32 +656,11 @@ pub async fn post_mining_template<S: RpcStateLike>(
                         if runtime.staging().is_empty() {
                             chain.clone()
                         } else {
-                            let overlay = if let Some(record) = monetary_activation.as_ref() {
-                                materialize_activated_v2_mining_overlay_with_materializer(
-                                    &chain,
-                                    runtime.staging(),
-                                    &identity,
-                                    &|prepared: &ChainState| {
-                                        materialize_authoritative_state_v3(
-                                            prepared,
-                                            &record.monetary_cadence_segments,
-                                        )
-                                    },
-                                    &|context: &ChainState, candidate_hash: &pulsedag_core::Hash| {
-                                        materialize_authoritative_pre_candidate_state_v3(
-                                            context,
-                                            candidate_hash,
-                                            &record.monetary_cadence_segments,
-                                        )
-                                    },
-                                )
-                            } else {
-                                materialize_activated_v2_mining_overlay(
-                                    &chain,
-                                    runtime.staging(),
-                                    &identity,
-                                )
-                            };
+                            let overlay = materialize_activated_v2_mining_overlay(
+                                &chain,
+                                runtime.staging(),
+                                &identity,
+                            );
                             match overlay {
                                 Ok(overlay) => overlay,
                                 Err(error) => {
@@ -834,22 +693,14 @@ pub async fn post_mining_template<S: RpcStateLike>(
                 match activated_v2_template_data(
                     &template_chain,
                     &identity,
-                    monetary_activation.as_ref(),
                     req.miner_address.clone(),
                     created_at_unix,
                     duplicate_tx_filtered_total,
                 ) {
                     Ok((data, duplicate_tx_filtered)) => (data, duplicate_tx_filtered),
                     Err(error) => {
-                        // A monetary sidecar must never produce retryable
-                        // nonce work errors while the RPC block type is v2.
-                        let code = if monetary_activation.is_some() {
-                            MONETARY_V3_MINING_INACTIVE
-                        } else {
-                            "MINING_TEMPLATE_ERROR"
-                        };
                         return Json(ApiResponse::err(
-                            code,
+                            "MINING_TEMPLATE_ERROR",
                             format!("cannot build mining template: {error}"),
                         ));
                     }
@@ -999,7 +850,6 @@ mod tests {
         let (data, duplicate_filtered) = activated_v2_template_data(
             &state,
             &activated,
-            None,
             "pulse1task28rpcminer".to_string(),
             pulsedag_core::current_ts(),
             0,
@@ -1140,46 +990,6 @@ mod tests {
     }
 
     #[test]
-    fn monetary_activation_must_not_export_seconds_based_pow_as_v3() {
-        let frozen_ts = pulsedag_core::current_ts().saturating_sub(10).max(1);
-        let state =
-            init_chain_state_v3("task1045-rpc-monetary-template".to_string(), frozen_ts).unwrap();
-        let identity = ProtocolActivationIdentity::activated_v2(
-            state.chain_id.clone(),
-            state.dag.genesis_hash.clone(),
-            GHOSTDAG_V1_ORDERING_VERSION,
-        );
-        let cadence = [MonetaryCadenceSegment {
-            activation_score: 0,
-            target_interval_ns: 500_000_000,
-        }];
-        let record = ProtocolMonetaryActivationRecordV2::from_identity_and_cadence(
-            identity.clone(),
-            &cadence,
-            pulsedag_core::REWARD_FINALITY_POLICY_VERSION_V3,
-        )
-        .unwrap();
-        let timestamp = state.dag.blocks[&state.dag.genesis_hash]
-            .header
-            .timestamp
-            .saturating_add(1);
-
-        let error = activated_v2_template_data(
-            &state,
-            &identity,
-            Some(&record),
-            "pulse1task1045miner".to_string(),
-            timestamp,
-            0,
-        )
-        .expect_err("monetary-v3 must fail closed before exporting v2 PoW work");
-        let message = error.to_string();
-        assert!(message.contains("monetary-v3 mining template is inactive"));
-        assert!(message.contains("refusing seconds-based v2 PoW template"));
-        assert!(message.contains("500ms selected-parent retarget"));
-    }
-
-    #[test]
     fn mixed_protocol_identity_fails_before_template_build() {
         let state = init_chain_state("task28-rpc-template-mixed".to_string());
         let mut identity = ProtocolActivationIdentity::legacy_from_state(&state);
@@ -1199,7 +1009,6 @@ mod tests {
         let (data, _) = activated_v2_template_data(
             &state,
             &identity,
-            None,
             "pulse1task28rpcminer".to_string(),
             pulsedag_core::current_ts(),
             0,

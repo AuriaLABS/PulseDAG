@@ -31,9 +31,9 @@ jobs:
       - name: No external consumers
         run: |
           set -euo pipefail
-          # Its only other consumers are the dormant stable-txid mempool index (PQ-04 §2.1 item 3)
-          # and the dormant hybrid GD-08 ordinary-spend diagnostic (#1702).
-          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/tx_v3.rs"
+          # Only the spend-authorization authority may call the raw validator. The mempool
+          # index (PQ-04 §2.1 item 3) and GD-08 (#1702) must consume its proofs.
+          test "$(git grep -l validate_dormant_hybrid_utxo_spend_v3 -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/spend_authorization_v3.rs crates/pulsedag-core/src/tx_v3.rs"
           candidate="crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3.rs"
           fork="${candidate%.rs}/pow_pulsehash_v1_fork_study"
           mixed="$fork/mixed.rs"
@@ -55,6 +55,11 @@ jobs:
             refs="$(grep -v -F "$mixed:" <<< "$refs")"
           fi
           test "$(cut -d: -f1 <<< "$refs" | sort -u)" = "crates/pulsedag-core/src/tx_v3.rs"
+          # The GD-08 ledger, chain and index have one consumer: the feature-gated journal.
+          test "$(git grep -lE 'gd08_ledger_v3|gd08_chain_v3|ghostdag_index_v3' -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-core/')" = "crates/pulsedag-storage/src/gd08_journal_v3.rs"
+          test "$(git grep -l gd08_journal_v3 -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-storage/src/gd08_journal_v3*')" = "crates/pulsedag-storage/src/root.rs"
+          # No runtime consumer of the authority until the GD-08 writer is approved.
+          test "$(git grep -l spend_authorization_v3 -- '*.rs' ':!crates/pulsedag-core/src/spend_authorization_v3*' | paste -sd' ')" = "crates/pulsedag-core/src/gd08_chain_v3/tests.rs crates/pulsedag-core/src/gd08_ledger_v3.rs crates/pulsedag-core/src/gd08_ledger_v3/tests.rs crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/lib.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs"
       - name: Exact candidate regression
         run: |
           set -euo pipefail
@@ -71,4 +76,12 @@ jobs:
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_reward_spend_requires_mature_finalized_eligibility ... ok' /tmp/hybrid-reward-maturity.log
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants -- --exact --format pretty | tee /tmp/hybrid-descendants.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants ... ok' /tmp/hybrid-descendants.log
+          cargo test --locked -p pulsedag-core --lib spend_authorization_v3::tests:: | tee /tmp/spend-authority.log
+          grep -Fq 'test result: ok. 9 passed; 0 failed' /tmp/spend-authority.log
+          cargo test --locked -p pulsedag-core --lib gd08_ledger_v3::tests:: | tee /tmp/gd08-ledger.log
+          grep -Fq 'test result: ok. 6 passed; 0 failed' /tmp/gd08-ledger.log
+          cargo test --locked -p pulsedag-core --lib ghostdag_index_v3::tests:: | tee /tmp/ghostdag-index.log
+          grep -Fq 'test result: ok. 6 passed; 0 failed' /tmp/ghostdag-index.log
+          cargo test --locked -p pulsedag-core --lib gd08_chain_v3::tests:: | tee /tmp/gd08-chain.log
+          grep -Fq 'test result: ok. 4 passed; 0 failed' /tmp/gd08-chain.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings

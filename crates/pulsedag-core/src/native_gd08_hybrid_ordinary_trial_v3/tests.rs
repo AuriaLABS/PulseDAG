@@ -87,7 +87,16 @@ fn opening_row(tag: u8, owner: &Signer, amount: u64) -> Utxo {
 
 /// Output 0 of `tx`, as it becomes live at `height`.
 fn coin(tx: &Transaction, height: u64) -> Utxo {
-    outputs(tx, height).unwrap().remove(0).1
+    Utxo {
+        outpoint: OutPoint {
+            txid: tx.txid.clone(),
+            index: 0,
+        },
+        address: tx.outputs[0].address.clone(),
+        amount: tx.outputs[0].amount,
+        coinbase: false,
+        height,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,6 +566,263 @@ fn assert_rejected(corpus: &Corpus, reason: &str) {
         let error = corpus.try_trial(hypothesis).unwrap_err().to_string();
         assert!(error.contains(reason), "expected {reason:?}, got {error}");
     }
+}
+
+/// Another valid witness for the same stable transaction.
+fn rewitness(binding: &ChainBindingV3, tx: &Transaction, owner: &Signer) -> Transaction {
+    let message = signing_message_v3(tx, binding).unwrap();
+    let ed25519 = sign_hybrid(&owner.ed25519, &owner.ml_dsa_65[..], &message)
+        .unwrap()
+        .ed25519;
+    let ml_dsa = ml_dsa_65::sign_with_rnd(
+        &owner.ml_dsa_65[..],
+        &[7; 32],
+        &message,
+        crate::hybrid_authorization::HYBRID_AUTH_FIPS_CONTEXT,
+    )
+    .unwrap();
+    let mut variant = tx.clone();
+    variant.inputs[0].signature = encode_hybrid_signature_v1(&ed25519, &ml_dsa).unwrap();
+    assert_eq!(compute_txid_v3(&variant, binding).unwrap(), tx.txid);
+    assert_ne!(variant.inputs[0].signature, tx.inputs[0].signature);
+    variant
+}
+
+/// Siblings X, Y, Z of genesis and their merge M. X and Z carry one stable
+/// transaction with different witnesses; Y conflicts with it or, for a
+/// `cross_spend`, spends its output without having it in its past.
+fn repeated_corpus(salt: u64, tamper: Tamper, cross_spend: bool) -> Corpus {
+    let (genesis, binding) = genesis();
+    let (alice, bob, carol) = (signer(0x21), signer(0x42), signer(0x63));
+    let (oa, ob) = (
+        opening_row(0xa0, &alice, 1_000),
+        opening_row(0xb0, &bob, 500),
+    );
+    let t = spend(&binding, &[(&oa, &alice)], &bob, 10, 1, Tamper::None);
+    let variant = match tamper {
+        Tamper::None => rewitness(&binding, &t, &alice),
+        fault => spend(&binding, &[(&oa, &alice)], &bob, 10, 1, fault),
+    };
+    assert_eq!(variant.txid, t.txid);
+    let y = if cross_spend {
+        spend(
+            &binding,
+            &[(&coin(&t, 1), &bob)],
+            &carol,
+            3,
+            2,
+            Tamper::None,
+        )
+    } else {
+        spend(&binding, &[(&ob, &bob)], &carol, 5, 2, Tamper::None)
+    };
+    let child = spend(
+        &binding,
+        &[(&coin(&t, 1), &bob)],
+        &carol,
+        7,
+        3,
+        Tamper::None,
+    );
+    let sibling = |slot: u64, tx: &Transaction| {
+        mine(
+            &binding,
+            vec![genesis.hash.clone()],
+            1,
+            1,
+            5_000 + salt * 4 + slot,
+            vec![tx.clone()],
+        )
+    };
+    let (sx, sy, sz) = (sibling(0, &t), sibling(1, &y), sibling(2, &variant));
+    let m_spends = if cross_spend {
+        vec![]
+    } else {
+        vec![child.clone()]
+    };
+    let m = mine(
+        &binding,
+        vec![sx.hash.clone(), sy.hash.clone(), sz.hash.clone()],
+        2,
+        3,
+        6_000 + salt,
+        m_spends,
+    );
+    Corpus {
+        tip: m.hash.clone(),
+        opening: vec![oa, ob],
+        names: BTreeMap::from([(t.txid, "t"), (y.txid, "y"), (child.txid, "t-child")]),
+        siblings: BTreeMap::from([
+            (sx.hash.clone(), "X"),
+            (sy.hash.clone(), "Y"),
+            (sz.hash.clone(), "Z"),
+        ]),
+        envelopes: [genesis, sx, sy, sz, m]
+            .into_iter()
+            .map(|block| (block.hash.clone(), block))
+            .collect(),
+        binding,
+    }
+}
+
+/// Siblings X, Y, Z of genesis; M merges all three, W only X and Y, N merges M
+/// and W. Z is red and precedes W, which is blue and cannot see Z. Both carry one
+/// stable transaction with different witnesses, at heights 1 and 2.
+fn repeated_canonical() -> Corpus {
+    let (genesis, binding) = genesis();
+    let (alice, bob, carol) = (signer(0x21), signer(0x42), signer(0x63));
+    let opening = vec![
+        opening_row(0xa0, &alice, 1_000),
+        opening_row(0xb0, &bob, 500),
+    ];
+    let none = Tamper::None;
+    let t = spend(&binding, &[(&opening[0], &alice)], &bob, 10, 1, none);
+    let variant = rewitness(&binding, &t, &alice);
+    let y = spend(&binding, &[(&opening[1], &bob)], &carol, 5, 2, none);
+    let child = spend(&binding, &[(&coin(&t, 1), &bob)], &carol, 7, 3, none);
+    let g = genesis.hash.clone();
+    (0..256)
+        .map(|salt| {
+            let nonce = |slot: u64| 9_000 + salt * 8 + slot;
+            let arm = |slot, spends| mine(&binding, vec![g.clone()], 1, 1, nonce(slot), spends);
+            let (sx, sy, sz) = (
+                arm(0, vec![]),
+                arm(1, vec![y.clone()]),
+                arm(2, vec![t.clone()]),
+            );
+            let (x, y_hash, z) = (sx.hash.clone(), sy.hash.clone(), sz.hash.clone());
+            let m = mine(
+                &binding,
+                vec![x.clone(), y_hash.clone(), z.clone()],
+                2,
+                3,
+                nonce(3),
+                vec![],
+            );
+            let w = mine(
+                &binding,
+                vec![x, y_hash],
+                2,
+                3,
+                nonce(4),
+                vec![variant.clone()],
+            );
+            let n = mine(
+                &binding,
+                vec![m.hash.clone(), w.hash.clone()],
+                3,
+                5,
+                nonce(5),
+                vec![child.clone()],
+            );
+            Corpus {
+                tip: n.hash.clone(),
+                opening: opening.clone(),
+                names: BTreeMap::from([
+                    (t.txid.clone(), "t"),
+                    (y.txid.clone(), "y"),
+                    (child.txid.clone(), "t-child"),
+                ]),
+                siblings: BTreeMap::from([(z, "Z"), (w.hash.clone(), "W")]),
+                envelopes: [genesis.clone(), sx, sy, sz, m, w, n]
+                    .into_iter()
+                    .map(|block| (block.hash.clone(), block))
+                    .collect(),
+                binding: binding.clone(),
+            }
+        })
+        .find(|corpus| {
+            corpus.try_trial(ALL).is_ok_and(|report| {
+                let place = |name| {
+                    report
+                        .ordered
+                        .iter()
+                        .position(|block| corpus.siblings.get(&block.block_hash) == Some(&name))
+                };
+                corpus.role(&report, "Z") == DormantGd08Role::MergeRed
+                    && corpus.role(&report, "W") == DormantGd08Role::MergeBlue
+                    && place("Z") < place("W")
+            })
+        })
+        .expect("a salt with a red occurrence before an eligible one")
+}
+
+/// GD-08 rule 2: one stable ID in parallel blocks, with alternative witnesses.
+#[test]
+fn a_spend_repeated_across_branches_is_accounted_exactly_once() {
+    let corpus = repeated_canonical();
+    let t = corpus.txid("t");
+    for (hypothesis, reason, paid_by) in [
+        (ALL, DormantGd08OrdinarySkipV3::UnavailableInput, "Z"),
+        // A red occurrence settles nothing, so it cannot suppress the eligible one.
+        (ELIGIBLE, DormantGd08OrdinarySkipV3::RedPolicy, "W"),
+    ] {
+        let report = corpus.trial(hypothesis);
+        assert_eq!(
+            names(&corpus, &report.accepted),
+            BTreeSet::from(["t", "t-child", "y"])
+        );
+        assert_eq!(report.accepted.len(), 3);
+        assert_eq!(report.skipped, [(t.clone(), reason)]);
+        assert_eq!((report.total_fee, report.balance), (22, 1_478));
+        for (block, fee) in &report.fees_by_block {
+            if let Some(name) = corpus.siblings.get(block) {
+                assert_eq!(*fee, if *name == paid_by { 10 } else { 0 });
+            }
+        }
+    }
+    // Every role assignment settles it once, and no occurrence escapes checking.
+    for salt in 0..8 {
+        for hypothesis in [ALL, ELIGIBLE] {
+            let corpus = repeated_corpus(salt, Tamper::None, false);
+            let report = corpus.trial(hypothesis);
+            let id = corpus.txid("t");
+            assert_eq!(
+                report.accepted.iter().filter(|txid| **txid == id).count(),
+                1
+            );
+        }
+    }
+    for fault in BINDING_TAMPERS {
+        for salt in 0..4 {
+            assert_rejected(
+                &repeated_corpus(salt, fault, false),
+                "hybrid signature does not verify",
+            );
+        }
+    }
+}
+
+/// Spending a parallel block's output is invalid in every order, not only in the
+/// orders that happen to place the spender first.
+#[test]
+fn provenance_is_judged_in_the_blocks_own_past() {
+    let mut spender_first = BTreeSet::new();
+    for salt in 0..16 {
+        let corpus = repeated_corpus(salt, Tamper::None, true);
+        assert_rejected(&corpus, "unknown input provenance");
+        let headers = corpus
+            .envelopes
+            .iter()
+            .map(|(hash, body)| (hash.clone(), body.header.clone()))
+            .collect();
+        let order = derive_dormant_native_gd08_order_from_ghostdag_trial(
+            CHAIN,
+            NS,
+            &hex::encode(corpus.binding.genesis_hash()),
+            &corpus.tip,
+            &headers,
+            K,
+        )
+        .unwrap();
+        let first = order
+            .ordered
+            .iter()
+            .find_map(|hash| corpus.siblings.get(hash))
+            .unwrap();
+        spender_first.insert(*first == "Y");
+    }
+    assert_eq!(spender_first, BTreeSet::from([false, true]));
 }
 
 #[test]
@@ -1055,6 +1321,12 @@ pub(crate) fn replay_pulsehash_d8(
 /// Rust-derived export. `expected` holds Rust results only; the oracle
 /// recomputes both hypotheses from `opening` and `blocks` independently.
 fn export(corpus: &Corpus) -> Value {
+    export_with(corpus, false)
+}
+
+/// `parents` lets the oracle judge repetition and provenance in each block's own
+/// past. The original corpus omits it and keeps its published input hash.
+fn export_with(corpus: &Corpus, parents: bool) -> Value {
     let all = corpus.trial(ALL);
     let eligible = corpus.trial(ELIGIBLE);
     let blocks: Vec<Value> = all
@@ -1079,12 +1351,16 @@ fn export(corpus: &Corpus) -> Value {
                     })
                 })
                 .collect();
-            json!({
+            let mut row = json!({
                 "id": block.block_hash,
                 "role": role_name(block.role),
                 "height": block.height,
                 "txs": txs,
-            })
+            });
+            if parents {
+                row["parents"] = json!(corpus.envelopes[&block.block_hash].header.parents);
+            }
+            row
         })
         .collect();
     let input = json!({
@@ -1134,12 +1410,20 @@ fn export_hybrid_gd08_corpus_for_the_independent_oracle() {
     );
     // Deterministic fixture: identical bytes on every build of the same source.
     assert_eq!(exported, export(&canonical()));
-    if let Ok(path) = std::env::var("PULSEDAG_GD08_HYBRID_EXPORT") {
+    write_export("PULSEDAG_GD08_HYBRID_EXPORT", &exported);
+    write_export(
+        "PULSEDAG_GD08_REPEATED_EXPORT",
+        &export_with(&repeated_canonical(), true),
+    );
+}
+
+fn write_export(variable: &str, exported: &Value) {
+    if let Ok(path) = std::env::var(variable) {
         let path = std::path::Path::new(&path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        let mut bytes = serde_json::to_vec_pretty(&exported).unwrap();
+        let mut bytes = serde_json::to_vec_pretty(exported).unwrap();
         bytes.push(b'\n');
         std::fs::write(path, bytes).unwrap();
     }

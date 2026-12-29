@@ -29,11 +29,23 @@ on:
       - "crates/pulsedag-rpc/Cargo.toml"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs"
+      - "crates/pulsedag-rpc/tests/gd08_work.rs"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
+      - "crates/pulsedag-core/src/candidate_context_v3.rs"
+      - "crates/pulsedag-core/src/pre_nonce_template_v3.rs"
+      - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/messages.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_getblock_correlation_v1.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_pulsehash_d8_preflight.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_sync_recovery_v1.rs"
+      - "crates/pulsedag-p2p/tests/native_v3_pulsehash_d8_staging.rs"
       - "crates/pulsedag-core/Cargo.toml"
       - "crates/pulsedag-core/src/pow_pulsehash_v1.rs"
       - "crates/pulsedag-core/src/native_parent_dag_context_v3.rs"
@@ -79,6 +91,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_rocksdb_study/hybrid.rs"
       - "crates/pulsedag-storage/Cargo.toml"
       - "crates/pulsedag-storage/src/native_envelope_v3.rs"
+      - "crates/pulsedag-storage/src/native_header_v3.rs"
+      - "crates/pulsedag-storage/src/native_header_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
@@ -117,7 +131,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Allow the full D8 maturity and RocksDB loopback to finish on slower hosted runners.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -217,6 +232,29 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/selected-verifier.txt
           grep -Fq 'test result: ok. 2 passed;' ci-evidence/pulsehash/selected-verifier.txt
 
+      - name: Authenticated D=8 candidate preflight (all branches, no fallback)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/authenticated-d8-candidate.txt
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib candidate_context_v3::authenticated_d8_candidate_tests 2>&1 | tee "$log"
+          for test in d8_authenticated_template_bootstrap_and_mined_preflight_agree \
+                      d8_handoff_rejects_another_valid_solution_and_pin \
+                      d8_authenticated_template_rejects_foreign_or_unavailable_context \
+                      d8_first_child_and_multiparent_arrival_are_deterministic \
+                      d8_rejects_legacy_only_work_and_forged_target_score_or_context \
+                      d8_rejects_wrong_genesis_hash_clock_unsealed_and_oversized_history; do
+            grep -Fxq "test candidate_context_v3::authenticated_d8_candidate_tests::$test ... ok" "$log"
+          done
+
+      - name: D=8 P2P staging and local ancestry review (no admission)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/p2p-d8-staging.txt
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --test native_v3_pulsehash_d8_staging 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 10 passed;' "$log"
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib native_v3_ 2>&1 | tee -a "$log"
+          cargo test --locked -p pulsedag-p2p --no-default-features --lib native_v3_ 2>&1 | tee -a "$log"
+
       - name: K=32 eligible settlement and legacy work rejection
         run: |
           set -euo pipefail
@@ -235,6 +273,15 @@ jobs:
           disk=pulsehash_history_disk::maturity::tests::k32_settlement_survives_atomic_reopen
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$disk" -- --ignored --exact 2>&1 | tee -a "$log"
           grep -Fxq "test $disk ... ok" "$log"
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib gd08_journal_v3::tests:: -- --include-ignored 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
+
+      - name: CPU mining over the durable GD-08 history
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-work.txt
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |
@@ -280,6 +327,16 @@ jobs:
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib "$pair" \
             -- --ignored --exact 2>&1 | tee -a "$log"
           grep -Fxq "test $pair ... ok" "$log"
+
+      - name: Authenticated D8 header restore
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/d8-header-restore.txt
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib native_header_v3::pulsehash::tests:: 2>&1 | tee "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rechecks_context_and_pin ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_rejects_rehashed_wrong_target_and_old_work ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_requires_both_branches ... ok' "$log"
+          grep -Fxq 'test native_header_v3::pulsehash::tests::d8_header_restore_binds_signed_body ... ok' "$log"
 
       - name: PulseHash hybrid storage frames
         run: |

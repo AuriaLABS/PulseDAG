@@ -130,6 +130,7 @@ impl D8StartupPin {
         (supplied == self.payload() && verify_hybrid(ed25519, ml_dsa_65, supplied, signature))
             .then_some(AuthenticatedD8Startup {
                 binding: &self.binding,
+                payload: self.payload(),
             })
     }
 }
@@ -138,11 +139,18 @@ impl D8StartupPin {
 /// identity only; it is not economic admission, a release manifest, or GO.
 pub struct AuthenticatedD8Startup<'a> {
     binding: &'a ChainBindingV3,
+    payload: &'a [u8],
 }
 
 impl AuthenticatedD8Startup<'_> {
     pub fn binding(&self) -> &ChainBindingV3 {
         self.binding
+    }
+
+    /// The exact locally authenticated domain, algorithm, work, configuration,
+    /// chain and genesis payload. This is not a public-release authorization.
+    pub fn payload(&self) -> &[u8] {
+        self.payload
     }
 }
 
@@ -212,6 +220,7 @@ mod tests {
             .unwrap();
         assert_eq!(authenticated.binding().chain_id(), local.chain_id());
         assert_eq!(authenticated.binding().genesis_hash(), local.genesis_hash());
+        assert_eq!(authenticated.payload(), pin.payload());
 
         // Re-sign all substituted fields with the VALID authority. Equality
         // with the independent local pin must still fail before verification.

@@ -10,11 +10,11 @@
 //! Genesis must be obtained from an independently frozen identity. Ordered
 //! GHOSTDAG/GD-08, state roots, signatures, subsidy, UTXO, checkpoints,
 //! selected parents and retarget remain separate mandatory fail-closed gates.
+//! D=8 has explicit opt-in entry points; no wire-selected algorithm or fallback.
 
-use pulsedag_core::{
-    block_envelope_v3::{validate_dormant_native_v3_monetary_body_preflight, BlockEnvelopeV3},
-    pow_v3::verify_v3_header_pow,
-};
+use pulsedag_core::block_envelope_v3::BlockEnvelopeV3;
+
+use super::native_v3_candidate_staging::CandidateStaging;
 use serde::{Deserialize, Serialize};
 
 use super::direct_getblock_v1::{
@@ -45,6 +45,44 @@ pub fn validate_native_v3_getblock_candidate_response(
     expected_chain_id: &str,
     authenticated_requester: &str,
     authenticated_responder: &str,
+) -> Result<(), DirectGetBlockWireError> {
+    validate_with_staging(
+        response,
+        request,
+        expected_chain_id,
+        authenticated_requester,
+        authenticated_responder,
+        &CandidateStaging::Historical,
+    )
+}
+
+/// Opt-in D=8 staging, bound to locally authenticated startup identity.
+/// No expected-target, signature/UTXO, monetary admission or production authority.
+#[cfg(feature = "pulsehash-study")]
+pub fn validate_native_v3_getblock_d8_candidate_response(
+    response: &NativeV3GetBlockCandidateResponse,
+    request: &DirectGetBlockRequestV1,
+    startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+) -> Result<(), DirectGetBlockWireError> {
+    validate_with_staging(
+        response,
+        request,
+        startup.binding().chain_id(),
+        authenticated_requester,
+        authenticated_responder,
+        &CandidateStaging::authenticated_d8(startup),
+    )
+}
+
+fn validate_with_staging(
+    response: &NativeV3GetBlockCandidateResponse,
+    request: &DirectGetBlockRequestV1,
+    expected_chain_id: &str,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+    staging: &CandidateStaging,
 ) -> Result<(), DirectGetBlockWireError> {
     // The request MUST already have an authenticated transport peer binding.
     // This revalidation prevents a caller-provided request JSON from granting
@@ -84,11 +122,7 @@ pub fn validate_native_v3_getblock_candidate_response(
                 "genesis or unsealed state root is not a GetBlock candidate",
             ));
         }
-        validate_dormant_native_v3_monetary_body_preflight(block, expected_chain_id).map_err(
-            |_| DirectGetBlockWireError::Invalid("native-v3 reward/body/header commitment invalid"),
-        )?;
-        verify_v3_header_pow(&block.header, expected_chain_id)
-            .map_err(|_| DirectGetBlockWireError::Invalid("native-v3 KHeavyHash PoW invalid"))?;
+        staging.validate(block, expected_chain_id)?;
     }
     Ok(())
 }
@@ -99,6 +133,44 @@ pub fn decode_native_v3_getblock_candidate_response(
     expected_chain_id: &str,
     authenticated_requester: &str,
     authenticated_responder: &str,
+) -> Result<NativeV3GetBlockCandidateResponse, DirectGetBlockWireError> {
+    decode_with_staging(
+        bytes,
+        request,
+        expected_chain_id,
+        authenticated_requester,
+        authenticated_responder,
+        &CandidateStaging::Historical,
+    )
+}
+
+/// Opt-in D=8 staging, bound to locally authenticated startup identity.
+/// No expected-target, signature/UTXO, monetary admission or production authority.
+#[cfg(feature = "pulsehash-study")]
+pub fn decode_native_v3_getblock_d8_candidate_response(
+    bytes: &[u8],
+    request: &DirectGetBlockRequestV1,
+    startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+) -> Result<NativeV3GetBlockCandidateResponse, DirectGetBlockWireError> {
+    decode_with_staging(
+        bytes,
+        request,
+        startup.binding().chain_id(),
+        authenticated_requester,
+        authenticated_responder,
+        &CandidateStaging::authenticated_d8(startup),
+    )
+}
+
+pub(super) fn decode_with_staging(
+    bytes: &[u8],
+    request: &DirectGetBlockRequestV1,
+    expected_chain_id: &str,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+    staging: &CandidateStaging,
 ) -> Result<NativeV3GetBlockCandidateResponse, DirectGetBlockWireError> {
     if bytes.is_empty() || bytes.len() > NATIVE_V3_GETBLOCK_CANDIDATE_MAX_BYTES {
         return Err(DirectGetBlockWireError::TooLarge);
@@ -116,12 +188,13 @@ pub fn decode_native_v3_getblock_candidate_response(
             "unknown or noncanonical nested native-v3 fields",
         ));
     }
-    validate_native_v3_getblock_candidate_response(
+    validate_with_staging(
         &decoded,
         request,
         expected_chain_id,
         authenticated_requester,
         authenticated_responder,
+        staging,
     )?;
     Ok(decoded)
 }
@@ -133,12 +206,51 @@ pub fn encode_native_v3_getblock_candidate_response(
     authenticated_requester: &str,
     authenticated_responder: &str,
 ) -> Result<Vec<u8>, DirectGetBlockWireError> {
-    validate_native_v3_getblock_candidate_response(
+    encode_with_staging(
         response,
         request,
         expected_chain_id,
         authenticated_requester,
         authenticated_responder,
+        &CandidateStaging::Historical,
+    )
+}
+
+/// Opt-in D=8 staging, bound to locally authenticated startup identity.
+/// No expected-target, signature/UTXO, monetary admission or production authority.
+#[cfg(feature = "pulsehash-study")]
+pub fn encode_native_v3_getblock_d8_candidate_response(
+    response: &NativeV3GetBlockCandidateResponse,
+    request: &DirectGetBlockRequestV1,
+    startup: &pulsedag_core::pulsehash_startup_study::AuthenticatedD8Startup<'_>,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+) -> Result<Vec<u8>, DirectGetBlockWireError> {
+    encode_with_staging(
+        response,
+        request,
+        startup.binding().chain_id(),
+        authenticated_requester,
+        authenticated_responder,
+        &CandidateStaging::authenticated_d8(startup),
+    )
+}
+
+fn encode_with_staging(
+    response: &NativeV3GetBlockCandidateResponse,
+    request: &DirectGetBlockRequestV1,
+    expected_chain_id: &str,
+    authenticated_requester: &str,
+    authenticated_responder: &str,
+    staging: &CandidateStaging,
+) -> Result<Vec<u8>, DirectGetBlockWireError> {
+    validate_with_staging(
+        response,
+        request,
+        expected_chain_id,
+        authenticated_requester,
+        authenticated_responder,
+        staging,
     )?;
     let bytes = serde_json::to_vec(response).map_err(|_| DirectGetBlockWireError::InvalidJson)?;
     if bytes.len() > NATIVE_V3_GETBLOCK_CANDIDATE_MAX_BYTES {

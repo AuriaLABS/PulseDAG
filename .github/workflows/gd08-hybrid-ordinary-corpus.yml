@@ -5,6 +5,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "crates/pulsedag-core/**"
+      - "crates/pulsedag-p2p/src/messages.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_pulsehash_d8_preflight.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
@@ -19,6 +21,8 @@ on:
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
       - "crates/pulsedag-core/**"
+      - "crates/pulsedag-p2p/src/messages.rs"
+      - "crates/pulsedag-p2p/src/messages/native_v3_pulsehash_d8_preflight.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback.rs"
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
@@ -37,6 +41,7 @@ jobs:
       PULSEDAG_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       # Absolute: cargo runs unit tests from the crate directory.
       PULSEDAG_GD08_HYBRID_EXPORT: ${{ github.workspace }}/ci-evidence/gd08-hybrid/export.json
+      PULSEDAG_GD08_REPEATED_EXPORT: ${{ github.workspace }}/ci-evidence/gd08-hybrid/repeated-export.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,7 +69,13 @@ jobs:
           journal=crates/pulsedag-storage/src/pulsehash_history_disk/maturity
           test "$(tail -n2 "$journal.rs" | head -n1)" = '#[cfg(test)]'
           exchange=crates/pulsedag-core/src/native_ghostdag_policy_candidate_v3/pow_pulsehash_v1_fork_study/mixed/rocksdb.rs
-          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$worker/local.rs $race $maturity crates/pulsedag-core/src/lib.rs $exchange $journal.rs $journal/tests.rs"
+          # Only the gated P2P preflight may import the bounded projection.
+          messages=crates/pulsedag-p2p/src/messages
+          preflight=$messages/native_v3_pulsehash_d8_preflight.rs
+          test "$(grep -B1 -Fx 'pub mod native_v3_pulsehash_d8_preflight;' "$messages.rs")" = $'#[cfg(feature = "pulsehash-study")]\npub mod native_v3_pulsehash_d8_preflight;'
+          test "$(grep -F native_gd08_hybrid_ordinary_trial_v3 "$preflight")" = '    native_gd08_hybrid_ordinary_trial_v3::{'
+          test "$(grep -F inspect_pulsehash_d8_from_genesis "$preflight")" = $'        pulsehash::{inspect_pulsehash_d8_from_genesis, Projection},\n    let projection = inspect_pulsehash_d8_from_genesis('
+          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$worker/local.rs $race $maturity crates/pulsedag-core/src/gd08_ledger_v3.rs crates/pulsedag-core/src/lib.rs $exchange $preflight $journal.rs $journal/tests.rs"
           test "$(git grep -l inspect_dormant_native_gd08_hybrid_ordinary_trial -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
       - name: Rust corpus, negatives and export
         run: |
@@ -72,8 +83,9 @@ jobs:
           mkdir -p ci-evidence/gd08-hybrid
           cargo fmt --all -- --check
           cargo test --locked -p pulsedag-core --lib native_gd08_hybrid_ordinary_trial_v3:: -- --test-threads=1 2>&1 | tee ci-evidence/gd08-hybrid/rust-tests.txt
-          grep -Fq 'test result: ok. 6 passed; 0 failed' ci-evidence/gd08-hybrid/rust-tests.txt
+          grep -Fq 'test result: ok. 8 passed; 0 failed' ci-evidence/gd08-hybrid/rust-tests.txt
           test -s "$PULSEDAG_GD08_HYBRID_EXPORT"
+          test -s "$PULSEDAG_GD08_REPEATED_EXPORT"
           cargo clippy --locked -p pulsedag-core --lib --tests -- -D warnings
       - name: Independent Python oracle, normal and optimized
         run: |
@@ -85,6 +97,8 @@ jobs:
           python3 "$oracle" "$PULSEDAG_GD08_HYBRID_EXPORT" > ci-evidence/gd08-hybrid/oracle.json
           python3 -O "$oracle" "$PULSEDAG_GD08_HYBRID_EXPORT" > ci-evidence/gd08-hybrid/oracle-optimized.json
           cmp ci-evidence/gd08-hybrid/oracle.json ci-evidence/gd08-hybrid/oracle-optimized.json
+          python3 "$oracle" "$PULSEDAG_GD08_REPEATED_EXPORT" > ci-evidence/gd08-hybrid/repeated-oracle.json
+          python3 -O "$oracle" "$PULSEDAG_GD08_REPEATED_EXPORT" | cmp - ci-evidence/gd08-hybrid/repeated-oracle.json
           python3 "$check" "$PULSEDAG_GD08_HYBRID_EXPORT" --source-sha "$PULSEDAG_SOURCE_SHA" | tee ci-evidence/gd08-hybrid/check.txt
           python3 -O "$check" "$PULSEDAG_GD08_HYBRID_EXPORT" --source-sha "$PULSEDAG_SOURCE_SHA" | tee -a ci-evidence/gd08-hybrid/check.txt
           sha256sum ci-evidence/gd08-hybrid/* | tee ci-evidence/gd08-hybrid/SHA256SUMS

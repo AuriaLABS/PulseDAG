@@ -24,7 +24,7 @@ use tokio::sync::Notify;
 
 use super::{
     bytes32, dormant_native_genesis_envelope_v3_ns, fs, json, loopback, BTreeMap, BlockEnvelopeV3,
-    ChainBindingV3, DormantGd08OrdinaryHypothesisV3, Path, Value,
+    ChainBindingV3, DormantGd08OrdinaryHypothesisV3, FixtureIdentity, Path, Value,
 };
 
 #[derive(Deserialize)]
@@ -100,7 +100,8 @@ async fn serve_and_recover() {
     };
     let bytes = fs::read("exchange.json").unwrap();
     let blocks: Vec<BlockEnvelopeV3> = serde_json::from_slice(&bytes).unwrap();
-    let (fixture, join, count) = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
+    let profile = std::env::var("PULSEDAG_D8_PROFILE").unwrap();
+    let (fixture, join, count) = match profile.as_str() {
         "k3" => (
             include_str!("../../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
             5,
@@ -123,6 +124,16 @@ async fn serve_and_recover() {
     static BINDING: OnceLock<ChainBindingV3> = OnceLock::new();
     let hash = bytes32(&genesis.hash);
     let binding = BINDING.get_or_init(|| ChainBindingV3::new(chain, hash).unwrap());
+    // K=3 shares the independently pinned matrix/Q64/D=8 config with the
+    // atomic corpus. K=32 commits its distinct eligible-prefix config.
+    let config = match profile.as_str() {
+        "k3" => bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
+        "k32" => bytes32(pins["config"].as_str().unwrap()),
+        _ => unreachable!("profile checked above"),
+    };
+    static IDENTITY: OnceLock<FixtureIdentity> = OnceLock::new();
+    let identity =
+        IDENTITY.get_or_init(|| FixtureIdentity::from_binding((*binding).clone(), config, ns));
     let mut fork = BTreeMap::from([(genesis.hash.clone(), genesis)]);
     for block in &prefix[..=join] {
         assert!(fork.insert(block.hash.clone(), block.clone()).is_none());
@@ -168,10 +179,56 @@ async fn serve_and_recover() {
             },
         )])
     };
+    // Even a valid local signature for another D8 chain must not authorize
+    // reading this work or committing a nonce to the replay journal.
+    let foreign_chain = "ab".repeat(32);
+    let foreign_genesis = dormant_native_genesis_envelope_v3_ns(&foreign_chain, ns).unwrap();
+    let foreign = FixtureIdentity::from_binding(
+        ChainBindingV3::new(foreign_chain, bytes32(&foreign_genesis.hash)).unwrap(),
+        config,
+        ns,
+    );
+    let wrong = foreign.authenticated();
+    let reset_ns = ns + 1;
+    let reset_genesis = dormant_native_genesis_envelope_v3_ns(chain, reset_ns).unwrap();
+    let reset = FixtureIdentity::from_binding(
+        ChainBindingV3::new(chain, bytes32(&reset_genesis.hash)).unwrap(),
+        config,
+        reset_ns,
+    );
+    let current = journal.accepted_base().unwrap();
+    let proposal = &proposals[&current.boundary().score];
+    assert_eq!(
+        journal
+            .authenticated_accepted_base(&identity.authenticated())
+            .unwrap(),
+        current
+    );
+    assert!(journal.authenticated_accepted_base(&wrong).is_err());
+    assert!(journal
+        .authenticated_accepted_base(&reset.authenticated())
+        .is_err());
+    assert!(journal
+        .build_authenticated_job(&wrong, proposal.timestamp_ns, proposal.transactions.clone())
+        .is_err());
+    let job = journal
+        .build_authenticated_job(
+            &identity.authenticated(),
+            proposal.timestamp_ns,
+            proposal.transactions.clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        journal.submit_authenticated_nonce(&wrong, &job, job.id(), 0),
+        Err(PulseHashNonceError::Unavailable(
+            "maturity startup identity differs from audited replay".to_owned()
+        ))
+    );
+    assert_eq!(journal.accepted_base().unwrap(), current);
     println!("D8_BASE {}", json!(journal.commitments().unwrap()));
     let finished = Arc::new(Notify::new());
     let work = Arc::new(Work {
-        rpc: PulseHashMaturityRpc::new(journal),
+        rpc: PulseHashMaturityRpc::new(journal, identity.authenticated()).unwrap(),
         proposals,
         issued: AtomicUsize::new(0),
         accepted: Mutex::new(Vec::new()),
