@@ -7,6 +7,21 @@ on:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/offline_genesis_1049.json
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_identity_study.py
+      - scripts/pulsehash_v1_1_oracle.py
+      - crates/pulsedag-core/tests/offline_genesis_1049.rs
+      - crates/pulsedag-core/src/genesis_v3.rs
+      - crates/pulsedag-core/src/header_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/monetary_v3.rs
+      - crates/pulsedag-core/src/protocol.rs
+      - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pulsehash_startup_study.rs
+      - crates/pulsedag-core/src/retarget.rs
+      - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3_bin.rs
       - docs/fixtures/pulsehash_v1_1_study_spec.txt
       - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py
@@ -24,6 +39,21 @@ on:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/offline_genesis_1049.json
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_identity_study.py
+      - scripts/pulsehash_v1_1_oracle.py
+      - crates/pulsedag-core/tests/offline_genesis_1049.rs
+      - crates/pulsedag-core/src/genesis_v3.rs
+      - crates/pulsedag-core/src/header_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/monetary_v3.rs
+      - crates/pulsedag-core/src/protocol.rs
+      - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pulsehash_startup_study.rs
+      - crates/pulsedag-core/src/retarget.rs
+      - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3_bin.rs
       - docs/fixtures/pulsehash_v1_1_study_spec.txt
       - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py
@@ -67,6 +97,7 @@ jobs:
             scripts/native_v3_checkpoint_external_anchor_trial.py \
             scripts/tests/test_native_v3_checkpoint_external_anchor_trial.py
           python3 -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_identity_shape_gate.py'
+          python3 -O -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_identity_shape_gate.py'
           python3 -m unittest discover -v -s scripts/tests -p 'test_native_v3_checkpoint_external_anchor_trial.py'
           python3 -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
           python3 -O -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
@@ -88,3 +119,14 @@ jobs:
           grep -Fq 'PULSEDAG_CONTRACTS_ENABLED=false' configs/public-testnet/node.env.template
           grep -Fq 'PULSEDAG_PROTOCOL_CONSENSUS_MODE=ghostdag_v1' configs/public-testnet/node.env.template
           grep -Fq '"monetary_v3").is_err()' apps/pulsedagd/src/startup_protocol.rs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - name: Reproduce the offline genesis and unsigned D8 pin with the native constructor
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --features pulsehash-study \
+            --test offline_genesis_1049 2>&1 | tee "$RUNNER_TEMP/offline-genesis.log"
+          grep -Fq 'test offline_genesis_and_unsigned_d8_pin_match_python ... ok' "$RUNNER_TEMP/offline-genesis.log"
