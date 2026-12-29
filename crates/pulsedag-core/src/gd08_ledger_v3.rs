@@ -162,18 +162,13 @@ impl<'a> Gd08LedgerV3<'a> {
         &self.live
     }
 
-    /// Whether a block of this order already carries `txid`, settled or not. No
-    /// descendant may carry it again (rule 2).
-    pub fn contains_transaction(&self, txid: &str) -> bool {
-        self.provenance.contains(txid)
-    }
-
     /// The body of a block whose whole past is this order: `claim` and then every
     /// candidate that would settle in it and still fits, in the given order.
     ///
     /// Signatures and stable identities are not checked here: a candidate must have
     /// been authorized before, against any state. Everything that can change with the
     /// state is checked, so a stale candidate is left out instead of spoiling the block.
+    /// Live inputs also mean that no block of this order settled the candidate before.
     pub fn compose_body(
         &self,
         claim: Transaction,
@@ -187,10 +182,7 @@ impl<'a> Gd08LedgerV3<'a> {
                 continue;
             };
             let inputs: BTreeSet<_> = tx.inputs.iter().map(|i| &i.previous_output).collect();
-            if inputs.len() != tx.inputs.len()
-                || !spent.is_disjoint(&inputs)
-                || self.contains_transaction(&tx.txid)
-                || !self.conserves(tx)
+            if inputs.len() != tx.inputs.len() || !spent.is_disjoint(&inputs) || !self.conserves(tx)
             {
                 continue;
             }
@@ -259,15 +251,18 @@ impl<'a> Gd08LedgerV3<'a> {
         for spend in body.spends() {
             let txid = spend.transaction().txid.clone();
             if !eligible {
+                self.provenance.record_skipped(&txid);
                 position.skipped.push((txid, Gd08SkipV3::RedPolicy));
                 continue;
             }
             match spend.apply(&mut self.live, envelope.header.height)? {
                 SpendApplicationV3::UnavailableInput => {
+                    self.provenance.record_skipped(&txid);
                     position.skipped.push((txid, Gd08SkipV3::UnavailableInput));
                 }
                 SpendApplicationV3::Applied { fee } => {
                     position.fees = add(position.fees, fee)?;
+                    self.provenance.record_settled(&txid);
                     position.accepted.push(txid);
                 }
             }

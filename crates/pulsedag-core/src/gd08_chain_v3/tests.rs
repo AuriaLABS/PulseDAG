@@ -449,10 +449,9 @@ fn composed_blocks_carry_exactly_the_spends_that_settle() {
     );
 }
 
-/// Rule 2 forbids repeating an identity of the block's own past, settled or not. A spend
-/// that a red block carried first can therefore never settle on that chain.
+/// A late block cannot void the spends it carries: they settle in a later block.
 #[test]
-fn a_spend_carried_by_a_red_block_needs_a_new_identity() {
+fn a_spend_carried_by_a_red_block_settles_later() {
     let (genesis, binding, profile) = setup();
     let (alice, bob) = (key(0x21), key(0x42));
     let mut chain = open(&binding, &profile, &genesis);
@@ -476,35 +475,33 @@ fn a_spend_carried_by_a_red_block_needs_a_new_identity() {
     chain.accept(&join).unwrap();
     assert_eq!(chain.tip, join.hash);
 
-    // The coin is untouched, but the identity is used up.
-    let ledger = chain.ledger().unwrap();
-    assert!(ledger.live().contains_key(&coin.outpoint));
-    assert!(ledger.contains_transaction(&first.txid));
-    let time = join.header.timestamp_ns + 1;
-    let claim =
-        |height| build_dormant_hybrid_reward_claim_v3(&alice.address, height, &binding).unwrap();
-    let height = join.header.height + 1;
+    assert!(chain.ledger().unwrap().live().contains_key(&coin.outpoint));
+    let compose = |chain: &mut Gd08ChainV3<'_>, tip: &BlockEnvelopeV3| {
+        let height = tip.header.height + 1;
+        let claim = build_dormant_hybrid_reward_claim_v3(&alice.address, height, &binding).unwrap();
+        let time = tip.header.timestamp_ns + 1;
+        let parents = vec![tip.hash.clone()];
+        chain.compose(parents, time, claim, std::slice::from_ref(&first))
+    };
+    let next = compose(&mut chain, &join).unwrap();
+    assert_eq!(next.transactions[1].txid, first.txid);
+    let next = seal(&profile, next);
+    chain.accept(&next).unwrap();
+    assert!(!chain.ledger().unwrap().live().contains_key(&coin.outpoint));
+    // Settled once, never again.
+    assert_eq!(compose(&mut chain, &next).unwrap().transactions.len(), 1);
+    let time = next.header.timestamp_ns + 1;
+    let mut body = next.transactions.clone();
+    body[0] =
+        build_dormant_hybrid_reward_claim_v3(&alice.address, next.header.height + 1, &binding)
+            .unwrap();
     rejected(
-        chain.draft(
-            vec![join.hash.clone()],
-            time,
-            vec![claim(height), first.clone()],
-        ),
+        chain.draft(vec![next.hash.clone()], time, body),
         "duplicate transaction identity",
     );
-    let again = spend_for(&coin, &alice, 2, &binding, &binding);
-    let next = chain
-        .compose(
-            vec![join.hash.clone()],
-            time,
-            claim(height),
-            &[first, again.clone()],
-        )
-        .unwrap();
-    assert_eq!(next.transactions.len(), 2);
-    assert_eq!(next.transactions[1].txid, again.txid);
-    chain.accept(&seal(&profile, next)).unwrap();
-    assert!(!chain.ledger().unwrap().live().contains_key(&coin.outpoint));
+    let mut ids: Vec<_> = chain.bodies.keys().cloned().collect();
+    ids.sort_by_key(|id| chain.bodies[id].header.height);
+    check_against_replay(&chain, &ids);
 }
 
 #[test]

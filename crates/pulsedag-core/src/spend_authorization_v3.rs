@@ -254,6 +254,9 @@ pub struct SpendProvenanceV3<'a> {
     opening_txids: BTreeSet<String>,
     /// Blocks carrying each spend seen so far.
     occurrences: BTreeMap<String, Vec<String>>,
+    /// Spends that this order carries but has not settled. A descendant may carry them
+    /// again; every other identity of its past is used up.
+    unsettled: BTreeSet<String>,
 }
 
 impl<'a> SpendProvenanceV3<'a> {
@@ -275,6 +278,7 @@ impl<'a> SpendProvenanceV3<'a> {
             unpaid_claims: BTreeMap::new(),
             opening_txids,
             occurrences: BTreeMap::new(),
+            unsettled: BTreeSet::new(),
         })
     }
 
@@ -288,9 +292,35 @@ impl<'a> SpendProvenanceV3<'a> {
             })
     }
 
-    /// Whether any block of this order carries `txid`, settled or not.
-    pub(crate) fn contains(&self, txid: &str) -> bool {
-        self.opening_txids.contains(txid) || self.occurrences.contains_key(txid)
+    /// Whether a block at `at` may not carry `txid` because its past already settled it.
+    /// A merged block answered that in its own view, where other spends may have settled.
+    fn used_up(&self, txid: &str, at: SpendPositionV3<'_>, merged: bool) -> bool {
+        let in_body = || {
+            self.occurrences
+                .get(txid)
+                .is_some_and(|blocks| blocks.iter().any(|block| block == at.block))
+        };
+        self.opening_txids.contains(txid)
+            || in_body()
+            || !merged && !self.unsettled.contains(txid) && self.visible(txid, at)
+    }
+
+    /// The accounting of this order settled an authorized spend.
+    pub(crate) fn record_settled(&mut self, txid: &str) {
+        self.unsettled.remove(txid);
+    }
+
+    /// The accounting of this order skipped an authorized spend. Without this call it
+    /// counts as settled, which refuses every later repetition.
+    pub(crate) fn record_skipped(&mut self, txid: &str) {
+        // A skipped repetition says nothing about the occurrences before it.
+        if self
+            .occurrences
+            .get(txid)
+            .is_some_and(|blocks| blocks.len() == 1)
+        {
+            self.unsettled.insert(txid.to_owned());
+        }
     }
 
     /// Authorize the next spend of the order and record its outputs. On error the
@@ -315,7 +345,7 @@ impl<'a> SpendProvenanceV3<'a> {
     where
         'a: 't,
     {
-        if self.visible(&tx.txid, at) {
+        if self.used_up(&tx.txid, at, merged) {
             return Err(reject("duplicate transaction identity"));
         }
         if tx.inputs.iter().any(|input| {

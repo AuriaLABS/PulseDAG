@@ -23,7 +23,7 @@ fn admit(
     chain: &Gd08ChainV3<'_>,
     tx: &Transaction,
     budget: &mut AttemptedAuthorizationBudgetV3,
-) -> Result<DormantHybridMempoolAdmissionV3, Gd08MempoolRejectV3> {
+) -> Result<DormantHybridMempoolAdmissionV3, DormantHybridMempoolRejectV3> {
     let state = chain.index().len() as u64;
     pool.admit(state, chain.ledger().unwrap(), &wire(tx), budget)
 }
@@ -60,9 +60,7 @@ fn the_pool_follows_the_selected_tip() {
 
     assert!(matches!(
         admit(&mut pool, &chain, &tamper(&low, true), &mut left),
-        Err(Gd08MempoolRejectV3::Pool(
-            DormantHybridMempoolRejectV3::Invalid(_)
-        ))
+        Err(DormantHybridMempoolRejectV3::Invalid(_))
     ));
     for tx in [&low, &high, &middle] {
         admit(&mut pool, &chain, tx, &mut left).unwrap();
@@ -82,18 +80,14 @@ fn the_pool_follows_the_selected_tip() {
     chain.accept(&block).unwrap();
     assert_eq!(offered(&mut pool, &chain), std::slice::from_ref(&low.txid));
 
-    // An identity of the chain is refused before any signature is checked.
-    let before = left.remaining();
-    assert_eq!(
+    assert!(matches!(
         admit(&mut pool, &chain, &high, &mut left),
-        Err(Gd08MempoolRejectV3::AlreadyInChain)
-    );
-    assert_eq!(left.remaining(), before);
+        Err(DormantHybridMempoolRejectV3::Invalid(_))
+    ));
 }
 
-/// Otherwise the dead entry would also block its owner's replacement as a conflict.
 #[test]
-fn a_spend_carried_by_a_red_block_leaves_the_pool() {
+fn a_spend_carried_by_a_red_block_is_offered_again() {
     let (genesis, binding, profile) = setup();
     let (alice, bob) = (key(0x21), key(0x42));
     let mut chain = open(&binding, &profile, &genesis);
@@ -121,7 +115,5 @@ fn a_spend_carried_by_a_red_block_leaves_the_pool() {
     chain.accept(&join).unwrap();
     assert!(chain.ledger().unwrap().live().contains_key(&coin.outpoint));
 
-    assert!(offered(&mut pool, &chain).is_empty());
-    admit(&mut pool, &chain, &spend(2), &mut left).unwrap();
-    assert_eq!(offered(&mut pool, &chain), [spend(2).txid]);
+    assert_eq!(offered(&mut pool, &chain), [spend(1).txid]);
 }

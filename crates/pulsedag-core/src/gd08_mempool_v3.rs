@@ -4,9 +4,9 @@
 //! live set of the selected tip whenever that state changes, and hands out candidates
 //! for [`Gd08LedgerV3::compose_body`], best fee rate first.
 //!
-//! A spend that any block of the selected order already carries leaves the pool even if
-//! it did not settle there: GD-08 rule 2 lets no descendant carry the same identity
-//! again. Its owner has to sign a new transaction.
+//! The live set decides alone. A spend that settled, or lost its coin, no longer has its
+//! inputs and leaves the pool. One that a block carried without settling it, for example
+//! a red block, keeps them and is offered again.
 //!
 //! The caller owes the state number, the authorization budget and any relay.
 
@@ -16,8 +16,7 @@ use crate::{
         AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3,
         DormantHybridMempoolLimitsV3, DormantHybridMempoolRejectV3, DormantHybridMempoolV3,
     },
-    tx_v3::{compute_txid_v3, ChainBindingV3},
-    tx_v3_bin::decode_transaction_v3_bin,
+    tx_v3::ChainBindingV3,
     types::Transaction,
 };
 
@@ -31,30 +30,15 @@ const LIMITS: DormantHybridMempoolLimitsV3 = DormantHybridMempoolLimitsV3 {
 /// candidates may conflict with the blocks it merges.
 const MAX_CANDIDATES: usize = 512;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Gd08MempoolRejectV3 {
-    /// The selected order already carries this identity, settled or not.
-    AlreadyInChain,
-    Pool(DormantHybridMempoolRejectV3),
-}
-
-impl From<DormantHybridMempoolRejectV3> for Gd08MempoolRejectV3 {
-    fn from(reason: DormantHybridMempoolRejectV3) -> Self {
-        Self::Pool(reason)
-    }
-}
-
 pub struct Gd08MempoolV3 {
-    binding: ChainBindingV3,
     pool: DormantHybridMempoolV3,
     /// Admissions so far. It tells whether new candidates may exist.
     admitted: u64,
 }
 
 impl Gd08MempoolV3 {
-    pub fn new(binding: &ChainBindingV3) -> Result<Self, Gd08MempoolRejectV3> {
+    pub fn new(binding: &ChainBindingV3) -> Result<Self, DormantHybridMempoolRejectV3> {
         Ok(Self {
-            binding: binding.clone(),
             pool: DormantHybridMempoolV3::new(binding.clone(), LIMITS, 0)?,
             admitted: 0,
         })
@@ -80,14 +64,8 @@ impl Gd08MempoolV3 {
         ledger: &Gd08LedgerV3<'_>,
         wire: &[u8],
         budget: &mut AttemptedAuthorizationBudgetV3,
-    ) -> Result<DormantHybridMempoolAdmissionV3, Gd08MempoolRejectV3> {
+    ) -> Result<DormantHybridMempoolAdmissionV3, DormantHybridMempoolRejectV3> {
         self.follow(state, ledger);
-        let decode = |error| DormantHybridMempoolRejectV3::Decode(format!("{error}"));
-        let tx = decode_transaction_v3_bin(wire).map_err(decode)?;
-        let txid = compute_txid_v3(&tx, &self.binding).map_err(decode)?;
-        if ledger.contains_transaction(&txid) {
-            return Err(Gd08MempoolRejectV3::AlreadyInChain);
-        }
         let admission = self.pool.admit_wire(wire, state, ledger.live(), budget)?;
         self.admitted += 1;
         Ok(admission)
@@ -98,7 +76,7 @@ impl Gd08MempoolV3 {
         &mut self,
         state: u64,
         ledger: &Gd08LedgerV3<'_>,
-    ) -> Result<Vec<Transaction>, Gd08MempoolRejectV3> {
+    ) -> Result<Vec<Transaction>, DormantHybridMempoolRejectV3> {
         self.follow(state, ledger);
         let ranked = self.pool.by_fee_rate(state)?;
         Ok(ranked.into_iter().take(MAX_CANDIDATES).cloned().collect())
@@ -107,8 +85,6 @@ impl Gd08MempoolV3 {
     fn follow(&mut self, state: u64, ledger: &Gd08LedgerV3<'_>) {
         if self.pool.epoch() != state {
             self.pool.revalidate(state, ledger.live());
-            self.pool
-                .retain_txids(|txid| !ledger.contains_transaction(txid));
         }
     }
 }

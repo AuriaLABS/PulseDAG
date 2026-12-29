@@ -19,9 +19,12 @@ use std::{
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
-    gd08_mempool_v3::{Gd08MempoolRejectV3, Gd08MempoolV3},
+    gd08_mempool_v3::Gd08MempoolV3,
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
-    hybrid_mempool_v3::{AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3},
+    hybrid_mempool_v3::{
+        AttemptedAuthorizationBudgetV3, DormantHybridMempoolAdmissionV3,
+        DormantHybridMempoolRejectV3,
+    },
     pow_v3::pulsehash_cpu_study::CpuProfile,
     types::Transaction,
 };
@@ -71,7 +74,7 @@ impl From<Gd08JournalError> for Gd08WorkError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gd08AdmissionError {
-    Refused(Gd08MempoolRejectV3),
+    Refused(DormantHybridMempoolRejectV3),
     Unavailable(Gd08WorkError),
 }
 

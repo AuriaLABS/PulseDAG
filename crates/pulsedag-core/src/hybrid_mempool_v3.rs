@@ -259,20 +259,6 @@ impl DormantHybridMempoolV3 {
         Ok(held.into_iter().map(|entry| &entry.tx).collect())
     }
 
-    /// Drop every held transaction whose stable txid `keep` refuses.
-    #[cfg(any(test, feature = "pulsehash-study"))]
-    pub(crate) fn retain_txids(&mut self, keep: impl Fn(&str) -> bool) {
-        let dropped: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|id| !keep(id))
-            .cloned()
-            .collect();
-        for txid in dropped {
-            self.remove_entry(&txid);
-        }
-    }
-
     /// wtxid of the held witness for a stable txid (diagnostic).
     pub fn held_wtxid(&self, txid: &str) -> Option<&str> {
         self.entries.get(txid).map(|entry| entry.wtxid.as_str())
