@@ -139,7 +139,10 @@ fn branches_merges_and_reorganizations_survive_reopening() {
     assert_eq!(journal.accepted_since(8, 9).unwrap(), (7, vec![]));
     let unknown = "ab".repeat(32);
     let asked = vec![unknown.clone(), order[6].clone(), genesis.hash.clone()];
-    assert_eq!(journal.missing(asked).unwrap(), [unknown.clone()]);
+    assert_eq!(
+        journal.missing(asked).unwrap(),
+        std::slice::from_ref(&unknown)
+    );
     assert_eq!(journal.body(&order[3]).unwrap().unwrap().hash, a2.hash);
     assert!(journal.body(&unknown).unwrap().is_none());
     let (a4, _) = go(&journal, &[&a3], 1);
