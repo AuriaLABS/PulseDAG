@@ -223,6 +223,95 @@ fn red_blocks_are_checked_but_never_settle() {
     }
 }
 
+/// Rule 2: only a spend that settled in a block's own past may not be carried again.
+#[test]
+fn an_unsettled_spend_may_be_carried_again_until_it_settles() {
+    let (_, binding) = genesis();
+    let (alice, bob) = (key(0x21), key(0x42));
+    let line = line(&binding, &alice, 4);
+    let past: Vec<_> = line.blocks.iter().collect();
+    let base = &line.ledgers[4];
+    let coin = reward_of(&line.blocks[1], issue(1));
+    let spend = spend_for(&coin, &alice, 1, &binding, &binding);
+    let carry = |parents: &[&BlockEnvelopeV3], salt| {
+        block(&binding, parents, &alice, salt, vec![spend.clone()])
+    };
+    let late = block(&binding, &[past[4]], &bob, 1, vec![spend.clone()]);
+    let again = carry(&[&late], 0);
+    let once_more = carry(&[&again], 0);
+    let seen = |extra: &[&BlockEnvelopeV3]| {
+        let mut all: Vec<BlockEnvelopeV3> = line.blocks.clone();
+        all.extend(extra.iter().map(|block| (*block).clone()));
+        all
+    };
+    let put = |ledger: &Gd08LedgerV3<'_>, next: &BlockEnvelopeV3, role, extra: &[&_]| {
+        let all = seen(extra);
+        let all: Vec<_> = all.iter().collect();
+        place(ledger, next, role, &all).map(|(ledger, position)| (ledger.totals(), position))
+    };
+
+    // Red first: the repetition settles, and only then is the identity used up.
+    let (red, _) = place(base, &late, MergeRed, &past).unwrap();
+    let (totals, position) = put(&red, &again, Selected, &[&late]).unwrap();
+    assert_eq!(position.accepted, std::slice::from_ref(&spend.txid));
+    assert_eq!(totals.fees, 1);
+    let all = seen(&[&late]);
+    let (settled, _) = place(&red, &again, Selected, &all.iter().collect::<Vec<_>>()).unwrap();
+    rejected(
+        put(&settled, &once_more, Selected, &[&late, &again]),
+        "duplicate transaction identity",
+    );
+
+    // Another order colors `late` blue. `again` was valid in its own view, so it stays
+    // mergeable: its copy is skipped, and the skip does not free the identity.
+    let (blue, position) = place(base, &late, MergeBlue, &past).unwrap();
+    assert_eq!(position.accepted, std::slice::from_ref(&spend.txid));
+    rejected(
+        put(&blue, &again, Selected, &[&late]),
+        "duplicate transaction identity",
+    );
+    for role in [MergeBlue, MergeRed] {
+        let all = seen(&[&late]);
+        let (merged, position) =
+            place(&blue, &again, role, &all.iter().collect::<Vec<_>>()).unwrap();
+        assert!(position.accepted.is_empty());
+        assert_eq!(position.skipped.len(), 1);
+        assert_eq!(merged.totals().fees, 1);
+        rejected(
+            put(&merged, &once_more, Selected, &[&late, &again]),
+            "duplicate transaction identity",
+        );
+    }
+
+    // An immature coin leaves the identity free as well.
+    let young = reward_of(&line.blocks[4], issue(4));
+    let early = spend_for(&young, &alice, 1, &binding, &binding);
+    let first = block(&binding, &[past[4]], &alice, 0, vec![early.clone()]);
+    let (mut ledger, position) = place(base, &first, Selected, &past).unwrap();
+    assert_eq!(
+        position.skipped,
+        [(early.txid.clone(), Gd08SkipV3::UnavailableInput)]
+    );
+    let mut blocks = seen(&[&first]);
+    for _ in 0..3 {
+        let next = block(&binding, &[blocks.last().unwrap()], &alice, 0, vec![]);
+        ledger = place(&ledger, &next, Selected, &blocks.iter().collect::<Vec<_>>())
+            .unwrap()
+            .0;
+        blocks.push(next);
+    }
+    let next = block(
+        &binding,
+        &[blocks.last().unwrap()],
+        &alice,
+        0,
+        vec![early.clone()],
+    );
+    let (_, position) =
+        place(&ledger, &next, Selected, &blocks.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!(position.accepted, [early.txid]);
+}
+
 /// Reward provenance follows ancestry, like any other output.
 #[test]
 fn a_parallel_blocks_reward_is_unknown_in_every_order() {

@@ -107,6 +107,16 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
             self.reject("chain_id", chain)
         self.reject("signing_domain", "pulsedag:v3:mainnet:draft")
 
+    def test_reject_study_ids_as_draft_network_labels(self) -> None:
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        offline = fixtures / "offline_genesis_1049.json"
+        settlement = fixtures / "pulsehash_v1_1_k32_settlement.json"
+        rehearsal_id = json.loads(offline.read_text(encoding="utf-8"))["effective_id"]
+        settlement_id = json.loads(settlement.read_text(encoding="utf-8"))["chain"]
+        self.assertNotEqual(rehearsal_id, settlement_id)
+        for chain in (rehearsal_id, settlement_id):
+            self.reject("chain_id", chain)
+
     def test_reject_malformed_hashes_and_placeholders(self) -> None:
         for value in ("0" * 64, "AB" * 32, "REPLACE_ME", "ab" * 31, "ff" * 32 + "0"):
             self.reject("genesis_hash", value)

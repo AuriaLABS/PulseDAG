@@ -8,6 +8,7 @@ on:
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
       - docs/fixtures/offline_genesis_1049.json
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
       - scripts/native_v3_header_hash_oracle.py
       - scripts/pulsehash_identity_study.py
       - scripts/pulsehash_v1_1_oracle.py
@@ -18,10 +19,13 @@ on:
       - crates/pulsedag-core/src/monetary_v3.rs
       - crates/pulsedag-core/src/protocol.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pow_v3.rs
       - crates/pulsedag-core/src/pulsehash_startup_study.rs
       - crates/pulsedag-core/src/retarget.rs
       - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
       - crates/pulsedag-core/src/tx_v3_bin.rs
+      - apps/pulsedagd/src/startup_protocol.rs
       - docs/fixtures/pulsehash_v1_1_study_spec.txt
       - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py
@@ -40,6 +44,7 @@ on:
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
       - docs/fixtures/offline_genesis_1049.json
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
       - scripts/native_v3_header_hash_oracle.py
       - scripts/pulsehash_identity_study.py
       - scripts/pulsehash_v1_1_oracle.py
@@ -50,10 +55,13 @@ on:
       - crates/pulsedag-core/src/monetary_v3.rs
       - crates/pulsedag-core/src/protocol.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pow_v3.rs
       - crates/pulsedag-core/src/pulsehash_startup_study.rs
       - crates/pulsedag-core/src/retarget.rs
       - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
       - crates/pulsedag-core/src/tx_v3_bin.rs
+      - apps/pulsedagd/src/startup_protocol.rs
       - docs/fixtures/pulsehash_v1_1_study_spec.txt
       - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py

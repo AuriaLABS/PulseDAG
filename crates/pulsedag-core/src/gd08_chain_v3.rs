@@ -25,6 +25,7 @@ use crate::{
     ghostdag_index_v3::{GhostdagIndexV3, GHOSTDAG_K_V3},
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
+    native_gd08_order_kernel_v3::DormantGd08Role,
     pow_v3::pulsehash_cpu_study::CpuProfile,
     protocol::BLOCK_HEADER_VERSION_V3,
     tx_v3::ChainBindingV3,
@@ -171,40 +172,87 @@ impl<'a> Gd08ChainV3<'a> {
     /// nonce zero; a solved block must still go through [`Self::accept`].
     pub fn draft(
         &mut self,
-        mut parents: Vec<BlockId>,
+        parents: Vec<BlockId>,
         timestamp_ns: u64,
         transactions: Vec<Transaction>,
     ) -> Result<BlockEnvelopeV3, PulseError> {
+        self.build(parents, timestamp_ns, |_| Ok(transactions))
+    }
+
+    /// Like [`Self::draft`], with the candidates that settle after everything these
+    /// parents merge. See [`Gd08LedgerV3::compose_body`].
+    pub fn compose(
+        &mut self,
+        parents: Vec<BlockId>,
+        timestamp_ns: u64,
+        claim: Transaction,
+        candidates: &[Transaction],
+    ) -> Result<BlockEnvelopeV3, PulseError> {
+        self.build(parents, timestamp_ns, |past| {
+            past.compose_body(claim, candidates)
+        })
+    }
+
+    /// `body` receives the ledger after the whole past of the new block.
+    fn build(
+        &mut self,
+        mut parents: Vec<BlockId>,
+        timestamp_ns: u64,
+        body: impl FnOnce(&Gd08LedgerV3<'a>) -> Result<Vec<Transaction>, PulseError>,
+    ) -> Result<BlockEnvelopeV3, PulseError> {
         parents.sort_unstable();
         let template = self.index.template(&parents, timestamp_ns)?;
+        // Placeholder roots. Neither the order of the past nor any live output depends
+        // on this block's own hash.
         let header = BlockHeaderV3 {
             version: BLOCK_HEADER_VERSION_V3,
             parents,
             timestamp_ns,
             difficulty: template.expected_bits,
             nonce: 0,
-            merkle_root: inspect_dormant_native_hybrid_witness_root_v3(
-                &transactions,
-                self.binding,
-                DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
-            )?,
-            // Placeholder. No live output depends on this block's own hash.
+            merkle_root: "00".repeat(32),
             state_root: "00".repeat(32),
             blue_score: template.blue_score,
             height: template.height,
         };
+        let id = self.index.insert_unsolved(&header)?;
+        let built = self.build_indexed(&id, header, &template.selected_parent, body);
+        self.index.undo_insert(&id, &self.tip)?;
+        built
+    }
+
+    /// `id` names the indexed placeholder of `header`.
+    fn build_indexed(
+        &self,
+        id: &str,
+        mut header: BlockHeaderV3,
+        selected_parent: &str,
+        body: impl FnOnce(&Gd08LedgerV3<'a>) -> Result<Vec<Transaction>, PulseError>,
+    ) -> Result<BlockEnvelopeV3, PulseError> {
+        let mut tail = self
+            .index
+            .order_tail(id)
+            .ok_or_else(|| reject("block is not indexed"))?;
+        let own = tail.pop().ok_or_else(|| reject("empty order tail"))?;
+        let past = self.apply_accepted(tail, self.ledger_at(selected_parent)?)?;
+        let transactions = body(&past)?;
+        header.merkle_root = inspect_dormant_native_hybrid_witness_root_v3(
+            &transactions,
+            self.binding,
+            DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
+        )?;
         let mut block = BlockEnvelopeV3 {
             chain_id: self.binding.chain_id().to_owned(),
             hash: compute_block_hash_v3(&header, self.binding.chain_id())?,
             header,
             transactions,
         };
-        let id = self.index.insert_unsolved(&block.header)?;
-        let root = self
-            .tail_ledger(&block, self.ledger_at(&template.selected_parent))
-            .and_then(|ledger| ledger.state_root());
-        self.index.undo_insert(&id, &self.tip)?;
-        block.header.state_root = root?;
+        let (ledger, _) = past.apply(Gd08PlacedBlockV3 {
+            envelope: &block,
+            role: own.1,
+            in_past: &|ancestor| self.index.is_strict_ancestor(ancestor, id),
+        })?;
+        block.header.state_root = ledger.state_root()?;
         block.hash.clear();
         Ok(block)
     }
@@ -236,19 +284,33 @@ impl<'a> Gd08ChainV3<'a> {
         block: &BlockEnvelopeV3,
         parent: Result<Gd08LedgerV3<'a>, PulseError>,
     ) -> Result<Gd08LedgerV3<'a>, PulseError> {
-        let mut ledger = parent?;
-        let tail = self
+        let parent = parent?;
+        let mut tail = self
             .index
             .order_tail(&block.hash)
             .ok_or_else(|| reject("block is not indexed"))?;
-        for (id, role) in tail {
-            let envelope = if id == block.hash {
-                block
-            } else {
-                self.bodies
-                    .get(id)
-                    .ok_or_else(|| reject("missing merged body"))?
-            };
+        let (id, role) = tail.pop().ok_or_else(|| reject("empty order tail"))?;
+        let (ledger, _) = self
+            .apply_accepted(tail, parent)?
+            .apply(Gd08PlacedBlockV3 {
+                envelope: block,
+                role,
+                in_past: &|ancestor| self.index.is_strict_ancestor(ancestor, id),
+            })?;
+        Ok(ledger)
+    }
+
+    /// Apply accepted blocks in order.
+    fn apply_accepted(
+        &self,
+        blocks: Vec<(&str, DormantGd08Role)>,
+        mut ledger: Gd08LedgerV3<'a>,
+    ) -> Result<Gd08LedgerV3<'a>, PulseError> {
+        for (id, role) in blocks {
+            let envelope = self
+                .bodies
+                .get(id)
+                .ok_or_else(|| reject("missing merged body"))?;
             (ledger, _) = ledger.apply(Gd08PlacedBlockV3 {
                 envelope,
                 role,
@@ -291,4 +353,4 @@ impl<'a> Gd08ChainV3<'a> {
 
 #[cfg(test)]
 #[path = "gd08_chain_v3/tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -14,6 +14,8 @@ extern crate self as pulsedag_miner;
 mod accelerator_scheduler_runtime;
 #[cfg(feature = "cuda")]
 pub mod cuda_driver_launch;
+#[cfg(feature = "pulsehash-study")]
+pub mod gd08_worker;
 #[cfg(feature = "gpu")]
 mod opencl_backend;
 #[cfg(feature = "gpu")]

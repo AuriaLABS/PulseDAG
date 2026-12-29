@@ -477,6 +477,10 @@ jobs:
               assert consumers("checked_worker_job") == {maturity, local}
               assert consumers("stage_linear_spends") == {hybrid_trial, maturity}
               allowed_gd08_consumers.update({hybrid_trial, hybrid_trial_tests, projection})
+          # The gated accepted-state chain names order roles only; its index derives them.
+          assert chain.read_text().count("native_gd08_order_kernel_v3") == 1
+          assert "native_gd08_order_kernel_v3::DormantGd08Role," in chain.read_text()
+          allowed_gd08_consumers.add(chain)
           assert not (gd08_consumers - allowed_gd08_consumers), (
               f"unexpected GD-08 live caller: {sorted(map(str, gd08_consumers - allowed_gd08_consumers))}"
           )

@@ -30,7 +30,10 @@ on:
       - "crates/pulsedag-rpc/src/pulsehash_d8_study.rs"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study/maturity.rs"
       - "crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs"
-      - "crates/pulsedag-rpc/tests/gd08_work.rs"
+      - "crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work/**"
+      - "crates/pulsedag-rpc/tests/gd08_*.rs"
+      - "crates/pulsedag-rpc/tests/gd08_support/**"
+      - "apps/pulsedag-miner/src/gd08_worker.rs"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
@@ -280,8 +283,12 @@ jobs:
         run: |
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-work.txt
-          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work 2>&1 | tee "$log"
-          grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
+          # Includes a user spend mined after the production maturity of 7,200 blocks.
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work -- --include-ignored 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
+          # Separate miner processes; the ignored test is the body of each one.
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 1 ignored' "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |

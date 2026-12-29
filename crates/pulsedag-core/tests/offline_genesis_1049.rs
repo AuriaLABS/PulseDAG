@@ -86,6 +86,7 @@ fn offline_genesis_and_unsigned_d8_pin_match_python() {
     assert_eq!(vector["chain_preimage_hex"], hex::encode(&frame));
     let chain = hex::encode(Sha256::digest(frame));
     assert_eq!(vector["effective_id"], chain);
+    assert_ne!(chain, pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN);
     assert!(PulseHashV1Chain::new(&chain).is_ok());
 
     let block = genesis(&chain, NS).unwrap();

@@ -75,9 +75,11 @@ The exact LF-normalized proof and D=8 rule bytes were independently hashed: 2,04
 
 The negative cases change the signing label, network label, one nanosecond or the merge budget. The effective ID, genesis and unsigned pin must change together. Rust also rejects a foreign ID paired with the original genesis and a timestamp mismatch. These checks cover serialization and binding only. The public timestamp, resource budgets, canonical policy bytes, trust root and infrastructure inventory remain open in #1049.
 
+The rehearsal ID differs from the reserved K=32 settlement ID used for GD-08 loopback mining. The v1 draft rejects both as network labels. Neither the issuance and cadence fingerprints nor the fixture tag distinguish the revised rule 2 in #1863. A spend carried by an ancestor may appear again if it has yet to settle. Before deriving a public ID, bind this rule and the rest of the versioned settlement policy in a new canonical config. Preserve the v1 rehearsal bytes for comparison.
+
 ## CPU miner integration boundary
 
-The normal miner still selects its historical proof through `apps/pulsedag-miner/src/protocol_pow.rs`. #1850 binds solutions to authenticated templates. #1855 adds the incremental GD-08 journal, and #1860 serves work from that journal in process. Production must authenticate the node identity, derive the target from accepted ancestry and use PulseHash without a legacy fallback.
+The normal miner still selects its historical proof through `apps/pulsedag-miner/src/protocol_pow.rs`. #1850 binds solutions to authenticated templates. #1855 adds the incremental GD-08 journal, and #1860 serves work from that journal in process. #1861 adds a study worker and a loopback HTTP router. #1863 selects pending spends from the live set of the selected tip. Production must authenticate the node identity, derive the target from accepted ancestry and use PulseHash without a legacy fallback.
 
 The journal rejects a stale write proposal. A retained job may still yield a valid sibling after a peer block arrives. Recheck the full solution against the current journal before publication. Unknown or evicted jobs cannot authorize a submission. Replaying a nonce already acknowledged by that retained job returns the same receipt. The in-memory receipt cache does not survive restart.
 
