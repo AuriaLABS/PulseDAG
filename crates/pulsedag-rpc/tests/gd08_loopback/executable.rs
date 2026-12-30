@@ -159,3 +159,52 @@ async fn signed_cli_mines_one_durable_block() {
     );
     assert_eq!(open(&path, startup, fixture).base().unwrap(), last);
 }
+
+/// Give the process test a real journal one position before maturity. Only the
+/// first reward goes to the payer. Later rewards must not mask a wrong change.
+#[test]
+#[ignore = "scripts/test_gd08_processes.py supplies two addresses and a fresh directory"]
+fn prepare_wallet_history() {
+    use super::gd08_support::claim_to;
+    use pulsedag_rpc::pulsehash_d8_study::{Gd08WorkRpc, PulseHashD8NonceSubmission};
+
+    let dir = std::path::PathBuf::from(std::env::var_os("GD08_TEST_HOME").unwrap());
+    assert!(dir.is_absolute());
+    fs::create_dir(&dir).unwrap();
+    let payer = std::env::var("GD08_TEST_PAYER").unwrap();
+    let later = std::env::var("GD08_TEST_LATER").unwrap();
+    assert_ne!(payer, later);
+    let fixture = documents(&dir);
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let path = dir.join("history");
+    let journal =
+        Gd08JournalV3::create(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    let rpc = Gd08WorkRpc::new(journal, &fixture.profile).unwrap();
+    for position in 1_u64..=7_200 {
+        let address = if position == 1 { &payer } else { &later };
+        let now = START + STEP * position;
+        let claim = |height| claim_to(binding, address, height);
+        let work = rpc.work(now, claim).unwrap();
+        let job = fixture
+            .profile
+            .prepare(&work.header, work.header.difficulty)
+            .unwrap();
+        let nonce = (0..u64::MAX)
+            .find(|nonce| job.meets_target(*nonce))
+            .unwrap();
+        let solution = PulseHashD8NonceSubmission {
+            job_id: work.job_id,
+            nonce,
+        };
+        let accepted = rpc.submit(&solution).unwrap();
+        assert!(!accepted.repeated);
+        assert_eq!(accepted.block.header.height, position);
+    }
+    let base = rpc.journal().base().unwrap();
+    assert_eq!(base.generation, 7_200);
+    assert_eq!(base.totals.score, 7_200);
+    assert_eq!(base.totals.balance, 0);
+    assert_eq!(base.totals.issued, base.totals.reserved);
+    fs::write(dir.join("tip.txt"), base.tip).unwrap();
+}

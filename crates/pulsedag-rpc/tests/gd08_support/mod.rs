@@ -56,6 +56,11 @@ pub fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
         .unwrap()
 }
 
+pub fn claim_to(binding: &ChainBindingV3, to: &str, height: u64) -> Result<Transaction, String> {
+    let claim = build_dormant_hybrid_reward_claim_v3(to, height, binding);
+    claim.map_err(|error| error.to_string())
+}
+
 pub fn claim(
     binding: &ChainBindingV3,
     miner: u8,
@@ -95,8 +100,7 @@ impl Owner {
     }
 
     pub fn claim(&self, height: u64, binding: &ChainBindingV3) -> Result<Transaction, String> {
-        build_dormant_hybrid_reward_claim_v3(&self.address, height, binding)
-            .map_err(|error| error.to_string())
+        claim_to(binding, &self.address, height)
     }
 
     /// The settlement of the claim in `block`.
