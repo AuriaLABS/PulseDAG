@@ -287,6 +287,23 @@ impl<'a> Gd08JournalV3<'a> {
             .map_err(|error| Gd08JournalError::Rejected(message(error)))
     }
 
+    /// Read the published base and the selected tip's ledger under one writer lock.
+    /// The callback must not reenter the journal.
+    pub fn read_with_base<R>(
+        &self,
+        read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
+    ) -> Result<(Gd08BaseV3, R), Gd08JournalError> {
+        let mut guard = self.lock()?;
+        let state = guard.as_mut().ok_or_else(unavailable)?;
+        let base = state.base().map_err(Gd08JournalError::Unavailable)?;
+        let ledger = state
+            .chain
+            .ledger()
+            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
+        let value = read(base.generation, ledger);
+        Ok((base, value))
+    }
+
     /// Read the monetary state of the selected tip with its generation, under the
     /// writer lock.
     pub fn read_ledger<R>(

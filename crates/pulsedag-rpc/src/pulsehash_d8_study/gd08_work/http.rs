@@ -122,7 +122,7 @@ fn names_loopback(host: &str) -> bool {
 
 async fn status<H: Gd08WorkHost>(State(wallets): State<Arc<Wallets<H>>>) -> Response {
     blocking(move || {
-        let base = wallets.rpc.journal().base()?;
+        let (base, pending) = wallets.rpc.wallet_status()?;
         Ok(Json(serde_json::json!({
             "chain_id": wallets.rpc.journal().binding().chain_id(),
             "genesis": hex::encode(wallets.rpc.journal().binding().genesis_hash()),
@@ -133,7 +133,7 @@ async fn status<H: Gd08WorkHost>(State(wallets): State<Arc<Wallets<H>>>) -> Resp
             "reserved": base.totals.reserved,
             "balance": base.totals.balance,
             "fees": base.totals.fees,
-            "pending_spends": wallets.rpc.pending()?,
+            "pending_spends": pending,
         }))
         .into_response())
     })

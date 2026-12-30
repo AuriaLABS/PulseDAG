@@ -47,6 +47,8 @@ on:
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/gd08_spend.rs"
       - "crates/pulsedag-wallet/src/bin/pulsedag-wallet-gd08.rs"
+      - "crates/pulsedag-wallet/src/bin/pulsedag-wallet.rs"
+      - "scripts/test_gd08_processes.py"
       - "crates/pulsedag-wallet/tests/gd08_wallet.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
       - "crates/pulsedag-wallet/Cargo.toml"
@@ -151,8 +153,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # Allow the full D8 maturity and RocksDB loopback to finish on slower hosted runners.
-    timeout-minutes: 45
+    # Include another 7,200-block history and two journal opens on slower runners.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -306,7 +308,7 @@ jobs:
           grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
           # Separate processes. CI also invokes the ignored real-binary test below.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 2 ignored' "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 3 ignored' "$log"
 
       - name: GD-08 real CPU miner with a signed local study pin
         run: |
@@ -475,6 +477,16 @@ jobs:
           cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node "$case_name" -- --ignored --exact 2>&1 | tee "$log"
           grep -Fxq "test $case_name ... ok" "$log"
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
+
+      - name: GD-08 daemon, CPU miner and wallet through maturity and restart
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-wallet-processes.txt
+          cargo build --locked -p pulsedagd --features pulsehash-study --bin pulsedagd
+          cargo build --locked -p pulsedag-wallet --features pulsehash-study --bin pulsedag-wallet --bin pulsedag-wallet-gd08
+          # The preceding process test built the real study miner.
+          python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
+          grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
 
       - name: Native-v3 identity preflight (no runtime)
         run: |

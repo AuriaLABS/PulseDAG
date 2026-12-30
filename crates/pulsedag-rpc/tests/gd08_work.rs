@@ -3,7 +3,7 @@
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Barrier,
 };
 
 use pulsedag_core::{
@@ -289,6 +289,12 @@ impl Wallet {
         self.call("POST", "/spends", wire)
     }
 
+    fn status(&self) -> serde_json::Value {
+        let (status, body) = self.call("GET", "/status", b"");
+        assert_eq!(status, 200);
+        body
+    }
+
     fn coins(&self, address: &str) -> serde_json::Value {
         let (status, coins) = self.call("GET", &format!("/coins/{address}"), b"");
         assert_eq!(status, 200);
@@ -356,14 +362,51 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
         .work(START + 8_002 * STEP, |height| owner.claim(height, binding))
         .unwrap();
     assert_ne!(after, before);
-    let block = rpc
-        .submit(&solve(&fixture.profile, &after, 0))
-        .unwrap()
-        .block;
+    let pending = wallet.status();
+    assert_eq!(pending["generation"], 7_201);
+    assert_eq!(pending["fees"], 0);
+    assert_eq!(pending["pending_spends"], 1);
+
+    // A read racing publication may see either complete state, never a mix.
+    let solution = solve(&fixture.profile, &after, 0);
+    let start = Barrier::new(2);
+    let (block, concurrent) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            start.wait();
+            wallet.status()
+        });
+        start.wait();
+        let block = rpc.submit(&solution).unwrap().block;
+        (block, reader.join().unwrap())
+    });
+
+    // The miner can stop here. No new job or admission may refresh the pool first.
+    let settled = wallet.status();
+    assert_eq!(settled["generation"], 7_202);
+    assert_eq!(settled["tip"], block.hash);
+    assert_eq!(settled["fees"], 1_000);
+    assert_eq!(settled["pending_spends"], 0);
+    assert!(concurrent == pending || concurrent == settled);
+    assert_eq!(rpc.pending(), Ok(0));
     assert_eq!(block.transactions.len(), 2);
     assert_eq!(block.transactions[1].txid, spend.0);
     let base = rpc.journal().base().unwrap();
     assert_eq!(base.totals.fees, 1_000);
+
+    // A second reward matures too. Identify the spent coin and change by outpoint.
+    let coins = wallet.coins(&coin.address);
+    assert_eq!(coins["generation"], settled["generation"]);
+    assert_eq!(coins["total"], settled["balance"]);
+    let listed = coins["coins"].as_array().unwrap();
+    assert_eq!(listed.len() as u64, coins["count"]);
+    let spent = serde_json::to_value(&coin.outpoint).unwrap();
+    assert!(listed.iter().all(|held| held["outpoint"] != spent));
+    let change = listed
+        .iter()
+        .find(|held| held["outpoint"]["txid"] == spend.0 && held["outpoint"]["index"] == 0)
+        .unwrap();
+    assert_eq!(change["address"], coin.address);
+    assert_eq!(change["amount"], coin.amount - 1_000);
 
     // The paid spend is not offered again, and the state survives a reopening.
     let next = rpc
@@ -374,23 +417,17 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
         .unwrap()
         .block;
     assert_eq!((next.transactions.len(), rpc.pending()), (1, Ok(0)));
-    // The coin is gone and its change belongs to the same owner.
-    let coins = wallet.coins(&coin.address);
-    assert_eq!(
-        coins["coins"].as_array().unwrap().len() as u64,
-        coins["count"]
-    );
-    let change = &coins["coins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|held| held["outpoint"]["txid"] == spend.0.as_str())
-        .unwrap()["amount"];
-    assert_eq!(*change, coin.amount - 1_000);
     assert_eq!(wallet.send(&spend.1).0, 422);
     let base = rpc.journal().base().unwrap();
+    let status = wallet.status();
+    let coins = wallet.coins(&coin.address);
     drop(wallet);
     drop(Arc::try_unwrap(rpc).ok().unwrap());
     let reopened = Gd08JournalV3::open(&path, startup, &fixture.profile, &fixture.genesis).unwrap();
     assert_eq!(reopened.base().unwrap(), base);
+    let wallet = Wallet::new(Arc::new(
+        Gd08WorkRpc::new(reopened, &fixture.profile).unwrap(),
+    ));
+    assert_eq!(wallet.status(), status);
+    assert_eq!(wallet.coins(&coin.address), coins);
 }
