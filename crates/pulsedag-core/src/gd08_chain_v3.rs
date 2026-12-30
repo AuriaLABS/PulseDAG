@@ -179,6 +179,7 @@ impl<'a> Gd08ChainV3<'a> {
         if selected {
             self.tip = id.clone();
             self.tip_totals = self.ledger.totals();
+            self.index.settle();
         }
         Ok(Gd08AcceptanceV3 {
             block: id,

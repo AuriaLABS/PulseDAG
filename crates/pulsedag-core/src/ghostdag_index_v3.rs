@@ -101,7 +101,12 @@ pub struct GhostdagIndexV3 {
     best: Index,
     /// Blocks without children.
     tips: BTreeSet<Index>,
+    /// PROPOSAL ONLY: always absent outside tests.
+    depth: Option<Depth>,
 }
+
+mod depth;
+use depth::Depth;
 
 impl GhostdagIndexV3 {
     /// `genesis` must already be the locally pinned header.
@@ -128,6 +133,7 @@ impl GhostdagIndexV3 {
             }],
             best: 0,
             tips: BTreeSet::from([0]),
+            depth: None,
         })
     }
 
@@ -292,6 +298,7 @@ impl GhostdagIndexV3 {
     fn check_header(&self, header: &BlockHeaderV3) -> Result<Derived, PulseError> {
         validate_block_header_v3_shape(header, &self.chain_id)?;
         let derived = self.derive(&header.parents, header.timestamp_ns)?;
+        self.check_finality(derived.selected)?;
         if header.height != derived.height {
             return Err(reject("height mismatch"));
         }
@@ -466,6 +473,13 @@ impl GhostdagIndexV3 {
                     .ok_or_else(|| reject("missing parent"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let selected = parents
+            .iter()
+            .copied()
+            .max_by(|a, b| self.priority(*a, *b))
+            .ok_or_else(|| reject("missing parent"))?;
+        // Before the walks below, which reach down to the oldest parent.
+        self.check_merge_depth(&parents, selected)?;
         for (position, &a) in parents.iter().enumerate() {
             if self.nodes[a].header.timestamp_ns >= timestamp_ns {
                 return Err(reject("timestamp does not follow every parent"));
@@ -476,11 +490,6 @@ impl GhostdagIndexV3 {
                 }
             }
         }
-        let selected = parents
-            .iter()
-            .copied()
-            .max_by(|a, b| self.priority(*a, *b))
-            .ok_or_else(|| reject("missing parent"))?;
         let height = parents
             .iter()
             .map(|parent| self.nodes[*parent].header.height)

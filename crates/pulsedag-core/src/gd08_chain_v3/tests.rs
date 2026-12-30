@@ -598,3 +598,82 @@ fn a_long_branch_is_taken_without_going_back_and_forth() {
     ids.push(join.hash);
     check_against_replay(&mut ours, &ids);
 }
+
+/// The proposed depth limits, which are off everywhere else.
+#[test]
+fn depth_limits_refuse_old_branches_at_no_cost_and_nothing_else() {
+    let (genesis, binding, profile) = setup();
+    let limited = |merge, finality| {
+        let mut chain = open(&binding, &profile, &genesis);
+        chain.index.limit_depth(merge, finality);
+        chain
+    };
+    let grow = |chain: &mut Gd08ChainV3<'_>, from: &str, miner: &Key, length: usize| {
+        let mut blocks: Vec<BlockEnvelopeV3> = Vec::new();
+        for _ in 0..length {
+            let parent = blocks.last().map_or(from, |block| &block.hash).to_owned();
+            let block = solved(chain, &[&parent], miner, 500_000_000, vec![]);
+            chain.accept(&block).unwrap();
+            blocks.push(block);
+        }
+        blocks
+    };
+    let mut free = open(&binding, &profile, &genesis);
+    let common = grow(&mut free, &genesis.hash, &key(0x21), 10);
+    let fork = common[9].hash.clone();
+    let ours = grow(&mut free, &fork, &key(0x21), 20);
+    let theirs = grow(&mut free, &fork, &key(0x42), 25);
+
+    // Finality 20: at our tip the point is the fork itself, so the branch still wins.
+    let mut chain = limited(8, 20);
+    for block in common.iter().chain(&ours) {
+        chain.accept(block).unwrap();
+    }
+    for block in &theirs {
+        chain.accept(block).unwrap();
+    }
+    assert_eq!(view(&mut chain), view(&mut free));
+
+    // Finality 19: one block later nothing may leave below it, however much work it has.
+    let mut chain = limited(8, 19);
+    for block in common.iter().chain(&ours) {
+        chain.accept(block).unwrap();
+    }
+    let before = view(&mut chain);
+    rejected(chain.accept(&theirs[0]), "finality point");
+    let old = solved(
+        &mut free,
+        &[&genesis.hash],
+        &key(0x55),
+        1_000_000_000,
+        vec![],
+    );
+    rejected(chain.accept(&old), "finality point");
+    assert_eq!(
+        (chain.at.clone(), view(&mut chain)),
+        (chain.tip.clone(), before)
+    );
+
+    // Merge depth 8: a parent may lie exactly that far below the selected one.
+    let mut chain = limited(8, 100);
+    for block in common.iter().chain(&ours).chain(&theirs[..14]) {
+        chain.accept(block).unwrap();
+    }
+    let tip = &ours[19].hash;
+    let near = solved(
+        &mut chain,
+        &[tip, &theirs[11].hash],
+        &key(0x21),
+        500_000_000,
+        vec![],
+    );
+    chain.accept(&near).unwrap();
+    let far = solved(
+        &mut free,
+        &[tip, &theirs[10].hash],
+        &key(0x21),
+        500_000_000,
+        vec![],
+    );
+    rejected(chain.accept(&far), "merge depth");
+}
