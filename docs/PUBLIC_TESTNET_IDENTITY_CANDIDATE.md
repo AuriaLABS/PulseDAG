@@ -91,6 +91,14 @@ The [third test vector](fixtures/offline_genesis_1049_rules.json) keeps the tree
 
 Changing any one revision or the maturity changes the config digest, identity, genesis and unsigned D=8 payload. The workflow also requires two existing Rust tests to exercise the semantics of #1863. Editing prose has no effect on the bytes. This is a proposed test encoding only. Freezing any public policy requires separate review and explicit identity parameters.
 
+## Signed offline settlement rehearsal
+
+The [integration test](../crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs) uses only the GD-08 revision vector above. It reconstructs the expected D=8 payload locally before authenticating it with a synthetic Ed25519 and ML-DSA-65 key pair. The resulting binding supplies both the PulseHash profile and the GD-08 chain. Separate test keys sign the D9 spend.
+
+The test builds a single in-memory branch at the production cadence. The first reward must remain unavailable at score 7,200 and mature at 7,201. At 7,202 a spend must settle exactly once, with its fee and output accounted for. The test keeps the local transaction ID fixed while changing the signing chain, genesis or one signature component. Each such draft must fail without changing the selected state. Repeating the settled transaction must also fail.
+
+These deterministic test keys are public and have no authority. The rehearsal grants no startup permission and supplies no public network parameters, trusted key distribution, durable recovery or release approval.
+
 ## CPU miner integration boundary
 
 The normal miner still selects its historical proof through `apps/pulsedag-miner/src/protocol_pow.rs`. #1850 binds solutions to authenticated templates. #1855 adds the incremental GD-08 journal, and #1860 serves work from that journal in process. #1861 adds a study worker and a loopback HTTP router. #1863 selects pending spends from the live set of the selected tip. Production must authenticate the node identity, derive the target from accepted ancestry and use PulseHash without a legacy fallback.
