@@ -28,6 +28,10 @@ fn admit(
     pool.admit(state, chain.ledger().unwrap(), &wire(tx), budget)
 }
 
+fn pending(pool: &Gd08MempoolV3, chain: &mut Gd08ChainV3<'_>) -> usize {
+    pool.pending(chain.index().len() as u64, chain.ledger().unwrap())
+}
+
 fn offered(pool: &mut Gd08MempoolV3, chain: &mut Gd08ChainV3<'_>) -> Vec<String> {
     let offered = pool
         .candidates(chain.index().len() as u64, chain.ledger().unwrap())
@@ -81,6 +85,7 @@ fn the_pool_follows_the_selected_tip() {
         admit(&mut pool, &mut chain, tx, &mut left).unwrap();
     }
     assert_eq!((pool.len(), pool.admitted()), (3, 3));
+    assert_eq!(pending(&pool, &mut chain), 3);
     let ranked = [&high.txid, &middle.txid, &low.txid].map(String::clone);
     assert_eq!(offered(&mut pool, &mut chain), ranked);
     // Peers follow the order of admission instead.
@@ -103,6 +108,8 @@ fn the_pool_follows_the_selected_tip() {
         vec![high.clone(), pay(2, 1, 2)],
     );
     chain.accept(&block).unwrap();
+    assert_eq!(pending(&pool, &mut chain), 1);
+    assert_eq!((pool.len(), pool.admitted()), (3, 3));
     // The first of them stays, with its place in the order.
     assert_eq!(since(&mut pool, &mut chain, 0, 9), [(1, low.txid.clone())]);
     assert_eq!(
@@ -140,10 +147,12 @@ fn a_spend_carried_by_a_red_block_is_offered_again() {
 
     let late = solved(&mut chain, &[&tip], &bob, 500_000_000, vec![spend(1)]);
     chain.accept(&late).unwrap();
+    assert_eq!(pending(&pool, &mut chain), 0);
     grow(&mut chain, &mut tip);
     let join = solved(&mut chain, &[&tip, &late.hash], &alice, 500_000_000, vec![]);
     chain.accept(&join).unwrap();
     assert!(chain.ledger().unwrap().live().contains_key(&coin.outpoint));
 
+    assert_eq!(pending(&pool, &mut chain), 1);
     assert_eq!(offered(&mut pool, &mut chain), [spend(1).txid]);
 }
