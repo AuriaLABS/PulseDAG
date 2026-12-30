@@ -13,6 +13,10 @@ on:
       - "apps/pulsedagd/src/startup_protocol.rs"
       - "apps/pulsedagd/tests/native_v3_identity_check.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
+      - "apps/pulsedagd/src/gd08_node.rs"
+      - "apps/pulsedagd/src/gd08_node/peers.rs"
+      - "apps/pulsedagd/tests/gd08_node.rs"
+      - "apps/pulsedagd/tests/gd08_node/**"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
@@ -22,6 +26,7 @@ on:
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
+      - "scripts/pulsehash_d8_mining.py"
       - "scripts/pulsehash_d8_pair.py"
       - "scripts/pulsehash_d8_red_clocks.py"
       - "apps/pulsedag-miner/Cargo.toml"
@@ -34,14 +39,25 @@ on:
       - "crates/pulsedag-rpc/tests/gd08_*.rs"
       - "crates/pulsedag-rpc/tests/gd08_support/**"
       - "apps/pulsedag-miner/src/gd08_worker.rs"
+      - "apps/pulsedag-miner/src/gd08_command.rs"
+      - "apps/pulsedag-miner/src/main.rs"
+      - "apps/pulsedag-miner/src/lib.rs"
+      - "crates/pulsedag-rpc/tests/gd08_loopback/**"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
+      - "crates/pulsedag-wallet/src/gd08_spend.rs"
+      - "crates/pulsedag-wallet/src/bin/pulsedag-wallet-gd08.rs"
+      - "crates/pulsedag-wallet/src/bin/pulsedag-wallet.rs"
+      - "scripts/test_gd08_processes.py"
+      - "crates/pulsedag-wallet/tests/gd08_wallet.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
       - "crates/pulsedag-wallet/Cargo.toml"
       - "crates/pulsedag-core/src/pulsehash_startup_study.rs"
       - "crates/pulsedag-core/src/candidate_context_v3.rs"
       - "crates/pulsedag-core/src/pre_nonce_template_v3.rs"
       - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/gd08_sync.rs"
+      - "crates/pulsedag-p2p/src/gd08_sync/tests.rs"
       - "crates/pulsedag-p2p/src/messages.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
@@ -72,6 +88,8 @@ on:
       - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
       - "crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs"
       - "crates/pulsedag-core/src/state.rs"
+      - "crates/pulsedag-core/src/state_tree_v3.rs"
+      - "crates/pulsedag-core/src/state_tree_v3/tests.rs"
       - "crates/pulsedag-core/src/monetary_v3.rs"
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/pulsehash_boundary_d8_q64.py"
@@ -113,6 +131,7 @@ on:
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_state_tree.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_header_hash_oracle.py"
@@ -134,8 +153,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # Allow the full D8 maturity and RocksDB loopback to finish on slower hosted runners.
-    timeout-minutes: 45
+    # Include another 7,200-block history and two journal opens on slower runners.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -164,10 +183,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/native_v3_header_hash_oracle.py --self-test docs/fixtures/native_v3_header_hash_vectors.json
+          python3 scripts/native_v3_state_tree.py
           study=$(mktemp -d)
           trap 'rm -rf "$study"' EXIT
           mkdir -p "$study/scripts" "$study/docs/fixtures"
-          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py "$study/scripts/"
+          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py scripts/native_v3_state_tree.py "$study/scripts/"
           cp docs/fixtures/pulsehash_v1_1_* "$study/docs/fixtures/"
           (
             cd "$study"
@@ -286,9 +306,28 @@ jobs:
           # Includes a user spend mined after the production maturity of 7,200 blocks.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work -- --include-ignored 2>&1 | tee "$log"
           grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
-          # Separate miner processes; the ignored test is the body of each one.
+          # Separate processes. CI also invokes the ignored real-binary test below.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 1 ignored' "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 3 ignored' "$log"
+
+      - name: GD-08 real CPU miner with a signed local study pin
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-cli.txt
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --no-default-features
+          miner="$(realpath "${CARGO_TARGET_DIR:-target}/debug/pulsedag-miner")"
+          for flag in --gd08-study --gd08-study=invalid; do
+            if "$miner" --version "$flag" >"$log" 2>&1; then
+              echo "study argument reached the normal CLI" >&2
+              exit 1
+            fi
+            grep -Fq 'GD-08 study requires the pulsehash-study feature' "$log"
+          done
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --features pulsehash-study
+          export PULSEDAG_GD08_TEST_MINER="$miner"
+          case_name=executable::signed_cli_mines_one_durable_block
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback "$case_name" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |
@@ -386,6 +425,13 @@ jobs:
             pulsehash_wallet_requires_authenticated_startup_binding \
             2>&1 | tee ci-evidence/pulsehash/wallet-startup.txt
 
+      - name: GD-08 study wallet
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-wallet --features pulsehash-study \
+            --test gd08_wallet 2>&1 | tee ci-evidence/pulsehash/gd08-wallet.txt
+          grep -Fq 'test result: ok. 2 passed; 0 failed' ci-evidence/pulsehash/gd08-wallet.txt
+
       - name: Authenticated D=8 startup pin (approved proof and work digests)
         run: |
           set -euo pipefail
@@ -402,6 +448,45 @@ jobs:
             2>&1 | tee ci-evidence/pulsehash/daemon-startup.txt
           grep -Fq 'test pulsehash_snapshot_jobs_expire_when_only_generation_changes ... ok' \
             ci-evidence/pulsehash/daemon-startup.txt
+
+      - name: GD-08 study node (signed local identity, loopback only)
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-node.txt
+          cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 1 ignored' "$log"
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib gd08_sync 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          cargo test --locked -p pulsedagd --features pulsehash-study --bin pulsedagd gd08_node:: 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          # An ordinary build refuses the whole flag namespace before its configuration.
+          cargo build --locked -p pulsedagd
+          if PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid target/debug/pulsedagd --gd08-study 2>disabled.txt; then exit 1; fi
+          grep -Fq 'the GD-08 study node requires the pulsehash-study feature' disabled.txt
+          rm disabled.txt
+
+      - name: GD-08 daemon and CPU miner processes across two restarts
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-processes.txt
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --features pulsehash-study
+          miner="$(realpath "${CARGO_TARGET_DIR:-target}/debug/pulsedag-miner")"
+          test -x "$miner"
+          export PULSEDAG_GD08_TEST_MINER="$miner"
+          case_name=executable::daemon_and_miner_reopen_the_same_history
+          cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node "$case_name" -- --ignored --exact 2>&1 | tee "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
+
+      - name: GD-08 daemon, CPU miner and wallet through maturity and restart
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-wallet-processes.txt
+          cargo build --locked -p pulsedagd --features pulsehash-study --bin pulsedagd
+          cargo build --locked -p pulsedag-wallet --features pulsehash-study --bin pulsedag-wallet --bin pulsedag-wallet-gd08
+          # The preceding process test built the real study miner.
+          python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
+          grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
 
       - name: Native-v3 identity preflight (no runtime)
         run: |
@@ -423,6 +508,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/pulsehash_d8_atomic.py
+          python3 scripts/pulsehash_d8_mining.py
           log=ci-evidence/pulsehash/atomic-d8.txt
           cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
           grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"

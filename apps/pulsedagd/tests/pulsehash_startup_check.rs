@@ -25,12 +25,12 @@ const WORK_RULE: &str = "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a57
 const GENESIS_TIME: u64 = 1_800_000_000_000_000_001;
 const ED_PUBLIC: &str = "772c8a442b7db06e166cfbc1ccbcbcde6f3eba76a4e98ef3ffc519502237d6ef";
 
-const PARENT: &str = "3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec";
-const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"2334833c4ac69875a0f39c72c58669152a8244a22a5af3714a23090050cddb4c","blue_score":0,"height":0}"#;
-const PARENT_HEADER: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"c51b8e1d7ed9a8a073185a3c83eff96f2cb09ff889701a3755bb37f7601008d5","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
+const PARENT: &str = "33d8bdaf4bf4b5e9e27f20edd623ffa2b2a000c264ed5a4bbdca684242bd2c24";
+const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"7122cde8d9c7f4290044f32fa2246037d840d279ec1939425d8455dd45c39761","blue_score":0,"height":0}"#;
+const PARENT_HEADER: &str = r#"{"version":3,"parents":["016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"3ee67cb53a05346c2276842144a07e267317dbbecd192d9fba8f92224ce9a845","state_root":"6912b5a2f453ae5490b1004a72979698a4b1cf83c554660967766248fb79aafc","blue_score":1,"height":1}"#;
 
-const BLOCK: &str = "46b6589638139da9fadb1c5e7cd10ed2b805e9b835c7009487a0a0ef9e5fb019";
-const HEADER: &str = r#"{"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":2,"height":2}"#;
+const BLOCK: &str = "3932b6c013b58ed6ebad7365bad78e7b1485d8e8df8419bbfc9621811910791e";
+const HEADER: &str = r#"{"version":3,"parents":["33d8bdaf4bf4b5e9e27f20edd623ffa2b2a000c264ed5a4bbdca684242bd2c24"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"a52ecbfec870abaee38fc9bf4a7f31cd927c0bcb47dc069d500d1c7a1c9a2408","state_root":"6912b5a2f453ae5490b1004a72979698a4b1cf83c554660967766248fb79aafc","blue_score":2,"height":2}"#;
 
 fn check(path: &Path, history_args: &[&str]) -> Output {
     check_command(path, "--check-pulsehash-startup", history_args)
@@ -399,12 +399,9 @@ fn pulsehash_snapshot_jobs_expire_when_only_generation_changes() {
         .unwrap()
         .try_into()
         .unwrap();
-    // Python hashlib SHA3-256 over the same sorted IDs, with generation 5.
-    let new_pin: [u8; 32] =
-        hex::decode("eb04e7cbf738fe9f0e529e9b16add6ebdf39aae930793617fbc9a4a7a141d895")
-            .unwrap()
-            .try_into()
-            .unwrap();
+    // The same sorted IDs, with generation 5.
+    let new_pin = fixture["parents_next_generation_commitment"].as_str();
+    let new_pin: [u8; 32] = hex::decode(new_pin.unwrap()).unwrap().try_into().unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "pulsedagd-pulsehash-job-generation-{}-{}",

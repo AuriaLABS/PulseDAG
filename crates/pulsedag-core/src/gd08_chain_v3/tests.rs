@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     gd08_ledger_v3::{
         replay_with_cadence,
-        tests::{issue, rejected, FAST},
+        tests::{complete, issue, rejected, FAST},
     },
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     ghostdag_index_v3::tests::{random_parents, Rng},
@@ -68,19 +68,18 @@ pub(crate) fn solved(
 }
 
 /// Everything observable: tip, order size, monetary totals and root.
-fn view(chain: &Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
+fn view(chain: &mut Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
+    let (root, totals) = chain.tip_state().unwrap();
+    let state = (root.clone(), totals);
     let ledger = chain.ledger().unwrap();
+    assert_eq!(state, (ledger.state_root(), ledger.totals()));
+    assert_eq!(chain.at, chain.tip);
     assert_eq!(chain.tip, chain.index().selected_tip());
-    (
-        chain.tip.clone(),
-        chain.index().len(),
-        ledger.totals(),
-        ledger.state_root().unwrap(),
-    )
+    (chain.tip.clone(), chain.index().len(), state.1, state.0)
 }
 
 /// Compare with a complete replay that shares neither the index nor the tails.
-fn check_against_replay(chain: &Gd08ChainV3<'_>, ids: &[BlockId]) {
+fn check_against_replay(chain: &mut Gd08ChainV3<'_>, ids: &[BlockId]) {
     let ids: Vec<_> = ids
         .iter()
         .filter(|id| **id == chain.tip || chain.index().is_strict_ancestor(id, &chain.tip))
@@ -106,8 +105,9 @@ fn check_against_replay(chain: &Gd08ChainV3<'_>, ids: &[BlockId]) {
         .collect();
     let (full, _) = replay_with_cadence(chain.binding, &order, &bodies, &FAST).unwrap();
     let ledger = chain.ledger().unwrap();
+    assert_eq!(complete(&full), complete(ledger));
     assert_eq!(full.totals(), ledger.totals());
-    assert_eq!(full.state_root().unwrap(), ledger.state_root().unwrap());
+    assert_eq!(full.state_root(), ledger.state_root());
 }
 
 /// Random multi-parent histories with real proofs, spends and reorganizations.
@@ -138,13 +138,13 @@ fn random_histories_match_a_full_replay_in_any_arrival_order() {
                 })
                 .collect();
             let offer = origins.iter().find_map(|(outpoint, origin)| {
-                let coin = chain.ledger().unwrap().live().get(outpoint)?;
+                let coin = chain.ledger().unwrap().live().get(outpoint).cloned()?;
                 parents
                     .iter()
                     .any(|parent| {
                         parent == origin || chain.index().is_strict_ancestor(origin, parent)
                     })
-                    .then(|| coin.clone())
+                    .then_some(coin)
             });
             let spends: Vec<_> = offer
                 .iter()
@@ -168,25 +168,25 @@ fn random_histories_match_a_full_replay_in_any_arrival_order() {
                     .map(|id| chain.index().header(id).unwrap().timestamp_ns)
                     .max()
                     .unwrap();
-            let before = view(&chain);
+            let before = view(&mut chain);
             let block = match chain.draft(parents.clone(), time, transactions) {
                 Ok(draft) => seal(&profile, draft),
                 Err(_) => {
-                    assert_eq!(view(&chain), before);
+                    assert_eq!(view(&mut chain), before);
                     solved(&mut chain, &refs, &alice, gap, vec![])
                 }
             };
-            assert_eq!(view(&chain), before);
+            assert_eq!(view(&mut chain), before);
             let accepted = chain.accept(&block).unwrap();
             reorganizations += usize::from(accepted.reorganized);
             idle += usize::from(!accepted.selected);
             ids.push(block.hash.clone());
             blocks.push(block);
             if step % 10 == 4 {
-                check_against_replay(&chain, &ids);
+                check_against_replay(&mut chain, &ids);
             }
         }
-        check_against_replay(&chain, &ids);
+        check_against_replay(&mut chain, &ids);
         fees += chain.ledger().unwrap().totals().fees;
 
         // Deliver the same blocks in another parent-ready order.
@@ -206,7 +206,7 @@ fn random_histories_match_a_full_replay_in_any_arrival_order() {
                 .accept(&waiting.remove(ready[rng.below(ready.len())]))
                 .unwrap();
         }
-        assert_eq!(view(&other), view(&chain));
+        assert_eq!(view(&mut other), view(&mut chain));
     }
     // The cases must cover side blocks, branch switches and settled spends.
     assert!(
@@ -220,6 +220,8 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
     let (genesis, binding, profile) = setup();
     let (alice, bob) = (key(0x21), key(0x42));
     let mut chain = open(&binding, &profile, &genesis);
+    // Fill the undo window before offering a block with a wrong state root.
+    chain.max_retained = 5;
     let mut line = vec![genesis.clone()];
     for _ in 0..5 {
         let tip = line.last().unwrap().hash.clone();
@@ -232,14 +234,16 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         .unwrap()
         .live()
         .values()
-        .next()
+        .find(|coin| coin.amount == issue(1))
         .unwrap()
         .clone();
-    assert_eq!(coin.amount, issue(1));
     let good = spend_for(&coin, &alice, 1, &binding, &binding);
     let tip = line[5].hash.clone();
     let side = line[4].hash.clone();
-    let before = view(&chain);
+    let retained = chain.retained.clone();
+    assert_eq!(retained.len(), chain.max_retained);
+    let ledger = complete(chain.ledger().unwrap());
+    let before = view(&mut chain);
 
     for parent in [&tip, &side] {
         let honest = solved(&mut chain, &[parent], &bob, 400_000_000, vec![good.clone()]);
@@ -248,6 +252,11 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         wrong_root.header.state_root = "44".repeat(32);
         let wrong_root = seal(&profile, wrong_root);
         rejected(chain.accept(&wrong_root), "state root mismatch");
+        assert_eq!(chain.at, *parent);
+        assert_eq!(complete(chain.ledger().unwrap()), ledger);
+        assert_eq!(chain.retained, retained);
+        assert_eq!(chain.changes.len(), retained.len());
+        assert!(retained.iter().all(|id| chain.changes.contains_key(id)));
         // A forged signature, committed and solved again.
         for ed25519 in [true, false] {
             let mut forged = honest.clone();
@@ -270,11 +279,11 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         let mut lying = honest.clone();
         lying.hash = "55".repeat(32);
         rejected(chain.accept(&lying), "block hash mismatch");
-        assert_eq!(view(&chain), before);
+        assert_eq!(view(&mut chain), before);
     }
     // Drafting a side block that would win must not move anything either.
     let _ = solved(&mut chain, &[&side], &bob, 1, vec![]);
-    assert_eq!(view(&chain), before);
+    assert_eq!(view(&mut chain), before);
     rejected(chain.accept(&line[5]), "duplicate block");
 
     let next = solved(&mut chain, &[&tip], &alice, 500_000_000, vec![good]);
@@ -330,7 +339,7 @@ fn a_branch_that_spends_its_own_red_reward_can_still_be_merged() {
         .unwrap()
         .live()
         .contains_key(&reward.outpoint));
-    check_against_replay(&chain, &ids);
+    check_against_replay(&mut chain, &ids);
 }
 
 /// A reorganization deeper than the retained ledgers still equals a direct history.
@@ -349,10 +358,12 @@ fn a_deep_reorganization_replays_to_the_same_state() {
         }
         blocks
     };
-    let depth = CHECKPOINT_INTERVAL + 10;
+    let depth = 40;
     let mut chain = open(&binding, &profile, &genesis);
+    // Deeper than the retained changes, so that going back needs a replay.
+    chain.max_retained = 16;
     let first = grow(&mut chain, &alice, &genesis.hash, depth);
-    assert_eq!(chain.checkpoints.len(), 1);
+    assert_eq!((chain.changes.len(), chain.retained.len()), (16, 16));
 
     let mut direct = open(&binding, &profile, &genesis);
     let rival = grow(&mut direct, &bob, &genesis.hash, depth + 1);
@@ -364,13 +375,15 @@ fn a_deep_reorganization_replays_to_the_same_state() {
     assert!(switches >= 1);
     assert_eq!(chain.tip, rival[depth].hash);
     let (ours, theirs) = (chain.ledger().unwrap(), direct.ledger().unwrap());
+    assert_eq!(complete(ours), complete(theirs));
     assert_eq!(ours.totals(), theirs.totals());
-    assert_eq!(ours.state_root().unwrap(), theirs.state_root().unwrap());
+    assert_eq!(ours.state_root(), theirs.state_root());
+    assert_eq!(chain.changes.len(), 16);
     assert!(chain.index().contains(&first[depth - 1].hash));
 }
 
 /// The reward of an accepted block, if it is live at the tip.
-pub(crate) fn live_reward(chain: &Gd08ChainV3<'_>, block: &BlockEnvelopeV3) -> Option<Utxo> {
+pub(crate) fn live_reward(chain: &mut Gd08ChainV3<'_>, block: &BlockEnvelopeV3) -> Option<Utxo> {
     let outpoint = crate::reward_settlement_v3::settlement_outpoint_v3(
         chain.binding.chain_id(),
         &block.hash,
@@ -394,7 +407,7 @@ fn composed_blocks_carry_exactly_the_spends_that_settle() {
         let mut blocks: Vec<BlockEnvelopeV3> = Vec::new();
         let mut offers: Vec<Transaction> = Vec::new();
         for step in 0..30 {
-            for coin in blocks.iter().filter_map(|b| live_reward(&chain, b)) {
+            for coin in blocks.iter().filter_map(|b| live_reward(&mut chain, b)) {
                 if offers.len() < 40 && rng.below(3) == 0 {
                     offers.push(spend_for(&coin, &alice, step, &binding, &binding));
                 }
@@ -409,11 +422,11 @@ fn composed_blocks_carry_exactly_the_spends_that_settle() {
             }
             let claim =
                 build_dormant_hybrid_reward_claim_v3(&alice.address, height, &binding).unwrap();
-            let before = view(&chain);
+            let before = view(&mut chain);
             let draft = chain
                 .compose(parents.clone(), time, claim.clone(), &offers)
                 .unwrap();
-            assert_eq!(view(&chain), before);
+            assert_eq!(view(&mut chain), before);
             let spends = draft.transactions[1..].to_vec();
             carried += spends.len();
             let left_out: Vec<_> = offers
@@ -441,7 +454,7 @@ fn composed_blocks_carry_exactly_the_spends_that_settle() {
             ids.push(block.hash.clone());
             blocks.push(block);
         }
-        check_against_replay(&chain, &ids);
+        check_against_replay(&mut chain, &ids);
     }
     assert!(
         carried >= 20 && refused >= 100 && merges >= 20,
@@ -501,7 +514,7 @@ fn a_spend_carried_by_a_red_block_settles_later() {
     );
     let mut ids: Vec<_> = chain.bodies.keys().cloned().collect();
     ids.sort_by_key(|id| chain.bodies[id].header.height);
-    check_against_replay(&chain, &ids);
+    check_against_replay(&mut chain, &ids);
 }
 
 #[test]
@@ -521,7 +534,7 @@ fn composed_blocks_stop_at_the_body_budget() {
     }
     let offers: Vec<_> = blocks
         .iter()
-        .filter_map(|block| live_reward(&chain, block))
+        .filter_map(|block| live_reward(&mut chain, block))
         .map(|coin| spend_for(&coin, &alice, 1, &binding, &binding))
         .collect();
     assert!(offers.len() > cap);
@@ -536,4 +549,63 @@ fn composed_blocks_stop_at_the_body_budget() {
         chain.accept(&seal(&profile, draft)).unwrap().totals.fees,
         cap as u64
     );
+}
+
+/// After a partition, a node takes the other branch block by block. It must not go back
+/// to its own tip after each of them.
+#[test]
+fn a_long_branch_is_taken_without_going_back_and_forth() {
+    let (genesis, binding, profile) = setup();
+    let mut ours = open(&binding, &profile, &genesis);
+    let mut theirs = open(&binding, &profile, &genesis);
+    let branch = |chain: &mut Gd08ChainV3<'_>, miner: &Key, length: usize| {
+        let mut blocks: Vec<BlockEnvelopeV3> = Vec::new();
+        for _ in 0..length {
+            let parent = blocks.last().map_or(&genesis.hash, |block| &block.hash);
+            let block = solved(
+                chain,
+                &[parent.clone().as_str()],
+                miner,
+                500_000_000,
+                vec![],
+            );
+            chain.accept(&block).unwrap();
+            blocks.push(block);
+        }
+        blocks
+    };
+    let own = branch(&mut ours, &key(0x21), 30);
+    let other = branch(&mut theirs, &key(0x42), 33);
+    let before = view(&mut ours);
+    let forged = {
+        let mut block = other[20].clone();
+        block.header.state_root = "11".repeat(32);
+        seal(&profile, block)
+    };
+    // Far less than the distance between both tips. Only the first block may replay.
+    ours.max_retained = 34;
+    for (count, block) in other.iter().enumerate() {
+        if count == 20 {
+            rejected(ours.accept(&forged), "state root");
+            assert_eq!(ours.at, other[19].hash);
+        }
+        let receipt = ours.accept(block).unwrap();
+        assert_eq!(ours.at, block.hash);
+        // Readers still see the selected tip.
+        let (root, totals) = ours.tip_state().unwrap();
+        assert_eq!(receipt.totals, totals);
+        // Equal lengths are decided by the lowest ID.
+        if count < 29 {
+            assert!(!receipt.selected);
+            assert_eq!((&before.3, before.2), (root, totals));
+        }
+    }
+    let tip = other.last().unwrap();
+    let merged = [own.last().unwrap().hash.as_str(), &tip.hash];
+    let join = solved(&mut ours, &merged, &key(0x21), 500_000_000, vec![]);
+    ours.accept(&join).unwrap();
+    let mut ids = vec![genesis.hash.clone()];
+    ids.extend(own.iter().chain(&other).map(|block| block.hash.clone()));
+    ids.push(join.hash);
+    check_against_replay(&mut ours, &ids);
 }

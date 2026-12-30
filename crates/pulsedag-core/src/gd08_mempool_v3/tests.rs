@@ -20,7 +20,7 @@ fn wire(tx: &Transaction) -> Vec<u8> {
 /// Admit at the current tip. The number of blocks identifies the state.
 fn admit(
     pool: &mut Gd08MempoolV3,
-    chain: &Gd08ChainV3<'_>,
+    chain: &mut Gd08ChainV3<'_>,
     tx: &Transaction,
     budget: &mut AttemptedAuthorizationBudgetV3,
 ) -> Result<DormantHybridMempoolAdmissionV3, DormantHybridMempoolRejectV3> {
@@ -28,11 +28,30 @@ fn admit(
     pool.admit(state, chain.ledger().unwrap(), &wire(tx), budget)
 }
 
-fn offered(pool: &mut Gd08MempoolV3, chain: &Gd08ChainV3<'_>) -> Vec<String> {
-    pool.candidates(chain.index().len() as u64, chain.ledger().unwrap())
+fn pending(pool: &Gd08MempoolV3, chain: &mut Gd08ChainV3<'_>) -> usize {
+    pool.pending(chain.index().len() as u64, chain.ledger().unwrap())
+}
+
+fn offered(pool: &mut Gd08MempoolV3, chain: &mut Gd08ChainV3<'_>) -> Vec<String> {
+    let offered = pool
+        .candidates(chain.index().len() as u64, chain.ledger().unwrap())
+        .unwrap();
+    // Without a peer that asks, too, the order holds the pool and nothing else.
+    assert_eq!(pool.order.len(), pool.len());
+    offered.into_iter().map(|tx| tx.txid).collect()
+}
+
+fn since(
+    pool: &mut Gd08MempoolV3,
+    chain: &mut Gd08ChainV3<'_>,
+    after: u64,
+    limit: usize,
+) -> Vec<(u64, String)> {
+    let state = chain.index().len() as u64;
+    pool.pending_since(state, chain.ledger().unwrap(), after, limit)
         .unwrap()
         .into_iter()
-        .map(|tx| tx.txid)
+        .map(|(admission, tx)| (admission, tx.txid))
         .collect()
 }
 
@@ -51,7 +70,7 @@ fn the_pool_follows_the_selected_tip() {
     }
     let coins: Vec<Utxo> = blocks
         .iter()
-        .filter_map(|block| live_reward(&chain, block))
+        .filter_map(|block| live_reward(&mut chain, block))
         .collect();
     let pay =
         |at: usize, fee, nonce| spend_paying(&coins[at], &alice, fee, nonce, &binding, &binding);
@@ -59,15 +78,26 @@ fn the_pool_follows_the_selected_tip() {
     let (mut pool, mut left) = (Gd08MempoolV3::new(&binding).unwrap(), budget());
 
     assert!(matches!(
-        admit(&mut pool, &chain, &tamper(&low, true), &mut left),
+        admit(&mut pool, &mut chain, &tamper(&low, true), &mut left),
         Err(DormantHybridMempoolRejectV3::Invalid(_))
     ));
     for tx in [&low, &high, &middle] {
-        admit(&mut pool, &chain, tx, &mut left).unwrap();
+        admit(&mut pool, &mut chain, tx, &mut left).unwrap();
     }
     assert_eq!((pool.len(), pool.admitted()), (3, 3));
+    assert_eq!(pending(&pool, &mut chain), 3);
     let ranked = [&high.txid, &middle.txid, &low.txid].map(String::clone);
-    assert_eq!(offered(&mut pool, &chain), ranked);
+    assert_eq!(offered(&mut pool, &mut chain), ranked);
+    // Peers follow the order of admission instead.
+    assert_eq!(
+        since(&mut pool, &mut chain, 0, 2),
+        [(1, low.txid.clone()), (2, high.txid.clone())]
+    );
+    assert_eq!(
+        since(&mut pool, &mut chain, 2, 2),
+        [(3, middle.txid.clone())]
+    );
+    assert!(since(&mut pool, &mut chain, 3, 2).is_empty());
 
     // One spend settles and another loses its coin to a spend the pool never saw.
     let block = solved(
@@ -78,10 +108,17 @@ fn the_pool_follows_the_selected_tip() {
         vec![high.clone(), pay(2, 1, 2)],
     );
     chain.accept(&block).unwrap();
-    assert_eq!(offered(&mut pool, &chain), std::slice::from_ref(&low.txid));
+    assert_eq!(pending(&pool, &mut chain), 1);
+    assert_eq!((pool.len(), pool.admitted()), (3, 3));
+    // The first of them stays, with its place in the order.
+    assert_eq!(since(&mut pool, &mut chain, 0, 9), [(1, low.txid.clone())]);
+    assert_eq!(
+        offered(&mut pool, &mut chain),
+        std::slice::from_ref(&low.txid)
+    );
 
     assert!(matches!(
-        admit(&mut pool, &chain, &high, &mut left),
+        admit(&mut pool, &mut chain, &high, &mut left),
         Err(DormantHybridMempoolRejectV3::Invalid(_))
     ));
 }
@@ -103,17 +140,19 @@ fn a_spend_carried_by_a_red_block_is_offered_again() {
         first.unwrap()
     };
     let origin = grow(&mut chain, &mut tip);
-    let coin = live_reward(&chain, &origin).unwrap();
+    let coin = live_reward(&mut chain, &origin).unwrap();
     let spend = |nonce| spend_paying(&coin, &alice, 1, nonce, &binding, &binding);
     let (mut pool, mut left) = (Gd08MempoolV3::new(&binding).unwrap(), budget());
-    admit(&mut pool, &chain, &spend(1), &mut left).unwrap();
+    admit(&mut pool, &mut chain, &spend(1), &mut left).unwrap();
 
     let late = solved(&mut chain, &[&tip], &bob, 500_000_000, vec![spend(1)]);
     chain.accept(&late).unwrap();
+    assert_eq!(pending(&pool, &mut chain), 0);
     grow(&mut chain, &mut tip);
     let join = solved(&mut chain, &[&tip, &late.hash], &alice, 500_000_000, vec![]);
     chain.accept(&join).unwrap();
     assert!(chain.ledger().unwrap().live().contains_key(&coin.outpoint));
 
-    assert_eq!(offered(&mut pool, &chain), [spend(1).txid]);
+    assert_eq!(pending(&pool, &mut chain), 1);
+    assert_eq!(offered(&mut pool, &mut chain), [spend(1).txid]);
 }

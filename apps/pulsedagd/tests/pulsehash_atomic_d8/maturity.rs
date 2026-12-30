@@ -127,7 +127,7 @@ async fn serve_and_recover() {
     // K=3 shares the independently pinned matrix/Q64/D=8 config with the
     // atomic corpus. K=32 commits its distinct eligible-prefix config.
     let config = match profile.as_str() {
-        "k3" => bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
+        "k3" => bytes32("ed583aabc6abe2e41fb0360f23ef87b8c56d772f178e9594db1c7942b852ef0c"),
         "k32" => bytes32(pins["config"].as_str().unwrap()),
         _ => unreachable!("profile checked above"),
     };

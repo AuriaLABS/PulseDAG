@@ -1,14 +1,17 @@
 #![cfg(feature = "pulsehash-study")]
 //! Mining over the durable GD-08 history with the real CPU worker.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Barrier,
+};
 
 use pulsedag_core::{
-    hybrid_mempool_v3::AttemptedAuthorizationBudgetV3, pow_v3::pulsehash_cpu_study::CpuProfile,
+    block_envelope_v3::BlockEnvelopeV3, pow_v3::pulsehash_cpu_study::CpuProfile, types::Transaction,
 };
 use pulsedag_miner::protocol_backend::{mine_pulsehash_study_job, ProtocolNoncePartition};
 use pulsedag_rpc::pulsehash_d8_study::{
-    Gd08AdmissionError, Gd08Work, Gd08WorkError, Gd08WorkRpc,
+    gd08_node_router, Gd08Work, Gd08WorkError, Gd08WorkHost, Gd08WorkRpc,
     PulseHashD8NonceSubmission as Solution,
 };
 use pulsedag_storage::Gd08JournalV3;
@@ -236,20 +239,85 @@ fn concurrent_workers_lose_no_accepted_block() {
     assert_eq!(reopened.base().unwrap(), base);
 }
 
+struct NoMining;
+
+impl Gd08WorkHost for NoMining {
+    fn now_ns(&self) -> u64 {
+        START
+    }
+    fn claim(&self, _: u64) -> Result<Transaction, String> {
+        Err("not a miner".into())
+    }
+    fn published(&self, _: &BlockEnvelopeV3) {}
+}
+
+/// The HTTP routes as a wallet sees them.
+struct Wallet {
+    routes: axum::Router,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Wallet {
+    fn new(rpc: Arc<Gd08WorkRpc<'static>>) -> Self {
+        Self {
+            routes: gd08_node_router(rpc, Arc::new(NoMining)),
+            runtime: tokio::runtime::Runtime::new().unwrap(),
+        }
+    }
+
+    fn call(&self, method: &str, uri: &str, body: &[u8]) -> (u16, serde_json::Value) {
+        use tower::ServiceExt;
+
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "127.0.0.1:1")
+            .header("content-type", "application/octet-stream")
+            .body(axum::body::Body::from(body.to_vec()))
+            .unwrap();
+        self.runtime.block_on(async {
+            let response = self.routes.clone().oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        })
+    }
+
+    fn send(&self, wire: &[u8]) -> (u16, serde_json::Value) {
+        self.call("POST", "/spends", wire)
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let (status, body) = self.call("GET", "/status", b"");
+        assert_eq!(status, 200);
+        body
+    }
+
+    fn coins(&self, address: &str) -> serde_json::Value {
+        let (status, coins) = self.call("GET", &format!("/coins/{address}"), b"");
+        assert_eq!(status, 200);
+        coins
+    }
+}
+
 /// From an empty chain to a settled user spend, with the production maturity. Slow: it
 /// mines the 7,200 blocks that a first reward waits for.
 #[test]
 #[ignore = "mines 7,200 blocks; run explicitly"]
 fn a_pending_spend_is_mined_once_its_coin_matures() {
-    let fixture = fixture();
-    let startup = authenticate(&fixture.pin);
+    // The router needs state that is `'static`.
+    let fixture: &'static _ = Box::leak(Box::new(fixture()));
+    let startup: &'static _ = Box::leak(Box::new(authenticate(&fixture.pin)));
     let binding = startup.binding();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal");
     let journal =
-        Gd08JournalV3::create(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
-    let rpc = Gd08WorkRpc::new(journal, &fixture.profile).unwrap();
+        Gd08JournalV3::create(&path, startup, &fixture.profile, &fixture.genesis).unwrap();
+    let rpc = Arc::new(Gd08WorkRpc::new(journal, &fixture.profile).unwrap());
     let owner = Owner::new(5);
+    let wallet = Wallet::new(rpc.clone());
     let mut now = START;
     let mut mine = |rpc: &Gd08WorkRpc<'_>| {
         now += STEP;
@@ -262,12 +330,9 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
     };
     let first = mine(&rpc);
     let coin = owner.reward(&first, rpc.journal().base().unwrap().totals.reserved);
-    let mut budget = AttemptedAuthorizationBudgetV3::new(100);
     let spend = owner.pay(&coin, 1_000, 1, binding);
-    assert!(matches!(
-        rpc.admit(&spend.1, &mut budget),
-        Err(Gd08AdmissionError::Refused(_))
-    ));
+    assert_eq!(wallet.send(&spend.1).0, 422);
+    assert_eq!(wallet.coins(&coin.address)["count"], 0);
     while rpc.journal().base().unwrap().totals.balance == 0 {
         mine(&rpc);
     }
@@ -277,7 +342,17 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
     let before = rpc
         .work(START + 8_000 * STEP, |height| owner.claim(height, binding))
         .unwrap();
-    rpc.admit(&spend.1, &mut budget).unwrap();
+    let coins = wallet.coins(&coin.address);
+    assert_eq!(
+        (&coins["count"], &coins["total"]),
+        (&1.into(), &coin.amount.into())
+    );
+    assert_eq!(coins["coins"][0]["outpoint"]["txid"], coin.outpoint.txid);
+    let (status, answer) = wallet.send(&spend.1);
+    assert_eq!((status, &answer["txid"]), (202, &spend.0.clone().into()));
+    assert_eq!(wallet.send(&spend.1).0, 409);
+    let rival = owner.pay(&coin, 2_000, 2, binding);
+    assert_eq!(wallet.send(&rival.1).0, 409);
     assert_eq!(rpc.pending(), Ok(1));
     let same = rpc
         .work(START + 8_001 * STEP, |height| owner.claim(height, binding))
@@ -287,14 +362,51 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
         .work(START + 8_002 * STEP, |height| owner.claim(height, binding))
         .unwrap();
     assert_ne!(after, before);
-    let block = rpc
-        .submit(&solve(&fixture.profile, &after, 0))
-        .unwrap()
-        .block;
+    let pending = wallet.status();
+    assert_eq!(pending["generation"], 7_201);
+    assert_eq!(pending["fees"], 0);
+    assert_eq!(pending["pending_spends"], 1);
+
+    // A read racing publication may see either complete state, never a mix.
+    let solution = solve(&fixture.profile, &after, 0);
+    let start = Barrier::new(2);
+    let (block, concurrent) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            start.wait();
+            wallet.status()
+        });
+        start.wait();
+        let block = rpc.submit(&solution).unwrap().block;
+        (block, reader.join().unwrap())
+    });
+
+    // The miner can stop here. No new job or admission may refresh the pool first.
+    let settled = wallet.status();
+    assert_eq!(settled["generation"], 7_202);
+    assert_eq!(settled["tip"], block.hash);
+    assert_eq!(settled["fees"], 1_000);
+    assert_eq!(settled["pending_spends"], 0);
+    assert!(concurrent == pending || concurrent == settled);
+    assert_eq!(rpc.pending(), Ok(0));
     assert_eq!(block.transactions.len(), 2);
     assert_eq!(block.transactions[1].txid, spend.0);
     let base = rpc.journal().base().unwrap();
     assert_eq!(base.totals.fees, 1_000);
+
+    // A second reward matures too. Identify the spent coin and change by outpoint.
+    let coins = wallet.coins(&coin.address);
+    assert_eq!(coins["generation"], settled["generation"]);
+    assert_eq!(coins["total"], settled["balance"]);
+    let listed = coins["coins"].as_array().unwrap();
+    assert_eq!(listed.len() as u64, coins["count"]);
+    let spent = serde_json::to_value(&coin.outpoint).unwrap();
+    assert!(listed.iter().all(|held| held["outpoint"] != spent));
+    let change = listed
+        .iter()
+        .find(|held| held["outpoint"]["txid"] == spend.0 && held["outpoint"]["index"] == 0)
+        .unwrap();
+    assert_eq!(change["address"], coin.address);
+    assert_eq!(change["amount"], coin.amount - 1_000);
 
     // The paid spend is not offered again, and the state survives a reopening.
     let next = rpc
@@ -305,9 +417,17 @@ fn a_pending_spend_is_mined_once_its_coin_matures() {
         .unwrap()
         .block;
     assert_eq!((next.transactions.len(), rpc.pending()), (1, Ok(0)));
+    assert_eq!(wallet.send(&spend.1).0, 422);
     let base = rpc.journal().base().unwrap();
-    drop(rpc);
-    let reopened =
-        Gd08JournalV3::open(&path, &startup, &fixture.profile, &fixture.genesis).unwrap();
+    let status = wallet.status();
+    let coins = wallet.coins(&coin.address);
+    drop(wallet);
+    drop(Arc::try_unwrap(rpc).ok().unwrap());
+    let reopened = Gd08JournalV3::open(&path, startup, &fixture.profile, &fixture.genesis).unwrap();
     assert_eq!(reopened.base().unwrap(), base);
+    let wallet = Wallet::new(Arc::new(
+        Gd08WorkRpc::new(reopened, &fixture.profile).unwrap(),
+    ));
+    assert_eq!(wallet.status(), status);
+    assert_eq!(wallet.coins(&coin.address), coins);
 }

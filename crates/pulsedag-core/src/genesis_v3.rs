@@ -77,7 +77,7 @@ pub fn dormant_native_genesis_envelope_v3_ns(
         ));
     }
     let transactions = Vec::new();
-    let state_root = UtxoState::default().compute_state_root()?;
+    let state_root = UtxoState::default().compute_state_root_v3()?;
     let header = BlockHeaderV3 {
         version: BLOCK_HEADER_VERSION_V3,
         parents: vec![],
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(genesis.header.merkle_root, compute_merkle_root(&[]));
         assert_eq!(
             genesis.header.state_root,
-            UtxoState::default().compute_state_root().unwrap()
+            UtxoState::default().compute_state_root_v3().unwrap()
         );
         assert_eq!(
             genesis.hash,
@@ -250,7 +250,7 @@ mod tests {
         // Test-only candidate identity: NOT the frozen mainnet genesis.
         assert_eq!(
             genesis.hash,
-            "0e270106fe8e3a64b65ec84fa188e493c0b2219b98b82bb33a1db8b7bb343557"
+            "504d1551460aa036be0ed395cf6d7d698f188623188ca3448f4e581a5ae293e6"
         );
         assert_eq!(GENESIS_ISSUANCE_ATOMS, 0);
     }

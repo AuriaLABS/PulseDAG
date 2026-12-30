@@ -136,7 +136,7 @@ fn reconstructed_state(coins: &[Utxo]) -> Result<(String, u128), String> {
     state
         .validate_deterministic_indexes()
         .map_err(|e| e.to_string())?;
-    let root = state.compute_state_root().map_err(|e| e.to_string())?;
+    let root = state.compute_state_root_v3().map_err(|e| e.to_string())?;
     Ok((root, supply))
 }
 

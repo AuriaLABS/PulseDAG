@@ -36,7 +36,7 @@ use crate::{
     },
     native_parent_dag_context_v3::MAX_DORMANT_V3_DAG_HEADERS,
     spend_authorization_v3::{SpendApplicationV3, SpendPositionV3, SpendProvenanceV3},
-    state::UtxoState,
+    state_tree_v3::StateTreeV3,
     tx_v3::ChainBindingV3,
     types::{BlockId, OutPoint, Transaction, Utxo},
 };
@@ -308,17 +308,11 @@ pub(crate) fn strict_pasts<'e>(
     Ok(pasts)
 }
 
-pub(crate) fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
-    let mut state = UtxoState::default();
-    for (outpoint, coin) in live {
-        state
-            .address_index
-            .entry(coin.address.clone())
-            .or_default()
-            .push(outpoint.clone());
-        state.utxos.insert(outpoint.clone(), coin.clone());
+fn live_root(live: &BTreeMap<OutPoint, Utxo>) -> Result<String, PulseError> {
+    if live.iter().any(|(key, coin)| *key != coin.outpoint) {
+        return Err(reject("live output under another outpoint"));
     }
-    state.compute_state_root()
+    Ok(live.values().collect::<StateTreeV3>().state_root())
 }
 
 // Only parent-state outputs can fund an ordinary spend. Releases from the

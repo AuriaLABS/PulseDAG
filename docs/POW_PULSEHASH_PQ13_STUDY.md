@@ -190,8 +190,8 @@ this hash circuit. The prehash and matrix are classical constants.
 
 | Profile | Toffoli gates | Toffoli layers | Allocated logical wires |
 | --- | ---: | ---: | ---: |
-| Matrix v1.1 integer | 1,387,960 | 1,311,400 | 42,560 |
-| Matrix v1.1 Q64 | 1,393,784 | 1,317,224 | 42,560 |
+| Matrix v1.1 integer | 1,389,936 | 1,313,376 | 42,560 |
+| Matrix v1.1 Q64 | 1,367,432 | 1,290,872 | 42,560 |
 | SHAKE256-24 either profile | 153,600 | 480 | 80,064 |
 
 Both nonce-dependent calls fit one padded 136-byte rate block apiece.
@@ -236,8 +236,8 @@ columns include the entire iteration with different comparison schedules.
 
 | Profile | Wires | Serial comparator depth total | Tree comparator depth total | Tree total gates |
 | --- | ---: | ---: | ---: | ---: |
-| Matrix integer | 42,560 | 24,282 | 23,804 | 1,389,106 |
-| Matrix Q64 | 42,560 | 24,978 | 24,500 | 1,394,930 |
+| Matrix integer | 42,560 | 24,834 | 24,356 | 1,391,082 |
+| Matrix Q64 | 42,560 | 23,138 | 22,660 | 1,368,578 |
 | SHAKE256-24 either | 80,064 | 810 | 332 | 154,746 |
 
 For both designs schedule chi output positions in three layers (0,2),

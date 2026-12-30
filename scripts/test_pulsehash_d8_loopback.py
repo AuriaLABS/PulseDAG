@@ -188,7 +188,7 @@ def run_stream(server, miner, path, pins, profile):
     fast = cases["fast"]
     proposals = [dict(timestamp_ns=b["header"]["timestamp_ns"], transactions=b["transactions"])
                  for b in (fast["release"], fast["signed"])]
-    k, lane = {"k3": (3, 1), "k32": (32, 0)}[profile]
+    k, lane = {"k3": (3, 1), "k32": (32, 1)}[profile]
     before = replay_commitments(blocks, pins, 1, k)
     trusted = dict(opening=blocks, commitments=before, proposals=proposals)
     with tempfile.TemporaryDirectory(prefix="pulsehash-stream-") as directory:

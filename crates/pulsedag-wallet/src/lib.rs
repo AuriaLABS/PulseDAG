@@ -2,6 +2,8 @@
 
 mod backup_verification;
 mod deterministic;
+#[cfg(feature = "pulsehash-study")]
+mod gd08_spend;
 mod hybrid;
 mod hybrid_backup_verification;
 mod hybrid_signing;
@@ -51,6 +53,10 @@ pub use deterministic::{
     WalletDeterministicError, WalletNetworkContext, WALLET_DERIVATION_DOMAIN,
     WALLET_DERIVATION_MAX_INDEX, WALLET_DERIVATION_VERSION, WALLET_MNEMONIC_WORDS,
     WALLET_NETWORK_COMPONENTS,
+};
+#[cfg(feature = "pulsehash-study")]
+pub use gd08_spend::{
+    gd08_address, sign_gd08_payment, Gd08Key, Gd08Payment, Gd08SignedSpend, Gd08SpendError,
 };
 pub use hybrid::{
     derive_wallet_hybrid_key, derive_wallet_hybrid_key_from_seed, WalletHybridDerivedKey,

@@ -7,7 +7,7 @@ use pulsedag_core::{
     header_v3::BlockHeaderV3,
     hybrid_authorization::HybridAuthSignature,
     pqc::{decode_hybrid_public_key_v1, decode_hybrid_signature_v1},
-    pulsehash_startup_study::D8StartupPin,
+    pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
     ChainBindingV3,
 };
 use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
@@ -23,10 +23,10 @@ const USAGE: &str = concat!(
 );
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
-const D8_CHAIN: &str = "980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e";
-const D8_GENESIS: &str = "50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1";
+const D8_CHAIN: &str = "adce884ed4fe33c77c2674639be4b5e70f0113aedbb8029cad53d4f908ae6ac6";
+const D8_GENESIS: &str = "016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371";
 const D8_ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
-const D8_CONFIG: &str = "2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90";
+const D8_CONFIG: &str = "ed583aabc6abe2e41fb0360f23ef87b8c56d772f178e9594db1c7942b852ef0c";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,13 +37,13 @@ struct HeaderHistory {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LocalPin {
-    chain_id: String,
-    genesis: String,
+pub struct LocalPin {
+    pub chain_id: String,
+    pub genesis: String,
     algorithm_digest: String,
     work_rule_digest: String,
-    config_digest: String,
-    genesis_timestamp_ns: u64,
+    pub config_digest: String,
+    pub genesis_timestamp_ns: u64,
     authority: String,
 }
 
@@ -73,6 +73,67 @@ fn digest(field: &str, value: &str) -> Result<[u8; 32]> {
         .map_err(|_| anyhow!("{field} must encode 32 bytes"))
 }
 
+/// A local pin with the profile that its authority signed. Nothing in it is trusted
+/// before [`StartupDocuments::authenticate`].
+pub struct StartupDocuments {
+    pub local: LocalPin,
+    expected: D8StartupPin,
+    ed25519: [u8; 32],
+    ml_dsa_65: Vec<u8>,
+    signature: HybridAuthSignature,
+    payload: Vec<u8>,
+}
+
+impl StartupDocuments {
+    pub fn read(local_path: &Path, signed_path: &Path) -> Result<Self> {
+        let local: LocalPin = read_document(local_path, MAX_DOCUMENT_BYTES)?;
+        let signed: SignedProfile = read_document(signed_path, MAX_DOCUMENT_BYTES)?;
+        let binding =
+            ChainBindingV3::new(local.chain_id.as_str(), digest("genesis", &local.genesis)?)?;
+        let expected = D8StartupPin::new(
+            binding,
+            digest("algorithm digest", &local.algorithm_digest)?,
+            digest("work rule digest", &local.work_rule_digest)?,
+            digest("config digest", &local.config_digest)?,
+            local.genesis_timestamp_ns,
+        )
+        .ok_or_else(|| anyhow!("invalid matrix/Q64/D=8 local identity or genesis pin"))?;
+        let authority = decode_hybrid_public_key_v1(&local.authority)?;
+        let ed25519: [u8; 32] = authority
+            .ed25519
+            .try_into()
+            .map_err(|_| anyhow!("invalid Ed25519 public key length"))?;
+        let signature = decode_hybrid_signature_v1(&signed.signature)?;
+        let signature = HybridAuthSignature {
+            ed25519: signature
+                .ed25519
+                .try_into()
+                .map_err(|_| anyhow!("invalid Ed25519 signature length"))?,
+            ml_dsa_65: signature.ml_dsa_65,
+        };
+        let payload = hex::decode(signed.payload).context("invalid signed startup payload hex")?;
+        Ok(Self {
+            local,
+            expected,
+            ed25519,
+            ml_dsa_65: authority.ml_dsa_65,
+            signature,
+            payload,
+        })
+    }
+
+    pub fn authenticate(&self) -> Result<AuthenticatedD8Startup<'_>> {
+        self.expected
+            .authenticate(
+                &self.payload,
+                &self.ed25519,
+                &self.ml_dsa_65,
+                &self.signature,
+            )
+            .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))
+    }
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let (local_path, signed_path, history) = match args {
         [flag, local, signed] if flag == FLAG => (local, signed, None),
@@ -92,34 +153,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         _ => bail!("{USAGE}"),
     };
-    let local: LocalPin = read_document(Path::new(local_path), MAX_DOCUMENT_BYTES)?;
-    let signed: SignedProfile = read_document(Path::new(signed_path), MAX_DOCUMENT_BYTES)?;
-    let binding = ChainBindingV3::new(local.chain_id.as_str(), digest("genesis", &local.genesis)?)?;
-    let expected = D8StartupPin::new(
-        binding,
-        digest("algorithm digest", &local.algorithm_digest)?,
-        digest("work rule digest", &local.work_rule_digest)?,
-        digest("config digest", &local.config_digest)?,
-        local.genesis_timestamp_ns,
-    )
-    .ok_or_else(|| anyhow!("invalid matrix/Q64/D=8 local identity or genesis pin"))?;
-    let authority = decode_hybrid_public_key_v1(&local.authority)?;
-    let ed25519: [u8; 32] = authority
-        .ed25519
-        .try_into()
-        .map_err(|_| anyhow!("invalid Ed25519 public key length"))?;
-    let signature = decode_hybrid_signature_v1(&signed.signature)?;
-    let signature = HybridAuthSignature {
-        ed25519: signature
-            .ed25519
-            .try_into()
-            .map_err(|_| anyhow!("invalid Ed25519 signature length"))?,
-        ml_dsa_65: signature.ml_dsa_65,
-    };
-    let payload = hex::decode(signed.payload).context("invalid signed startup payload hex")?;
-    let authenticated = expected
-        .authenticate(&payload, &ed25519, &authority.ml_dsa_65, &signature)
-        .ok_or_else(|| anyhow!("PulseHash startup profile failed local pin authentication"))?;
+    let documents = StartupDocuments::read(Path::new(local_path), Path::new(signed_path))?;
+    let local = &documents.local;
+    let authenticated = documents.authenticate()?;
     let binding = authenticated.binding();
     let chain = binding.chain_id();
     let genesis = hex::encode(binding.genesis_hash());

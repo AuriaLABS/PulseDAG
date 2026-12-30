@@ -69,11 +69,34 @@ fn place<'a>(
     role: DormantGd08Role,
     past: &[&BlockEnvelopeV3],
 ) -> Result<(Gd08LedgerV3<'a>, Gd08PositionV3), PulseError> {
-    ledger.clone().apply(Gd08PlacedBlockV3 {
+    let in_past = |hash: &str| past.iter().any(|ancestor| ancestor.hash == hash);
+    let next = Gd08PlacedBlockV3 {
         envelope,
         role,
-        in_past: &|hash| past.iter().any(|ancestor| ancestor.hash == hash),
-    })
+        in_past: &in_past,
+    };
+    let applied = ledger.clone().apply(next);
+
+    // In place, back and forward again. A refused block changes nothing.
+    let (before, mut moving) = (complete(ledger), ledger.clone());
+    if let Ok((_, change)) = moving.place(next) {
+        let after = complete(&applied.as_ref().unwrap().0);
+        assert_eq!(complete(&moving), after);
+        let change = moving.swap(change);
+        assert_eq!(complete(&moving), before);
+        let change = moving.swap(change);
+        assert_eq!(complete(&moving), after);
+        let _ = moving.swap(change);
+    } else {
+        assert!(applied.is_err());
+    }
+    assert_eq!(complete(&moving), before);
+    applied
+}
+
+/// Every field, provenance included.
+pub(crate) fn complete(ledger: &Gd08LedgerV3<'_>) -> String {
+    format!("{ledger:?}")
 }
 
 fn reward_of(envelope: &BlockEnvelopeV3, amount: u64) -> Utxo {
@@ -93,12 +116,12 @@ pub(crate) fn rejected<T: std::fmt::Debug>(result: Result<T, PulseError>, reason
 
 fn same(a: &Gd08LedgerV3<'_>, b: &Gd08LedgerV3<'_>) -> bool {
     a.totals == b.totals
-        && a.state_root().unwrap() == b.state_root().unwrap()
-        && a.placed == b.placed
+        && a.state_root() == b.state_root()
+        && *a.placed == *b.placed
         && a.pending.len() == b.pending.len()
         && a.pending
             .iter()
-            .zip(&b.pending)
+            .zip(b.pending.iter())
             .all(|(x, y)| x.0 == y.0 && x.1.outpoint == y.1.outpoint && x.1.amount == y.1.amount)
 }
 
@@ -193,7 +216,7 @@ fn red_blocks_are_checked_but_never_settle() {
 
     let (after_red, position) = place(base, &red, MergeRed, &past).unwrap();
     assert_eq!(after_red.totals(), base.totals());
-    assert_eq!(after_red.state_root().unwrap(), base.state_root().unwrap());
+    assert_eq!(after_red.state_root(), base.state_root());
     assert_eq!((position.score, position.subsidy), (None, 0));
     assert_eq!(
         position.skipped,
@@ -478,7 +501,7 @@ fn incremental_ledgers_equal_full_replay_across_a_reorganization() {
         let (ledger, merged) = place(&ledger, side, side_role, &past).unwrap();
         assert_eq!(merged.skipped.len(), 1);
         let (sealed, _) = place(&ledger, &tip, Selected, &seen).unwrap();
-        tip.header.state_root = sealed.state_root().unwrap();
+        tip.header.state_root = sealed.state_root();
         tip.hash = compute_block_hash_v3(&tip.header, CHAIN).unwrap();
         let (sealed, _) = place(&ledger, &tip, Selected, &seen).unwrap();
         sealed.require_state_root(&tip.header).unwrap();
@@ -528,7 +551,7 @@ fn incremental_ledgers_equal_full_replay_across_a_reorganization() {
         assert_eq!(positions.len(), 7);
         let paid: Vec<_> = positions.iter().flat_map(|p| p.accepted.clone()).collect();
         assert_eq!(paid, std::slice::from_ref(&winner.txid));
-        outcomes.push((full.state_root().unwrap(), full.totals()));
+        outcomes.push((full.state_root(), full.totals()));
         bodies.remove(&side.hash);
         rejected(
             replay_with_cadence(&binding, &preview, &bodies, &FAST),

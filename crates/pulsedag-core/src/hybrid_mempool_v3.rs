@@ -166,6 +166,16 @@ struct EntryV3 {
     inputs: Vec<Utxo>,
 }
 
+impl EntryV3 {
+    fn still_eligible(&self, eligible_utxos: &BTreeMap<OutPoint, Utxo>) -> bool {
+        self.inputs.iter().all(|record| {
+            eligible_utxos
+                .get(&record.outpoint)
+                .is_some_and(|current| same_record(current, record))
+        })
+    }
+}
+
 /// In-memory dormant pool of hybrid v3 spends, keyed by stable txid.
 #[derive(Debug, Clone)]
 pub struct DormantHybridMempoolV3 {
@@ -369,6 +379,15 @@ impl DormantHybridMempoolV3 {
         }
     }
 
+    /// Count the txids that would survive revalidation without changing the pool.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn eligible_count(&self, eligible_utxos: &BTreeMap<OutPoint, Utxo>) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.still_eligible(eligible_utxos))
+            .count()
+    }
+
     /// Moves the pool to the authenticated eligible view of `epoch`. Keeps an entry
     /// (and its witness cache) only if every input record it was admitted against is
     /// still present and identical in `eligible_utxos`; no signature is re-verified,
@@ -382,13 +401,7 @@ impl DormantHybridMempoolV3 {
         let stale: Vec<String> = self
             .entries
             .iter()
-            .filter(|(_, entry)| {
-                !entry.inputs.iter().all(|record| {
-                    eligible_utxos
-                        .get(&record.outpoint)
-                        .is_some_and(|current| same_record(current, record))
-                })
-            })
+            .filter(|(_, entry)| !entry.still_eligible(eligible_utxos))
             .map(|(txid, _)| txid.clone())
             .collect();
         for txid in &stale {
@@ -940,6 +953,8 @@ mod tests {
         let mut next = f.view.clone();
         next.remove(&f.a1);
         next.get_mut(&f.b0).unwrap().amount = 701;
+        assert_eq!(f.pool.eligible_count(&next), 1);
+        assert_eq!(f.pool.eligible_count(&f.view), 3);
         let stale = DormantHybridMempoolRejectV3::StaleEpoch {
             pool_epoch: EPOCH,
             view_epoch: EPOCH + 1,

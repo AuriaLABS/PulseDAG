@@ -129,9 +129,46 @@ fn branches_merges_and_reorganizations_survive_reopening() {
 
     let journal = reopen().unwrap();
     assert_eq!((journal.base().unwrap(), rows(&journal)), before);
-    let (a4, _) = go(&journal, &[&a3], 1);
+    // A peer can follow the order of acceptance, which a replay keeps.
+    let order = [&a1, &b1, &b2, &a2, &a3, &b3, &b4].map(|block| block.hash.clone());
+    assert_eq!(journal.accepted_since(0, 9).unwrap(), (7, order.to_vec()));
+    assert_eq!(
+        journal.accepted_since(2, 3).unwrap(),
+        (7, order[2..5].to_vec())
+    );
+    assert_eq!(journal.accepted_since(8, 9).unwrap(), (7, vec![]));
+    let unknown = "ab".repeat(32);
+    let asked = vec![unknown.clone(), order[6].clone(), genesis.hash.clone()];
+    assert_eq!(
+        journal.missing(asked).unwrap(),
+        std::slice::from_ref(&unknown)
+    );
+    assert_eq!(journal.body(&order[3]).unwrap().unwrap().hash, a2.hash);
+    assert!(journal.body(&unknown).unwrap().is_none());
+    let (a4, side) = go(&journal, &[&a3], 1);
+    // The journal accepted a4, but wallet reads must still use b4's ledger.
+    assert!(!side.selected);
+    let (base, (generation, root, totals)) = journal
+        .read_with_base(|generation, ledger| {
+            let root = ledger.state_root();
+            (generation, root, ledger.totals())
+        })
+        .unwrap();
+    assert_eq!(base, journal.base().unwrap());
+    assert_eq!(base.generation, 8);
+    assert_eq!(base.tip, b4.hash);
+    assert_eq!(generation, base.generation);
+    assert_eq!(root, base.state_root);
+    assert_eq!(totals, base.totals);
+
     let (a5, switched) = go(&journal, &[&a4], 1);
     assert!(switched.selected && switched.reorganized);
+    let (base, root) = journal
+        .read_with_base(|_, ledger| ledger.state_root())
+        .unwrap();
+    assert_eq!(base.generation, 9);
+    assert_eq!(base.tip, a5.hash);
+    assert_eq!(root, base.state_root);
     let (merge, merged) = go(&journal, &[&a5, &b4], 3);
     assert!(merged.selected && !merged.reorganized);
     let base = journal.base().unwrap();
@@ -206,6 +243,10 @@ fn an_uncertain_write_closes_the_writer_until_it_is_replayed() {
         );
         assert!(matches!(
             journal.base(),
+            Err(Gd08JournalError::Unavailable(_))
+        ));
+        assert!(matches!(
+            journal.read_with_base(|_, _| ()),
             Err(Gd08JournalError::Unavailable(_))
         ));
         assert!(matches!(

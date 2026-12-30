@@ -8,6 +8,8 @@ mod dependency_evidence;
 mod direct_getblock_authority;
 mod fast_sync_bootstrap;
 mod final_quiescence;
+#[cfg(feature = "pulsehash-study")]
+mod gd08_node;
 #[allow(dead_code)]
 mod native_v3_accepted_getblock_authority;
 #[cfg(feature = "pulsehash-study")]
@@ -2078,7 +2080,7 @@ fn usage() -> &'static str {
 fn print_help_and_exit() {
     println!("{}", usage());
     #[cfg(feature = "pulsehash-study")]
-    println!("{}", native_v3_identity_check::USAGE);
+    println!("{}\n{}", native_v3_identity_check::USAGE, gd08_node::USAGE);
     #[cfg(feature = "pulsehash-study")]
     println!(
         "offline profile check: pulsedagd --check-pulsehash-startup LOCAL_PIN_JSON SIGNED_PROFILE_JSON"
@@ -2102,6 +2104,13 @@ async fn main() -> Result<()> {
         return native_v3_identity_check::run(&cli_args);
         #[cfg(not(feature = "pulsehash-study"))]
         anyhow::bail!("native-v3 identity preflight requires the pulsehash-study feature");
+    }
+    // Reserve the GD-08 namespace in every build, malformed and mixed calls included.
+    if cli_args.iter().any(|arg| arg.starts_with("--gd08")) {
+        #[cfg(feature = "pulsehash-study")]
+        return gd08_node::run(&cli_args).await;
+        #[cfg(not(feature = "pulsehash-study"))]
+        anyhow::bail!("the GD-08 study node requires the pulsehash-study feature");
     }
     // The existing signed-pin diagnostics must fail closed in a normal build
     // too. Do not let an omitted feature route them into Config and storage.

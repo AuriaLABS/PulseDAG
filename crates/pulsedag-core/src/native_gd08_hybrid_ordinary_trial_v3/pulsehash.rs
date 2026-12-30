@@ -106,7 +106,7 @@ fn zero_issuance_order(
         DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
         &[],
     )?;
-    let empty = UtxoState::default().compute_state_root()?;
+    let empty = live_root(&BTreeMap::new())?;
     for block in envelopes.values() {
         if block.header.state_root != empty {
             return Err(reject("nonempty pre-maturity branch root"));
@@ -275,7 +275,7 @@ fn matched_work_red_clocks() {
     // topologies that happen to yield the same score and issuance.
     assert_eq!(
         hex::encode(Sha256::digest(&bytes)),
-        "7dc1cef2b3a3fbb9715314277e68ef6f810cd341cb07ed832bab26aa507defda"
+        "f895237b77f565359c1e1c255158870a89f0fe3a8168902724b8e2359faad04b"
     );
     let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(cases.len(), 35);

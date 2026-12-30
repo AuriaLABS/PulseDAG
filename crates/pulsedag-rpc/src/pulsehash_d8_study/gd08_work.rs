@@ -34,7 +34,7 @@ use sha3::{Digest, Sha3_256};
 use super::PulseHashD8NonceSubmission;
 
 mod http;
-pub use http::{gd08_work_router, Gd08WorkHost};
+pub use http::{gd08_node_router, gd08_work_router, Gd08WorkHost};
 
 /// Jobs kept open. The oldest is dropped beyond this.
 const MAX_OPEN_JOBS: usize = 16;
@@ -149,9 +149,41 @@ impl<'a> Gd08WorkRpc<'a> {
             .map_err(Gd08AdmissionError::Refused)
     }
 
-    /// Spends waiting for a block.
+    /// Spends still eligible at the published tip, even if mining has stopped.
     pub fn pending(&self) -> Result<usize, Gd08WorkError> {
-        self.pool().map(|pool| pool.len())
+        let pool = self.pool()?;
+        Ok(self
+            .journal
+            .read_ledger(|state, ledger| pool.pending(state, ledger))?)
+    }
+
+    /// Hold the pool before the journal, as in admission and work selection.
+    /// A peer can publish a block without taking the jobs lock.
+    fn wallet_status(&self) -> Result<(Gd08BaseV3, usize), Gd08WorkError> {
+        let pool = self.pool()?;
+        Ok(self
+            .journal
+            .read_with_base(|state, ledger| pool.pending(state, ledger))?)
+    }
+
+    /// Spends admitted so far, whether or not they are still pending.
+    pub fn admitted(&self) -> Result<u64, Gd08WorkError> {
+        self.pool().map(|pool| pool.admitted())
+    }
+
+    /// The admissions so far and up to `limit` pending spends after admission `since`.
+    /// See `Gd08MempoolV3::pending_since`.
+    pub fn pending_since(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> Result<(u64, Vec<(u64, Transaction)>), Gd08WorkError> {
+        let mut pool = self.pool()?;
+        let spends = self
+            .journal
+            .read_ledger(|state, ledger| pool.pending_since(state, ledger, since, limit))?
+            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
+        Ok((pool.admitted(), spends))
     }
 
     /// Peer blocks go straight to the writer. Open jobs remain valid.
