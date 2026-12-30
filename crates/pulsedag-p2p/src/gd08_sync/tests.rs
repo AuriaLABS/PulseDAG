@@ -18,6 +18,8 @@ const VALID: u64 = 0;
 const INVALID: u64 = 1;
 /// Ahead of the clock until `Toy::late` is set.
 const EARLY: u64 = 2;
+/// Below the finality point of every node but its miner.
+const DEEP: u64 = 3;
 
 #[derive(Default)]
 struct Toy {
@@ -100,7 +102,13 @@ impl Gd08SyncHost for Toy {
         if block.header.nonce == EARLY && !self.late.load(Ordering::Relaxed) {
             return Ok(Gd08Verdict::Early);
         }
-        if block.header.nonce == INVALID || !block.header.parents.iter().all(known) {
+        if !block.header.parents.iter().all(known) {
+            return Ok(Gd08Verdict::MissingParent);
+        }
+        if block.header.nonce == DEEP {
+            return Ok(Gd08Verdict::BelowFinality);
+        }
+        if block.header.nonce == INVALID {
             return Ok(Gd08Verdict::Invalid("toy".into()));
         }
         blocks.push(block.clone());
@@ -322,6 +330,36 @@ async fn invalid_blocks_other_networks_and_strangers_are_refused() {
     assert_eq!(b.names().len(), 4);
     assert!(stranger.names().is_empty() && other.names().is_empty());
     for node in [node_a, node_b, node_other, node_stranger] {
+        node.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn blocks_below_finality_are_left_out_without_blaming_the_peer() {
+    let [a, b, c] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 3);
+    a.mine("deep", &["a0"], DEEP);
+    a.mine("above", &["deep"], VALID);
+    a.mine("next", &["a2"], VALID);
+    // Not left out for its depth: C lists a block whose parent it never had.
+    c.mine("orphan", &["ghost"], VALID);
+    let node_b = start(&b, 2, "g", &[(id(1), nowhere()), (id(3), nowhere())]).await;
+    let node_a = start(&a, 1, "g", &[node_b.peer()]).await;
+    until("B has the rest", || b.names().contains("next")).await;
+    a.mine("late", &["above"], VALID);
+    a.mine("last", &["next"], VALID);
+    until("B goes on", || b.names().contains("last")).await;
+    let expected = ["a0", "a1", "a2", "last", "next"].map(String::from);
+    assert_eq!(b.names(), expected.into());
+    assert_eq!(b.refusals(), 0);
+    let node_c = start(&c, 3, "g", &[node_b.peer()]).await;
+    until("C is refused", || b.refusals() == 1).await;
+    let events = b.events.lock().unwrap().clone();
+    let diverged = |event: &&Gd08SyncEvent| matches!(event, Gd08SyncEvent::Diverged(_));
+    assert_eq!(events.iter().filter(diverged).count(), 1);
+    assert!(events.contains(&Gd08SyncEvent::Diverged(id(1))));
+    assert!(events.contains(&Gd08SyncEvent::Refused(id(3), "missing parent".into())));
+    for node in [node_a, node_b, node_c] {
         node.stop().await;
     }
 }
