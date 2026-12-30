@@ -29,10 +29,25 @@ fn admit(
 }
 
 fn offered(pool: &mut Gd08MempoolV3, chain: &Gd08ChainV3<'_>) -> Vec<String> {
-    pool.candidates(chain.index().len() as u64, chain.ledger().unwrap())
+    let offered = pool
+        .candidates(chain.index().len() as u64, chain.ledger().unwrap())
+        .unwrap();
+    // Without a peer that asks, too, the order holds the pool and nothing else.
+    assert_eq!(pool.order.len(), pool.len());
+    offered.into_iter().map(|tx| tx.txid).collect()
+}
+
+fn since(
+    pool: &mut Gd08MempoolV3,
+    chain: &Gd08ChainV3<'_>,
+    after: u64,
+    limit: usize,
+) -> Vec<(u64, String)> {
+    let state = chain.index().len() as u64;
+    pool.pending_since(state, chain.ledger().unwrap(), after, limit)
         .unwrap()
         .into_iter()
-        .map(|tx| tx.txid)
+        .map(|(admission, tx)| (admission, tx.txid))
         .collect()
 }
 
@@ -68,6 +83,13 @@ fn the_pool_follows_the_selected_tip() {
     assert_eq!((pool.len(), pool.admitted()), (3, 3));
     let ranked = [&high.txid, &middle.txid, &low.txid].map(String::clone);
     assert_eq!(offered(&mut pool, &chain), ranked);
+    // Peers follow the order of admission instead.
+    assert_eq!(
+        since(&mut pool, &chain, 0, 2),
+        [(1, low.txid.clone()), (2, high.txid.clone())]
+    );
+    assert_eq!(since(&mut pool, &chain, 2, 2), [(3, middle.txid.clone())]);
+    assert!(since(&mut pool, &chain, 3, 2).is_empty());
 
     // One spend settles and another loses its coin to a spend the pool never saw.
     let block = solved(
@@ -78,6 +100,8 @@ fn the_pool_follows_the_selected_tip() {
         vec![high.clone(), pay(2, 1, 2)],
     );
     chain.accept(&block).unwrap();
+    // The first of them stays, with its place in the order.
+    assert_eq!(since(&mut pool, &chain, 0, 9), [(1, low.txid.clone())]);
     assert_eq!(offered(&mut pool, &chain), std::slice::from_ref(&low.txid));
 
     assert!(matches!(

@@ -28,7 +28,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           grep -Fq 'const DIRECT_GETBLOCK_LIVE_REQUESTS_ENABLED: bool = false;' crates/pulsedag-p2p/src/getblock.rs
           grep -Fq 'ProtocolSupport::Outbound' crates/pulsedag-p2p/src/lib.rs
-          if grep -rFq 'ProtocolSupport::Full' crates/pulsedag-p2p/src; then
+          # The GD-08 study exchange has its own protocol and is absent from ordinary builds.
+          grep -B1 -Fx 'pub mod gd08_sync;' crates/pulsedag-p2p/src/lib.rs | grep -Fxq '#[cfg(feature = "pulsehash-study")]'
+          if grep -rF 'ProtocolSupport::Full' crates/pulsedag-p2p/src | grep -qv '^crates/pulsedag-p2p/src/gd08_sync.rs:'; then
             echo "::error::Inbound direct GetBlock support must remain disabled" >&2
             exit 1
           fi

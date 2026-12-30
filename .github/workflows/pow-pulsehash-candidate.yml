@@ -14,6 +14,7 @@ on:
       - "apps/pulsedagd/tests/native_v3_identity_check.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/src/gd08_node.rs"
+      - "apps/pulsedagd/src/gd08_node/peers.rs"
       - "apps/pulsedagd/tests/gd08_node.rs"
       - "apps/pulsedagd/tests/gd08_node/**"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
@@ -52,6 +53,8 @@ on:
       - "crates/pulsedag-core/src/candidate_context_v3.rs"
       - "crates/pulsedag-core/src/pre_nonce_template_v3.rs"
       - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/gd08_sync.rs"
+      - "crates/pulsedag-p2p/src/gd08_sync/tests.rs"
       - "crates/pulsedag-p2p/src/messages.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
@@ -444,7 +447,11 @@ jobs:
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-node.txt
           cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node 2>&1 | tee "$log"
-          grep -Fq 'test result: ok. 2 passed; 0 failed; 1 ignored' "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 1 ignored' "$log"
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib gd08_sync 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          cargo test --locked -p pulsedagd --features pulsehash-study --bin pulsedagd gd08_node:: 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
           # An ordinary build refuses the whole flag namespace before its configuration.
           cargo build --locked -p pulsedagd
           if PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid target/debug/pulsedagd --gd08-study 2>disabled.txt; then exit 1; fi
