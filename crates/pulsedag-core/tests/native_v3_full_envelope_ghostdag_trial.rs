@@ -41,7 +41,7 @@ fn mine(
         difficulty: EASY_BITS,
         nonce: 0,
         merkle_root: compute_merkle_root(&transactions),
-        state_root: UtxoState::default().compute_state_root().unwrap(),
+        state_root: UtxoState::default().compute_state_root_v3().unwrap(),
         blue_score,
         height,
     };

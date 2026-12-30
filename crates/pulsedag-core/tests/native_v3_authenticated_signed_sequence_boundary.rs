@@ -146,7 +146,7 @@ fn authenticated_headers(
 #[test]
 fn true_pow_parent_chain_and_two_linked_ed25519_spends_conserve_fees_and_utxos() {
     let (state, sources) = trusted_test_state();
-    let initial_root = state.utxo.compute_state_root().unwrap();
+    let initial_root = state.utxo.compute_state_root_v3().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let first = signed(sources[0].clone(), 90, 10, 11);
     let second = signed(
@@ -191,11 +191,11 @@ fn true_pow_parent_chain_and_two_linked_ed25519_spends_conserve_fees_and_utxos()
     apply_transaction(&second, &mut independently_applied, 2).unwrap();
     assert_eq!(
         result.resulting_utxo_root,
-        independently_applied.utxo.compute_state_root().unwrap()
+        independently_applied.utxo.compute_state_root_v3().unwrap()
     );
     assert_ne!(a.header.state_root, result.resulting_utxo_root);
     assert_ne!(b.header.state_root, result.resulting_utxo_root);
-    assert_eq!(state.utxo.compute_state_root().unwrap(), initial_root);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), initial_root);
     assert!(inspect_dormant_native_v3_explicit_order_trial(&[b, a], &state).is_err());
 }
 
@@ -240,7 +240,7 @@ fn signed_state_preview_does_not_authenticate_missing_or_wrong_network_ancestry(
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let a = mine(&genesis.hash, 1, 31, signed(sources[0].clone(), 90, 10, 31));
     let b = mine(&a.hash, 2, 32, signed(sources[1].clone(), 95, 5, 32));
-    let original_root = state.utxo.compute_state_root().unwrap();
+    let original_root = state.utxo.compute_state_root_v3().unwrap();
 
     // The old explicit-order fee/UTXO diagnostic does not authenticate PoW,
     // the DAG or the pinned genesis: it is only a disposable state hypothesis.
@@ -266,7 +266,7 @@ fn signed_state_preview_does_not_authenticate_missing_or_wrong_network_ancestry(
         &complete,
     )
     .is_err());
-    assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn conflicting_pow_siblings_cannot_be_settled_by_arbitrary_explicit_order() {
     // ONE synthetic input. Authenticated PoW/ancestry cannot authorize which
     // conflicting transaction receives fees without frozen GD-08 ordering.
     let (state, funding) = trusted_test_state();
-    let original_root = state.utxo.compute_state_root().unwrap();
+    let original_root = state.utxo.compute_state_root_v3().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let a = mine(&genesis.hash, 1, 41, signed(funding[0].clone(), 90, 10, 41));
     let b = mine(&genesis.hash, 1, 42, signed(funding[0].clone(), 85, 15, 42));
@@ -314,7 +314,7 @@ fn conflicting_pow_siblings_cannot_be_settled_by_arbitrary_explicit_order() {
     for order in [[a.clone(), b.clone()], [b, a]] {
         assert!(inspect_dormant_native_v3_explicit_order_trial(&order, &state).is_err());
     }
-    assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
 }
 
 // GD-08 research only: do not pay a fee from an unresolved conflicting branch
@@ -323,7 +323,7 @@ fn conflicting_pow_siblings_cannot_be_settled_by_arbitrary_explicit_order() {
 #[test]
 fn three_pow_siblings_two_conflicts_and_one_independent_spend_never_count_both_fees() {
     let (state, sources) = trusted_test_state();
-    let original_root = state.utxo.compute_state_root().unwrap();
+    let original_root = state.utxo.compute_state_root_v3().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let a = mine(&genesis.hash, 1, 51, signed(sources[0].clone(), 90, 10, 51));
     let b = mine(&genesis.hash, 1, 52, signed(sources[0].clone(), 85, 15, 52));
@@ -377,14 +377,14 @@ fn three_pow_siblings_two_conflicts_and_one_independent_spend_never_count_both_f
     apply_transaction(&c.transactions[1], &mut expected_a, 1).unwrap();
     assert_eq!(
         ac.resulting_utxo_root,
-        expected_a.utxo.compute_state_root().unwrap()
+        expected_a.utxo.compute_state_root_v3().unwrap()
     );
     let mut expected_b = state.clone();
     apply_transaction(&b.transactions[1], &mut expected_b, 1).unwrap();
     apply_transaction(&c.transactions[1], &mut expected_b, 1).unwrap();
     assert_eq!(
         bc.resulting_utxo_root,
-        expected_b.utxo.compute_state_root().unwrap()
+        expected_b.utxo.compute_state_root_v3().unwrap()
     );
 
     // All 3! peer arrival permutations contain a valid double spend and must
@@ -399,7 +399,7 @@ fn three_pow_siblings_two_conflicts_and_one_independent_spend_never_count_both_f
     ] {
         assert!(inspect_dormant_native_v3_explicit_order_trial(&order, &state).is_err());
     }
-    assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
 }
 
 // Two distinct PoW-authenticated siblings can carry the exact same signed
@@ -408,7 +408,7 @@ fn three_pow_siblings_two_conflicts_and_one_independent_spend_never_count_both_f
 #[test]
 fn replicated_signed_transfer_in_two_pow_siblings_never_earns_a_second_fee() {
     let (state, sources) = trusted_test_state();
-    let original_root = state.utxo.compute_state_root().unwrap();
+    let original_root = state.utxo.compute_state_root_v3().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let unique = mine(&genesis.hash, 1, 61, signed(sources[0].clone(), 90, 10, 61));
     let duplicate_tx = signed(sources[1].clone(), 93, 7, 62);
@@ -471,5 +471,5 @@ fn replicated_signed_transfer_in_two_pow_siblings_never_earns_a_second_fee() {
     ] {
         assert!(inspect_dormant_native_v3_explicit_order_trial(&order, &state).is_err());
     }
-    assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
 }

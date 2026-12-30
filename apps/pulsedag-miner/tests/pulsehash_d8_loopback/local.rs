@@ -72,7 +72,7 @@ pub(super) fn check<'a>(
         .checked_worker_job(generation, local, chain, h, id)
         .unwrap();
     let foreign = if chain == pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN {
-        "87d41b14c78954ef3074c5ce70ed7a23c1666156e12908d48afb905a48aebbc6"
+        "f7ec60dd0e44806bedbbef2bea2e612894f615c99e26b33572b320a426cb0b97"
     } else {
         pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN
     };

@@ -69,9 +69,9 @@ reproduced with the [independent replay oracle](../scripts/pulsehash_mixed_study
 | --- | --- |
 | Proof specification SHA-256 | `70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783` |
 | D=8 work rules SHA-256 | `aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6` |
-| Configuration digest | `2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90` |
-| Effective chain ID | `980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e` |
-| Genesis hash | `50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1` |
+| Configuration digest | `ed583aabc6abe2e41fb0360f23ef87b8c56d772f178e9594db1c7942b852ef0c` |
+| Effective chain ID | `adce884ed4fe33c77c2674639be4b5e70f0113aedbb8029cad53d4f908ae6ac6` |
+| Genesis hash | `016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371` |
 | Trial GHOSTDAG K | 3 |
 | Target cadence and retarget window | 500 ms and up to 20 selected ancestors |
 | Initial target and next target at a 250 ms observed interval | `0x207fffff` and `0x2071c778` |

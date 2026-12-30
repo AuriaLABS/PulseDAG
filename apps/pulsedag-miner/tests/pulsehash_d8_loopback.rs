@@ -65,7 +65,7 @@ async fn mine_and_submit() {
     let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
     let mut submissions = Vec::new();
     let mut ids = Vec::new();
-    for (index, lane) in [1, 0].into_iter().enumerate() {
+    for (index, lane) in [0, 1].into_iter().enumerate() {
         let partition = ProtocolNoncePartition::new(lane, 3, 16).unwrap();
         let nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
         let mut solved = work.header.clone();
@@ -84,8 +84,8 @@ async fn mine_and_submit() {
     injected["header"] = expected;
     let extra = send(&client, &url, &injected).await;
     assert_eq!(extra.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let invalid = json!({"job_id": work.job_id, "nonce": 0});
-    assert!(!job.meets_target(0));
+    let wrong_nonce = (0..512).find(|nonce| !job.meets_target(*nonce)).unwrap();
+    let invalid = json!({"job_id": work.job_id, "nonce": wrong_nonce});
     let bad = send(&client, &url, &invalid).await;
     assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
@@ -118,16 +118,15 @@ async fn mine_maturity() {
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let work: Work = response.json().await.unwrap();
+    // Work that succeeds under KHeavyHash only. The core test cross-checks the K=32 pair.
     let (fixture, rejected_nonce) = match std::env::var("PULSEDAG_D8_PROFILE").unwrap().as_str() {
         "k3" => (
             include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
-            0,
+            [2, 7][index],
         ),
-        // Both K=32 templates have a valid nonce zero. Send work that
-        // succeeds under KHeavyHash only, cross-checked in the core test.
         "k32" => (
             include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
-            [3, 5][index],
+            [1, 6][index],
         ),
         _ => panic!("unknown maturity fixture"),
     };
@@ -198,7 +197,7 @@ async fn mine_stream() {
             include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
         ),
         "k32" => (
-            0,
+            1,
             40,
             include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
         ),

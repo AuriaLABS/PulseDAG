@@ -13,6 +13,7 @@ from pathlib import Path
 
 from native_v3_compact_target_oracle import expand, valid_v3
 from native_v3_kheavyhash_oracle import canonical_header, kheavy_stages
+from native_v3_state_tree import state_root
 from native_v3_work_policy_candidates import work_candidate
 
 CHAIN = "pulsedag-dormant-ghostdag-rust-policy-probe"
@@ -23,11 +24,6 @@ SCHEMA = "pulsedag.dormant-v3-crosslang-fork-pow-work-v1"
 
 def root(domain):
     return hashlib.sha256(domain).hexdigest()
-
-
-def empty_utxo_root():
-    domain = b"PulseDAG:utxo-state-root:v1"
-    return root(len(domain).to_bytes(4, "little") + domain + bytes(8))
 
 
 def header(parents, ns, height, score, merkle, state):
@@ -71,7 +67,7 @@ def mine(h):
 
 def generate():
     merkle = root(b"PulseDAG:merkle-empty:v1")
-    state = empty_utxo_root()
+    state = state_root({})
     genesis = header([], GENESIS_NS, 0, 0, merkle, state)
     genesis["nonce"] = 0
     g = {"header": genesis, **evaluate(genesis)}

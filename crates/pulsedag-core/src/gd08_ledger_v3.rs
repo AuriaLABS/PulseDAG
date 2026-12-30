@@ -10,7 +10,7 @@
 //! The order of a block extends the order of its selected parent by its merge set and
 //! itself. [`Gd08LedgerV3::place`] applies one position in place and returns what it
 //! changed, so that a writer can move between the states of nearby blocks at the cost of
-//! those changes. Only the state root still reads every spendable output.
+//! those changes. The state root follows them in a tree.
 //!
 //! The caller still owes:
 //!
@@ -34,12 +34,12 @@ use crate::{
         economic_maturity_reached, subsidy_atoms_for_score, total_supply_atoms_for_score,
         MonetaryCadenceSegment, MonetaryV3Error, PRODUCTION_CADENCE_V3,
     },
-    native_gd08_hybrid_ordinary_trial_v3::live_root,
     native_gd08_order_kernel_v3::{DormantGd08OrderPreview, DormantGd08Role},
     reward_settlement_v3::settlement_outpoint_v3,
     spend_authorization_v3::{ProvenanceUndoV3, SpendApplicationV3, SpendProvenanceV3},
+    state_tree_v3::StateTreeV3,
     tx_v3::ChainBindingV3,
-    types::{OutPoint, Transaction, Utxo},
+    types::{OutPoint, StateRoot, Transaction, Utxo},
     undo_map_v3::{UndoMap, UndoRows},
 };
 
@@ -119,6 +119,8 @@ pub struct Gd08LedgerV3<'a> {
     cadence: &'a [MonetaryCadenceSegment],
     provenance: SpendProvenanceV3<'a>,
     live: UndoMap<OutPoint, Utxo>,
+    /// Commits to `live`.
+    tree: StateTreeV3,
     /// Immature rewards by their economic ordinal, oldest first.
     pending: UndoMap<u64, Utxo>,
     placed: UndoMap<BlockId, ()>,
@@ -160,6 +162,7 @@ impl<'a> Gd08LedgerV3<'a> {
             cadence,
             provenance,
             live: UndoMap::new(BTreeMap::new()),
+            tree: StateTreeV3::default(),
             pending: UndoMap::new(BTreeMap::new()),
             placed: UndoMap::new(BTreeMap::from([(genesis.hash.clone(), ())])),
             totals: Gd08TotalsV3::default(),
@@ -242,7 +245,10 @@ impl<'a> Gd08LedgerV3<'a> {
             totals,
         };
         match placed {
-            Ok(position) => Ok((position, undo)),
+            Ok(position) => {
+                self.follow(&undo.live);
+                Ok((position, undo))
+            }
             Err(error) => {
                 let _ = self.swap(undo);
                 Err(error)
@@ -252,12 +258,26 @@ impl<'a> Gd08LedgerV3<'a> {
 
     /// Undo the newest position. The result does it again in the same way.
     pub(crate) fn swap(&mut self, undo: Gd08UndoV3) -> Gd08UndoV3 {
+        let live = self.live.swap(undo.live);
+        self.follow(&live);
         Gd08UndoV3 {
             provenance: self.provenance.swap(undo.provenance),
-            live: self.live.swap(undo.live),
+            live,
             pending: self.pending.swap(undo.pending),
             placed: self.placed.swap(undo.placed),
             totals: std::mem::replace(&mut self.totals, undo.totals),
+        }
+    }
+
+    /// Bring the tree up to date with the outputs named in `changed`.
+    fn follow(&mut self, changed: &UndoRows<OutPoint, Utxo>) {
+        for (outpoint, _) in changed {
+            match self.live.get(outpoint) {
+                Some(coin) => self.tree.insert(coin),
+                None => {
+                    self.tree.remove(outpoint);
+                }
+            }
         }
     }
 
@@ -389,8 +409,14 @@ impl<'a> Gd08LedgerV3<'a> {
         Ok(())
     }
 
-    /// Canonical root of the spendable outputs. Also recounts the running balance.
-    pub fn state_root(&self) -> Result<String, PulseError> {
+    /// Canonical root of the spendable outputs.
+    pub fn state_root(&self) -> StateRoot {
+        self.tree.state_root()
+    }
+
+    /// Recount the balance and rebuild the root from every spendable output. This reads
+    /// all of them, so it is for complete replays and not for each block.
+    pub fn audit(&self) -> Result<(), PulseError> {
         let counted = self
             .live
             .values()
@@ -398,13 +424,19 @@ impl<'a> Gd08LedgerV3<'a> {
         if counted != self.totals.balance {
             return Err(reject("balance differs from the live set"));
         }
-        live_root(&self.live)
+        if self.live.iter().any(|(key, coin)| *key != coin.outpoint) {
+            return Err(reject("live output under another outpoint"));
+        }
+        if self.live.values().collect::<StateTreeV3>().root() != self.tree.root() {
+            return Err(reject("state tree differs from the live set"));
+        }
+        Ok(())
     }
 
     /// Check a block evaluated as the tip of its own order. Merged blocks committed to
     /// their own view, so their roots must not be compared with this ledger.
     pub fn require_state_root(&self, tip: &BlockHeaderV3) -> Result<(), PulseError> {
-        if self.state_root()? != tip.state_root {
+        if self.state_root() != tip.state_root {
             return Err(reject("state root mismatch"));
         }
         Ok(())
@@ -481,6 +513,7 @@ pub(crate) fn replay_with_cadence<'a>(
         ledger = next;
         positions.push(position);
     }
+    ledger.audit()?;
     ledger.require_state_root(&envelopes[tip].header)?;
     Ok((ledger, positions))
 }

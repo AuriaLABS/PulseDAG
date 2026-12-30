@@ -166,7 +166,7 @@ fn root(view: &View) -> String {
         let index = state.address_index.entry(coin.address.clone()).or_default();
         index.push(outpoint.clone());
     }
-    state.compute_state_root().unwrap()
+    state.compute_state_root_v3().unwrap()
 }
 
 // This prestate is pinned outside genesis. No credit for the reward claims.

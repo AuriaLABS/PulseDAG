@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from native_v3_header_hash_oracle import canonical_material as canonical_header
+from native_v3_state_tree import state_root
 from pulsehash_fork_study import START, TICK, algorithm_digest, credit, shake24
 from pulsehash_identity_study import FIXTURES, commitment, config_bytes, genesis, lp
 from pulsehash_pq13_study import retarget, target
@@ -53,8 +54,7 @@ def address(raw):
 
 
 def state(owner, txid, amount, height):
-    entry = lp(txid.encode()) + bytes(4) + lp(owner.encode()) + le(amount) + b"\0" + le(height)
-    return sha(lp(b"PulseDAG:utxo-state-root:v1") + le(1) + entry).hex()
+    return state_root({(txid, 0): dict(address=owner, amount=amount, coinbase=False, height=height)})
 
 
 def configuration(p, opening, divisor=2):

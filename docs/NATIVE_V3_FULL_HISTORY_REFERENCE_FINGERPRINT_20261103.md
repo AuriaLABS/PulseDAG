@@ -25,8 +25,8 @@ The entire header hash already commits to version, parents, timestamp, difficult
 
 | Full verified tip | Frozen test-only SHA-256 reference |
 | --- | --- |
-| X0 (K=0 proposal variant) | `e86075be1831d4ba453861aeadd67124e1929e98210c022bcb09c414fa9c1467` |
-| X1 (K=1 proposal variant) | `14fbdce48347cb5624d6a074b47b53e132f429eee993b95784828b18c46720b1` |
+| X0 (K=0 proposal variant) | `82c2ea9d080f2c40b46a31c237b76b57ffdfec6bbfd7662043ac3c202c4710a2` |
+| X1 (K=1 proposal variant) | `aa669341eb1db8503dff8ccb1c13817bf0ebd202302209f6f68e0e349a26dcd3` |
 
 The generator assumes **full unpruned ancestry** and uses an externally fixed research chain ID, genesis timestamp and genesis hash. An unrelated extra header is ignored if not an ancestor; a missing sibling inside the reachable closure causes verification failure. It never accepts a purported checkpoint, never synthesizes missing history and never grants replay or restoration authority.
 

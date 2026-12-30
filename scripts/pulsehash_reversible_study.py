@@ -142,8 +142,8 @@ def main():
                 if result != (value + (control << shift)) & MASK or count != 2 * (13 - shift):
                     raise ValueError("increment mismatch")
     cases = json.loads((FIXTURES / "pulsehash_v1_1_mixed.json").read_text())
-    pins = {(False, 0): (1387960, 1311400, 42560),
-            (False, 64): (1393784, 1317224, 42560),
+    pins = {(False, 0): (1389936, 1313376, 42560),
+            (False, 64): (1367432, 1290872, 42560),
             (True, 0): (153600, 480, 80064),
             (True, 64): (153600, 480, 80064)}
     for case in cases:
@@ -161,8 +161,8 @@ def main():
                 cost += trial
                 rows.append(trial)
         serial, balanced = iteration(rows, False), iteration(rows, True)
-        expected = {(False, 0): (1389106, 23804, 42560),
-                    (False, 64): (1394930, 24500, 42560),
+        expected = {(False, 0): (1391082, 24356, 42560),
+                    (False, 64): (1368578, 22660, 42560),
                     (True, 0): (154746, 332, 80064),
                     (True, 64): (154746, 332, 80064)}
         if balanced != expected[key] or serial != (balanced[0] - 510, balanced[1] + 478, balanced[2]):

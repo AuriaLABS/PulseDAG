@@ -75,7 +75,7 @@ fn view(chain: &Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
         chain.tip.clone(),
         chain.index().len(),
         ledger.totals(),
-        ledger.state_root().unwrap(),
+        ledger.state_root(),
     )
 }
 
@@ -108,7 +108,7 @@ fn check_against_replay(chain: &Gd08ChainV3<'_>, ids: &[BlockId]) {
     let ledger = chain.ledger().unwrap();
     assert_eq!(complete(&full), complete(ledger));
     assert_eq!(full.totals(), ledger.totals());
-    assert_eq!(full.state_root().unwrap(), ledger.state_root().unwrap());
+    assert_eq!(full.state_root(), ledger.state_root());
 }
 
 /// Random multi-parent histories with real proofs, spends and reorganizations.
@@ -235,10 +235,9 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         .unwrap()
         .live()
         .values()
-        .next()
+        .find(|coin| coin.amount == issue(1))
         .unwrap()
         .clone();
-    assert_eq!(coin.amount, issue(1));
     let good = spend_for(&coin, &alice, 1, &binding, &binding);
     let tip = line[5].hash.clone();
     let side = line[4].hash.clone();
@@ -379,7 +378,7 @@ fn a_deep_reorganization_replays_to_the_same_state() {
     let (ours, theirs) = (chain.ledger().unwrap(), direct.ledger().unwrap());
     assert_eq!(complete(ours), complete(theirs));
     assert_eq!(ours.totals(), theirs.totals());
-    assert_eq!(ours.state_root().unwrap(), theirs.state_root().unwrap());
+    assert_eq!(ours.state_root(), theirs.state_root());
     assert_eq!(chain.changes.len(), 16);
     assert!(chain.index().contains(&first[depth - 1].hash));
 }

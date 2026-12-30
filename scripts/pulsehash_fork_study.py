@@ -46,7 +46,7 @@ def run(control, precision, red):
     transcript = hashlib.sha256()
     rows = []
 
-    def add(parents, selected, height, elapsed_ns, score):
+    def add(parents, selected, height, elapsed_ns, score, below=None):
         history = paths[selected][-20:]
         delta = records[selected]["timestamp_ns"] - records[history[0]]["timestamp_ns"]
         mean = delta // (len(history) - 1) if len(history) > 1 else TICK
@@ -56,12 +56,14 @@ def run(control, precision, red):
         pre = canonical_header(header, chain, False)
         for nonce in range(1024):
             digest = shake24(pre, nonce) if control else oracle.digest(matrix, pre, nonce)
-            if int.from_bytes(digest, "big") <= target(bits):
+            if int.from_bytes(digest, "big") > target(bits):
+                continue
+            header["nonce"] = nonce
+            block = hashlib.sha256(canonical_header(header, chain, True)).hexdigest()
+            if below is None or block < below:
                 break
         else:
             raise ValueError("fixture nonce budget exhausted")
-        header["nonce"] = nonce
-        block = hashlib.sha256(canonical_header(header, chain, True)).hexdigest()
         transcript.update(bytes.fromhex(block) + digest)
         records[block] = header
         rows.append([bits, nonce])
@@ -73,7 +75,10 @@ def run(control, precision, red):
     for step, length in zip((TICK // 2, TICK), lengths):
         tip = root
         for height in range(1, length + 1):
-            tip = add([tip], tip, height, height * step, height)
+            # Equal plain work is decided by the lowest ID. The slow branch must win
+            # there, so that only the scaled work can choose the fast one.
+            tie = tips[0] if tips and not red and height == length else None
+            tip = add([tip], tip, height, height * step, height, tie)
         tips.append(tip)
 
     def weight(tip):

@@ -49,7 +49,7 @@ pub fn inspect_dormant_native_gd08_zero_issuance_bootstrap_trial(
         .ok_or_else(|| invalid("missing full native-v3 frozen genesis"))?;
     verify_dormant_native_genesis_freeze_v3_ns(genesis, chain_id, genesis_ns, trusted_genesis)?;
     let empty_utxo = UtxoState::default();
-    if empty_utxo.compute_state_root()? != canonical.header.state_root {
+    if empty_utxo.compute_state_root_v3()? != canonical.header.state_root {
         return Err(invalid("genesis root must bind exactly zero issuance"));
     }
     let report = inspect_dormant_native_gd08_signed_prefix_with_tip_root_trial(
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn zero_issuance_genesis_cannot_materialize_amountless_reward_claim() {
-        let empty_root = UtxoState::default().compute_state_root().unwrap();
+        let empty_root = UtxoState::default().compute_state_root_v3().unwrap();
         let (genesis, tip, blocks) = mine(vec![], empty_root.clone());
         let report = inspect_dormant_native_gd08_zero_issuance_bootstrap_trial(
             CHAIN, NS, &genesis, &tip, &blocks, 0,
@@ -183,7 +183,7 @@ mod tests {
         let signable = signing_message_v2(&tx, CHAIN).unwrap();
         tx.inputs[0].signature = hex::encode(key.sign(&signable).to_bytes());
         tx.txid = compute_txid_v2(&tx, CHAIN).unwrap();
-        let empty_root = UtxoState::default().compute_state_root().unwrap();
+        let empty_root = UtxoState::default().compute_state_root_v3().unwrap();
         let (genesis, tip, blocks) = mine(vec![tx], empty_root);
         assert!(inspect_dormant_native_gd08_zero_issuance_bootstrap_trial(
             CHAIN, NS, &genesis, &tip, &blocks, 0,
