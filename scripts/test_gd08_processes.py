@@ -145,6 +145,7 @@ def exercise(root):
               and balance["spendable_pdg"] == amount(view["total"]), "wallet balance mismatch")
         check(len(view["coins"]) == view["count"]
               and sum(c["amount"] for c in view["coins"]) == view["total"], "coin mismatch")
+        check(all(c["address"] == address for c in view["coins"]), "coin belongs to another address")
         return view
 
     def mine(height, fees, count, previous_job=None):
