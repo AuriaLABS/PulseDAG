@@ -99,20 +99,15 @@ struct State<'a> {
     head: Vec<u8>,
 }
 
-impl<'a> State<'a> {
+impl State<'_> {
     fn base(&self) -> Result<Gd08BaseV3, String> {
-        self.base_and_ledger().map(|(base, _)| base)
-    }
-
-    fn base_and_ledger(&self) -> Result<(Gd08BaseV3, &Gd08LedgerV3<'a>), String> {
-        let ledger = self.chain.ledger().map_err(message)?;
-        let base = Gd08BaseV3 {
+        let (state_root, totals) = self.chain.tip_state().map_err(message)?;
+        Ok(Gd08BaseV3 {
             generation: self.generation,
             tip: self.chain.index().selected_tip().to_owned(),
-            state_root: ledger.state_root(),
-            totals: ledger.totals(),
-        };
-        Ok((base, ledger))
+            state_root: state_root.clone(),
+            totals,
+        })
     }
 
     fn encode_head(&self, pin: &[u8]) -> Result<Vec<u8>, String> {
@@ -292,16 +287,19 @@ impl<'a> Gd08JournalV3<'a> {
             .map_err(|error| Gd08JournalError::Rejected(message(error)))
     }
 
-    /// Return the published base and a value derived from its exact ledger.
-    /// The callback runs under the writer lock and must not reenter the journal.
+    /// Read the published base and the selected tip's ledger under one writer lock.
+    /// The callback must not reenter the journal.
     pub fn read_with_base<R>(
         &self,
         read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
     ) -> Result<(Gd08BaseV3, R), Gd08JournalError> {
-        let guard = self.lock()?;
-        let (base, ledger) = published(&guard)?
-            .base_and_ledger()
-            .map_err(Gd08JournalError::Unavailable)?;
+        let mut guard = self.lock()?;
+        let state = guard.as_mut().ok_or_else(unavailable)?;
+        let base = state.base().map_err(Gd08JournalError::Unavailable)?;
+        let ledger = state
+            .chain
+            .ledger()
+            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
         let value = read(base.generation, ledger);
         Ok((base, value))
     }
@@ -312,13 +310,14 @@ impl<'a> Gd08JournalV3<'a> {
         &self,
         read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
     ) -> Result<R, Gd08JournalError> {
-        let guard = self.lock()?;
-        let state = published(&guard)?;
+        let mut guard = self.lock()?;
+        let state = guard.as_mut().ok_or_else(unavailable)?;
+        let generation = state.generation;
         let ledger = state
             .chain
             .ledger()
             .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
-        Ok(read(state.generation, ledger))
+        Ok(read(generation, ledger))
     }
 
     /// The current generation and up to `limit` blocks accepted after `since`, in the
