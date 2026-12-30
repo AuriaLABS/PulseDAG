@@ -83,9 +83,9 @@ jobs:
           cargo test --locked -p pulsedag-core --lib gd08_ledger_v3::tests:: | tee /tmp/gd08-ledger.log
           grep -Fq 'test result: ok. 7 passed; 0 failed' /tmp/gd08-ledger.log
           cargo test --locked -p pulsedag-core --lib ghostdag_index_v3::tests:: | tee /tmp/ghostdag-index.log
-          grep -Fq 'test result: ok. 6 passed; 0 failed' /tmp/ghostdag-index.log
+          grep -Fq 'test result: ok. 7 passed; 0 failed' /tmp/ghostdag-index.log
           cargo test --locked -p pulsedag-core --lib gd08_chain_v3::tests:: | tee /tmp/gd08-chain.log
-          grep -Fq 'test result: ok. 8 passed; 0 failed' /tmp/gd08-chain.log
+          grep -Fq 'test result: ok. 9 passed; 0 failed' /tmp/gd08-chain.log
           cargo test --locked -p pulsedag-core --lib gd08_mempool_v3::tests:: | tee /tmp/gd08-mempool.log
           grep -Fq 'test result: ok. 2 passed; 0 failed' /tmp/gd08-mempool.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings

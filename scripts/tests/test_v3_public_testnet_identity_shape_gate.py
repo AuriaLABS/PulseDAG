@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,9 @@ def cidv1_bytes(raw: bytes) -> str:
     return "b" + base64.b32encode(raw).decode("ascii").lower().rstrip("=")
 
 
+from native_v3_header_hash_oracle import canonical_material  # noqa: E402
+from pulsehash_identity_study import genesis, lp  # noqa: E402
+from pulsehash_v1_1_oracle import study_id  # noqa: E402
 from v3_public_testnet_identity_shape_gate import (  # noqa: E402
     CADENCE_SHA256,
     POLICY_SHA256,
@@ -102,6 +106,21 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
         for chain in ("pulsedag-mainnet-v3", "pulsedag-private-v3", "pulsedag-testnet"):
             self.reject("chain_id", chain)
         self.reject("signing_domain", "pulsedag:v3:mainnet:draft")
+
+    def test_reject_study_ids_as_draft_network_labels(self) -> None:
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        offline = fixtures / "offline_genesis_1049.json"
+        tree = fixtures / "offline_genesis_1049_tree.json"
+        settlement = fixtures / "pulsehash_v1_1_k32_settlement.json"
+        rehearsal_id = json.loads(offline.read_text(encoding="utf-8"))["effective_id"]
+        settlement_id = json.loads(settlement.read_text(encoding="utf-8"))["chain"]
+        tree_id = json.loads(tree.read_text(encoding="utf-8"))["effective_id"]
+        rules = fixtures / "offline_genesis_1049_rules.json"
+        rules_id = json.loads(rules.read_text(encoding="utf-8"))["effective_id"]
+        ids = (rehearsal_id, tree_id, rules_id, settlement_id)
+        self.assertEqual(len(set(ids)), len(ids))
+        for chain in ids:
+            self.reject("chain_id", chain)
 
     def test_reject_malformed_hashes_and_placeholders(self) -> None:
         for value in ("0" * 64, "AB" * 32, "REPLACE_ME", "ab" * 31, "ff" * 32 + "0"):
@@ -605,6 +624,232 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
                                      capture_output=True, text=True)
             self.assertNotEqual(failure.returncode, 0)
             self.assertIn("NO-GO", failure.stderr)
+
+
+class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
+    """Check proposed framing only; the inputs below are NOT a network genesis."""
+
+    def setUp(self) -> None:
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        self.spec = self.digest_fixture(fixtures / "pulsehash_v1_1_study_spec.txt")
+        self.work = self.digest_fixture(fixtures / "pulsehash_v1_1_work_profile_d8.txt")
+        self.domain = b"PulseDAG/PulseHash/pre-genesis-public-testnet/v1"
+        self.label = b"pulsedag-public-testnet-v3-framing-only"
+        self.config = bytes(range(32))  # synthetic, not a consensus config digest
+        self.recipe = b"SYNTHETIC recipe; not a genesis header"
+
+    @staticmethod
+    def digest_fixture(path: Path) -> bytes:
+        # Exact ASCII bytes, CRLF normalized to LF, terminal LF retained.
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        raw.decode("ascii")
+        if not raw.endswith(b"\n") or b"\r" in raw:
+            raise ValueError(f"{path.name}: noncanonical line endings")
+        return hashlib.sha256(raw).digest()
+
+    @staticmethod
+    def frame(domain, label, spec, work, config, recipe) -> bytes:
+        if any(type(d) is not bytes or len(d) != 32 for d in (spec, work, config)):
+            raise ValueError("expected three raw 32-byte commitments")
+        if type(recipe) is not bytes or not 1 <= len(recipe) <= 8192:
+            raise ValueError("invalid genesis recipe length")
+        return lp(domain) + lp(label) + spec + work + config + lp(recipe)
+
+    def inputs(self) -> tuple[bytes, ...]:
+        return self.domain, self.label, self.spec, self.work, self.config, self.recipe
+
+    def test_exact_approved_proof_and_work_rule_bytes(self) -> None:
+        self.assertEqual(
+            self.spec.hex(),
+            "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783",
+        )
+        self.assertEqual(
+            self.work.hex(),
+            "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6",
+        )
+
+    def test_synthetic_framing_golden(self) -> None:
+        encoded = self.frame(*self.inputs())
+        # Pin the complete preimage and its independently computed SHA-256.
+        self.assertEqual(encoded.hex(), (
+            "3000000050756c73654441472f50756c7365486173682f7072652d67656e657369"
+            "732d7075626c69632d746573746e65742f76312700000070756c73656461672d7075"
+            "626c69632d746573746e65742d76332d6672616d696e672d6f6e6c7970347c83b6"
+            "7766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783aefa0aba21c"
+            "331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab600010203040506"
+            "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2600000053594e"
+            "544845544943207265636970653b206e6f7420612067656e6573697320686561646572"
+        ))
+        self.assertEqual(len(encoded), 233)
+        self.assertEqual(
+            hashlib.sha256(encoded).hexdigest(),
+            "84659dcac1bbec2f369e90ff894ed85a6c3847b974ca4e70d89ac3327ae1b4cb",
+        )
+
+    def test_each_field_is_bound_and_digests_are_raw(self) -> None:
+        inputs = self.inputs()
+        baseline = hashlib.sha256(self.frame(*inputs)).digest()
+        for index, value in enumerate(inputs):
+            altered = list(inputs)
+            altered[index] = bytes([value[0] ^ 1]) + value[1:]
+            with self.subTest(field=index):
+                self.assertNotEqual(
+                    hashlib.sha256(self.frame(*altered)).digest(), baseline
+                )
+        for index in (2, 3, 4):
+            altered = list(inputs)
+            altered[index] = inputs[index].hex().encode("ascii")
+            with self.subTest(raw_digest=index), self.assertRaises(ValueError):
+                self.frame(*altered)
+        swapped = list(inputs)
+        swapped[2], swapped[3] = swapped[3], swapped[2]
+        self.assertNotEqual(hashlib.sha256(self.frame(*swapped)).digest(), baseline)
+
+    # Fixed, deliberately outside the public profile and signing namespaces.
+    def rehearsal(self, label=b"offline-genesis-1049", signing=b"offline:1049:d9",
+                  time_ns=1_800_000_000_123_456_789, merge_limit=256, settlement=None):
+        for value in (label, signing):
+            if type(value) is not bytes:
+                raise ValueError("expected an ASCII study label")
+            study_id(value.decode("ascii"))
+        if type(merge_limit) is not int or not 1 <= merge_limit <= 256:
+            raise ValueError("outside the provisional merge budget")
+        header = genesis(time_ns)
+        recipe = canonical_material(header, label.decode("ascii"), True)
+        schema = b"PulseDAG/PulseHash/config-rehearsal/v1"
+        if settlement is not None:
+            if type(settlement) is not bytes or len(settlement) != 32:
+                raise ValueError("expected a raw 32-byte settlement digest")
+            schema = b"PulseDAG/PulseHash/config-rehearsal/v2"
+        config = (
+            lp(schema) + lp(label) + lp(signing)
+            + lp(b"PulseDAG:tx-sig:v3:bin1:sha3-512")
+            + self.spec + self.work + bytes.fromhex(POLICY_SHA256 + CADENCE_SHA256)
+            + struct.pack("<IIIQIQIIIHHQ", 3, 0x01010000, 0x207FFFFF, 500_000_000,
+                          20, 1_000_000_000, 32, 8, merge_limit, 64, 256, time_ns)
+            + lp(b"GD08-eligible-only/D9-Ed25519+ML-DSA-65/bin1/contracts-off")
+        )
+        if settlement is not None:
+            config += settlement
+        digest = hashlib.sha256(config).digest()
+        frame = self.frame(self.domain, label, self.spec, self.work, digest, recipe)
+        chain = hashlib.sha256(frame).hexdigest()
+        final = canonical_material(header, chain, True)
+        block = hashlib.sha256(final).digest()
+        payload = (
+            b"PulseDAG/PulseHash/startup-pin-d8-study/v1" + self.spec + self.work
+            + digest + bytes.fromhex(chain) + block + struct.pack("<Q", time_ns)
+        )
+        return {
+            "status": "OFFLINE TEST ONLY / NO-GO",
+            "config_hex": config.hex(), "config_sha256": digest.hex(),
+            "recipe_hex": recipe.hex(), "chain_preimage_hex": frame.hex(),
+            "effective_id": chain, "header_hex": final.hex(),
+            "genesis_sha256": block.hex(), "unsigned_pin_hex": payload.hex(),
+        }
+
+    def test_native_genesis_matches_rehearsal_bytes(self):
+        path = (Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+                / "offline_genesis_1049_tree.json")
+        vector = self.rehearsal()
+        self.assertEqual(path.read_text(encoding="ascii"),
+                         json.dumps(vector, indent=2, sort_keys=True) + "\n")
+        self.assertNotEqual(vector["recipe_hex"], vector["header_hex"])
+        self.assertNotIn(vector["genesis_sha256"], vector["chain_preimage_hex"])
+        self.assertEqual(len(bytes.fromhex(vector["unsigned_pin_hex"])), 210)
+
+    def test_flat_root_vector_is_history_only(self):
+        path = (Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+                / "offline_genesis_1049.json")
+        old = json.loads(path.read_text(encoding="ascii"))
+        current = self.rehearsal()
+        self.assertEqual(old["config_hex"], current["config_hex"])
+        self.assertEqual(old["config_sha256"], current["config_sha256"])
+        tag = b"PulseDAG:state-tree:root:v1"
+        empty = hashlib.sha256(bytes([len(tag)]) + tag + bytes(8)).hexdigest()
+        self.assertEqual(genesis(1_800_000_000_123_456_789)["state_root"], empty)
+        for key in ("recipe_hex", "chain_preimage_hex", "effective_id", "header_hex",
+                    "genesis_sha256", "unsigned_pin_hex"):
+            with self.subTest(field=key):
+                self.assertNotEqual(old[key], current[key])
+
+    @staticmethod
+    def settlement_rules(revisions=(1, 2, 1, 1, 1, 1), maturity=7200):
+        # Offline encoding only. No dependency on document layout or language.
+        if (type(revisions) is not tuple or len(revisions) != 6
+                or any(type(v) is not int or not 1 <= v <= 255 for v in revisions)):
+            raise ValueError("expected six ordered rule revisions")
+        if type(maturity) is not int or not 1 <= maturity < 2**32:
+            raise ValueError("invalid maturity")
+        pairs = b"".join(struct.pack("<BB", n, v) for n, v in enumerate(revisions, 1))
+        return lp(b"PulseDAG/GD08/offline-rules/v1") + pairs + struct.pack("<I", maturity)
+
+    def test_offline_tree_binds_current_gd08_rules(self):
+        raw = self.settlement_rules()
+        digest = hashlib.sha256(raw).digest()
+        self.assertEqual(digest.hex(),
+                         "e022efa816d3dd6887782439c6960c252c1c8a4791aece02f3bffbd070329531")
+        rules = self.rehearsal(settlement=digest)
+        path = (Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+                / "offline_genesis_1049_rules.json")
+        self.assertEqual(path.read_text(encoding="ascii"),
+                         json.dumps(rules, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(len(bytes.fromhex(rules["config_hex"])), 399)
+        self.assertEqual(bytes.fromhex(rules["config_hex"])[-32:], digest)
+        # Mutate each revision separately, including the pre-#1863 repetition rule.
+        changed = [None, hashlib.sha256(self.settlement_rules(maturity=7199)).digest()]
+        for i in range(6):
+            revisions = [1, 2, 1, 1, 1, 1]
+            revisions[i] = 3 - revisions[i]
+            changed.append(hashlib.sha256(self.settlement_rules(tuple(revisions))).digest())
+        self.assertEqual(len(set(changed)), len(changed))
+        for value in changed:
+            other = self.rehearsal(settlement=value)
+            self.assertEqual(other["recipe_hex"], rules["recipe_hex"])
+            for name in ("config_sha256", "chain_preimage_hex", "effective_id", "header_hex",
+                         "genesis_sha256", "unsigned_pin_hex"):
+                with self.subTest(field=name):
+                    self.assertNotEqual(other[name], rules[name])
+
+    def test_offline_rules_reject_ambiguous_values(self):
+        for bad in ((), (1,) * 5, (1,) * 7, (True,) * 6, (0,) * 6, (256,) * 6, b"123456"):
+            with self.subTest(revisions=bad), self.assertRaises(ValueError):
+                self.settlement_rules(bad)
+        for bad in (0, -1, True, 2**32, 7200.0):
+            with self.subTest(maturity=bad), self.assertRaises(ValueError):
+                self.settlement_rules(maturity=bad)
+
+    def test_offline_tree_rejects_noncanonical_rule_digests(self):
+        for bad in (b"", bytes(31), bytes(33), b"ff" * 32, "x" * 32, True):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.rehearsal(settlement=bad)
+
+    def test_native_genesis_binds_profile_and_subsecond_time(self):
+        local = self.rehearsal()
+        for change in (dict(label=b"offline-other-1049"), dict(signing=b"offline:other"),
+                       dict(time_ns=1_800_000_000_123_456_790), dict(merge_limit=255)):
+            other = self.rehearsal(**change)
+            for key in ("config_sha256", "effective_id", "genesis_sha256", "unsigned_pin_hex"):
+                with self.subTest(field=key, change=change):
+                    self.assertNotEqual(other[key], local[key])
+        for bad in (0, -1, True, 1 << 64):
+            with self.subTest(time_ns=bad), self.assertRaises(ValueError):
+                self.rehearsal(time_ns=bad)
+
+    def test_reject_malformed_rehearsal_inputs(self):
+        for bad in (b"", b"x" * 65, b"a/b", b"\xff"):
+            for name in ("label", "signing"):
+                with self.subTest(field=name, value=bad), self.assertRaises(ValueError):
+                    self.rehearsal(**{name: bad})
+        for bad in (0, 257, True):
+            with self.assertRaises(ValueError):
+                self.rehearsal(merge_limit=bad)
+        for bad in (b"", bytes(8193), "not bytes"):
+            with self.assertRaises(ValueError):
+                self.frame(*self.inputs()[:-1], bad)
+        for bad in (bytes(31), bytes(33), "x" * 32):
+            with self.assertRaises(ValueError):
+                self.frame(self.domain, self.label, self.spec, self.work, bad, self.recipe)
 
 
 if __name__ == "__main__":

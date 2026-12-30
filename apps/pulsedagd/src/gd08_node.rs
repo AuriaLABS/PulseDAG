@@ -7,6 +7,7 @@
 //! machine, each named by its peer ID. It has no public identity.
 
 use std::{
+    collections::BTreeSet,
     net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
@@ -22,7 +23,7 @@ use pulsedag_core::{
     types::Transaction,
     ChainBindingV3,
 };
-use pulsedag_p2p::gd08_sync::{Gd08Relay, Gd08Sync};
+use pulsedag_p2p::gd08_sync::{Gd08Relay, Gd08Sync, PeerId};
 use pulsedag_rpc::pulsehash_d8_study::{gd08_node_router, Gd08WorkHost, Gd08WorkRpc};
 use pulsedag_storage::Gd08JournalV3;
 use tokio::sync::watch;
@@ -83,6 +84,7 @@ struct Host {
     /// Present if this node has peers.
     relay: Option<Gd08Relay>,
     peer_spends: Mutex<SpendWindow>,
+    connected: Mutex<BTreeSet<PeerId>>,
 }
 
 impl Gd08WorkHost for Host {
@@ -93,6 +95,19 @@ impl Gd08WorkHost for Host {
     fn claim(&self, height: u64) -> Result<Transaction, String> {
         build_dormant_hybrid_reward_claim_v3(&self.reward_address, height, self.binding)
             .map_err(|error| error.to_string())
+    }
+
+    /// Alone, a node would only mine a history that the others refuse after an hour.
+    fn ready(&self) -> Result<(), String> {
+        let alone = self
+            .connected
+            .lock()
+            .map_err(|error| error.to_string())?
+            .is_empty();
+        if self.relay.is_some() && alone {
+            return Err("no peer is connected".into());
+        }
+        Ok(())
     }
 
     fn published(&self, block: &BlockEnvelopeV3) {
@@ -175,6 +190,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         rpc: rpc.clone(),
         relay: network.is_some().then(|| relay.clone()),
         peer_spends: Mutex::default(),
+        connected: Mutex::default(),
     });
     let sync = match network {
         None => None,

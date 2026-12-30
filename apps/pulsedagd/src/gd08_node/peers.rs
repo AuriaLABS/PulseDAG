@@ -169,6 +169,8 @@ impl Gd08SyncHost for Host {
                 );
                 Ok(Gd08Verdict::New)
             }
+            Err(Gd08JournalError::MissingParent) => Ok(Gd08Verdict::MissingParent),
+            Err(Gd08JournalError::BelowFinality) => Ok(Gd08Verdict::BelowFinality),
             // Two peers may send the same block at the same time.
             Err(Gd08JournalError::Rejected(_)) if known()? => Ok(Gd08Verdict::Known),
             Err(Gd08JournalError::Rejected(reason)) => Ok(Gd08Verdict::Invalid(reason)),
@@ -212,10 +214,25 @@ impl Gd08SyncHost for Host {
     }
 
     fn event(&self, event: Gd08SyncEvent) {
+        let mut connected = match self.connected.lock() {
+            Ok(connected) => connected,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         match event {
-            Gd08SyncEvent::Connected(peer) => println!("GD08_STUDY_PEER {peer} connected"),
-            Gd08SyncEvent::Disconnected(peer) => println!("GD08_STUDY_PEER {peer} disconnected"),
+            Gd08SyncEvent::Connected(peer) => {
+                connected.insert(peer);
+                println!("GD08_STUDY_PEER {peer} connected");
+            }
+            Gd08SyncEvent::Disconnected(peer) => {
+                connected.remove(&peer);
+                println!("GD08_STUDY_PEER {peer} disconnected");
+            }
+            Gd08SyncEvent::Diverged(peer) => println!(
+                "GD08_STUDY_PEER {peer} diverged: it has blocks below the finality point of \
+                 this node. If the tips stay different, choose one history and delete the other"
+            ),
             Gd08SyncEvent::Refused(peer, reason) => {
+                connected.remove(&peer);
                 println!("GD08_STUDY_PEER {peer} refused: {reason}");
             }
         }

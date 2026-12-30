@@ -6,6 +6,38 @@ on:
     paths:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
+      - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/offline_genesis_1049.json
+      - docs/fixtures/offline_genesis_1049_tree.json
+      - docs/fixtures/offline_genesis_1049_rules.json
+      - crates/pulsedag-core/src/gd08_chain_v3.rs
+      - crates/pulsedag-core/src/gd08_chain_v3/tests.rs
+      - crates/pulsedag-core/src/gd08_ledger_v3/tests.rs
+      - crates/pulsedag-core/src/gd08_ledger_v3.rs
+      - scripts/native_v3_state_tree.py
+      - crates/pulsedag-core/src/state.rs
+      - crates/pulsedag-core/src/state_tree_v3.rs
+      - crates/pulsedag-core/src/state_tree_v3/tests.rs
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_identity_study.py
+      - scripts/pulsehash_v1_1_oracle.py
+      - crates/pulsedag-core/tests/offline_genesis_1049.rs
+      - crates/pulsedag-core/src/genesis_v3.rs
+      - crates/pulsedag-core/src/header_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/monetary_v3.rs
+      - crates/pulsedag-core/src/protocol.rs
+      - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pow_v3.rs
+      - crates/pulsedag-core/src/pulsehash_startup_study.rs
+      - crates/pulsedag-core/src/retarget.rs
+      - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
+      - crates/pulsedag-core/src/tx_v3_bin.rs
+      - apps/pulsedagd/src/startup_protocol.rs
+      - docs/fixtures/pulsehash_v1_1_study_spec.txt
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py
       - scripts/tests/test_v3_public_testnet_template_semantic_guard.py
       - "configs/public-testnet/**"
@@ -20,6 +52,38 @@ on:
     paths:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
+      - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/offline_genesis_1049.json
+      - docs/fixtures/offline_genesis_1049_tree.json
+      - docs/fixtures/offline_genesis_1049_rules.json
+      - crates/pulsedag-core/src/gd08_chain_v3.rs
+      - crates/pulsedag-core/src/gd08_chain_v3/tests.rs
+      - crates/pulsedag-core/src/gd08_ledger_v3/tests.rs
+      - crates/pulsedag-core/src/gd08_ledger_v3.rs
+      - scripts/native_v3_state_tree.py
+      - crates/pulsedag-core/src/state.rs
+      - crates/pulsedag-core/src/state_tree_v3.rs
+      - crates/pulsedag-core/src/state_tree_v3/tests.rs
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_identity_study.py
+      - scripts/pulsehash_v1_1_oracle.py
+      - crates/pulsedag-core/tests/offline_genesis_1049.rs
+      - crates/pulsedag-core/src/genesis_v3.rs
+      - crates/pulsedag-core/src/header_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/monetary_v3.rs
+      - crates/pulsedag-core/src/protocol.rs
+      - crates/pulsedag-core/src/pow_pulsehash_v1.rs
+      - crates/pulsedag-core/src/pow_v3.rs
+      - crates/pulsedag-core/src/pulsehash_startup_study.rs
+      - crates/pulsedag-core/src/retarget.rs
+      - crates/pulsedag-core/src/retarget_v3.rs
+      - crates/pulsedag-core/src/tx_v3.rs
+      - crates/pulsedag-core/src/tx_v3_bin.rs
+      - apps/pulsedagd/src/startup_protocol.rs
+      - docs/fixtures/pulsehash_v1_1_study_spec.txt
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8.txt
       - scripts/validate_v1_0_0_public_hardening.py
       - scripts/tests/test_v3_public_testnet_template_semantic_guard.py
       - "configs/public-testnet/**"
@@ -60,7 +124,9 @@ jobs:
             scripts/tests/test_v3_public_testnet_identity_shape_gate.py \
             scripts/native_v3_checkpoint_external_anchor_trial.py \
             scripts/tests/test_native_v3_checkpoint_external_anchor_trial.py
+          python3 scripts/native_v3_state_tree.py
           python3 -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_identity_shape_gate.py'
+          python3 -O -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_identity_shape_gate.py'
           python3 -m unittest discover -v -s scripts/tests -p 'test_native_v3_checkpoint_external_anchor_trial.py'
           python3 -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
           python3 -O -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
@@ -82,3 +148,27 @@ jobs:
           grep -Fq 'PULSEDAG_CONTRACTS_ENABLED=false' configs/public-testnet/node.env.template
           grep -Fq 'PULSEDAG_PROTOCOL_CONSENSUS_MODE=ghostdag_v1' configs/public-testnet/node.env.template
           grep -Fq '"monetary_v3").is_err()' apps/pulsedagd/src/startup_protocol.rs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.91.0
+      - name: Reproduce the offline genesis and unsigned D8 pin with the native constructor
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --features pulsehash-study \
+            --test offline_genesis_1049 2>&1 | tee "$RUNNER_TEMP/offline-genesis.log"
+          grep -Fq 'test offline_genesis_and_unsigned_d8_pin_match_python ... ok' "$RUNNER_TEMP/offline-genesis.log"
+      - name: Verify the GD-08 repetition rules behind the offline identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case_name in \
+            gd08_chain_v3::tests::a_spend_carried_by_a_red_block_settles_later \
+            gd08_ledger_v3::tests::an_unsettled_spend_may_be_carried_again_until_it_settles
+          do
+            log="$RUNNER_TEMP/identity-gd08.log"
+            cargo test --locked -p pulsedag-core --features pulsehash-study --lib "$case_name" -- --exact 2>&1 | tee "$log"
+            grep -Fxq "test $case_name ... ok" "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
+          done

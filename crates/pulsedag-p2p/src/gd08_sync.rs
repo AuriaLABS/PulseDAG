@@ -77,6 +77,11 @@ pub enum Gd08Verdict {
     Known,
     /// Its timestamp is ahead of the local clock. It is asked for again later.
     Early,
+    /// It leaves the local history below the finality point. The peer saw another
+    /// history first, and did nothing wrong.
+    BelowFinality,
+    /// A parent is not accepted.
+    MissingParent,
     Invalid(String),
 }
 
@@ -124,6 +129,9 @@ pub trait Gd08SyncHost: Send + Sync + 'static {
 pub enum Gd08SyncEvent {
     Connected(PeerId),
     Disconnected(PeerId),
+    /// The peer has blocks below the finality point of this node. If they keep coming,
+    /// both follow different histories, and only an operator can choose one.
+    Diverged(PeerId),
     /// The peer broke the protocol. It is refused until the node restarts.
     Refused(PeerId, String),
 }
@@ -277,6 +285,8 @@ struct Link {
     page_end: u64,
     step: Step,
     not_before: Instant,
+    /// A block was left out for its depth. Its descendants then lack a parent here.
+    diverged: bool,
     spends: SpendLink,
     /// What the peer was last told, and whether it has answered.
     told: Option<Counts>,
@@ -302,8 +312,9 @@ enum Done {
     Serve(PeerId, ResponseChannel<Answer>, Option<Answer>),
     /// The blocks of a page that are missing here.
     Page(PeerId, u64, Vec<BlockId>),
-    /// How many blocks of a batch are accepted here, and what stopped the rest.
-    Batch(PeerId, u64, usize, Option<Gd08Verdict>),
+    /// How many blocks of a batch are accepted here or left out, whether any was left out
+    /// for its depth, and what stopped the rest.
+    Batch(PeerId, u64, usize, bool, Option<Gd08Verdict>),
     /// The spends of a peer that are left because the host was busy.
     Offered(PeerId, u64, VecDeque<Vec<u8>>),
     /// What is accepted here.
@@ -624,14 +635,20 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     && blocks.iter().zip(&link.page).all(|(b, id)| b.hash == *id) =>
             {
                 link.step = Step::Working;
+                let mut diverged = link.diverged;
                 self.work(move |host| {
                     for (index, block) in blocks.iter().enumerate() {
                         match host.accept(block)? {
                             Gd08Verdict::New | Gd08Verdict::Known => {}
-                            other => return Ok(Done::Batch(peer, session, index, Some(other))),
+                            Gd08Verdict::BelowFinality => diverged = true,
+                            Gd08Verdict::MissingParent if diverged => {}
+                            other => {
+                                let stopped = Some(other);
+                                return Ok(Done::Batch(peer, session, index, diverged, stopped));
+                            }
                         }
                     }
-                    Ok(Done::Batch(peer, session, blocks.len(), None))
+                    Ok(Done::Batch(peer, session, blocks.len(), diverged, None))
                 });
             }
             _ => self.refuse(peer, "answer does not match the request".into()),
@@ -668,19 +685,26 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     link.step = Step::Idle;
                 }
             }
-            Done::Batch(peer, session, accepted, stopped) => {
-                if accepted > 0 {
+            Done::Batch(peer, session, done, diverged, stopped) => {
+                if done > 0 {
                     self.count();
                 }
                 let Some(link) = self.link(peer, session) else {
                     return Ok(());
                 };
-                link.page.drain(..accepted);
+                link.page.drain(..done);
                 link.step = Step::Idle;
+                let news = diverged && !std::mem::replace(&mut link.diverged, diverged);
+                if stopped.is_some() {
+                    link.not_before = Instant::now() + RETRY;
+                }
+                if news {
+                    self.host.event(Gd08SyncEvent::Diverged(peer));
+                }
                 match stopped {
                     Some(Gd08Verdict::Invalid(reason)) => self.refuse(peer, reason),
-                    Some(_) => link.not_before = Instant::now() + RETRY,
-                    None => {}
+                    Some(Gd08Verdict::MissingParent) => self.refuse(peer, "missing parent".into()),
+                    _ => {}
                 }
             }
         }
@@ -786,6 +810,7 @@ impl Link {
             page_end: 0,
             step: Step::Idle,
             not_before: Instant::now(),
+            diverged: false,
             spends: SpendLink {
                 theirs: 0,
                 cursor: 0,
