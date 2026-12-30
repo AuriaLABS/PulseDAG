@@ -67,6 +67,9 @@ impl From<Gd08JournalError> for Gd08WorkError {
         match error {
             Gd08JournalError::Stale => Self::Unavailable("accepted state keeps moving".into()),
             Gd08JournalError::Rejected(reason) => Self::Rejected(reason),
+            Gd08JournalError::MissingParent => Self::Rejected("missing parent".into()),
+            // A job that is far too old.
+            Gd08JournalError::BelowFinality => Self::Stale,
             Gd08JournalError::Unavailable(reason) => Self::Unavailable(reason),
         }
     }

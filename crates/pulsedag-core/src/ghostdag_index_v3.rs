@@ -101,12 +101,12 @@ pub struct GhostdagIndexV3 {
     best: Index,
     /// Blocks without children.
     tips: BTreeSet<Index>,
-    /// PROPOSAL ONLY: always absent outside tests.
-    depth: Option<Depth>,
+    depth: Depth,
 }
 
 mod depth;
 use depth::Depth;
+pub use depth::{FINALITY_DEPTH_V3, MERGE_DEPTH_V3};
 
 impl GhostdagIndexV3 {
     /// `genesis` must already be the locally pinned header.
@@ -133,7 +133,7 @@ impl GhostdagIndexV3 {
             }],
             best: 0,
             tips: BTreeSet::from([0]),
-            depth: None,
+            depth: Depth::new(),
         })
     }
 
@@ -255,7 +255,10 @@ impl GhostdagIndexV3 {
         let id = profile
             .verify_header(header, derived.expected_bits)?
             .block_hash;
-        self.push(id, header, derived)
+        let place = self.check_finality(derived.selected)?;
+        let id = self.push(id, header, derived)?;
+        self.note_newest(place);
+        Ok(id)
     }
 
     /// Insert a header without its proof, only to evaluate a draft. The caller must
@@ -288,6 +291,7 @@ impl GhostdagIndexV3 {
                 }
                 self.tips.remove(&newest);
                 self.by_id.remove(id);
+                self.forget_newest();
                 self.best = best;
                 Ok(())
             }

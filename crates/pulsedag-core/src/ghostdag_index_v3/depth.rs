@@ -1,16 +1,23 @@
-//! Candidate limits on how far back a new block may reach.
+//! How far back a new block may reach. See `docs/GD08_DEPTH_LIMITS.md`.
 //!
-//! PROPOSAL ONLY: no caller outside the tests sets them. See
-//! `docs/GD08_FINALITY_DEPTH_PROPOSAL_20261230.md`.
-//!
-//! - Merge depth: no direct parent has a blue score more than `merge` below that of the
-//!   selected parent. It depends on the block's own past only, so all nodes agree.
+//! - Merge depth: no direct parent has a blue score more than [`MERGE_DEPTH_V3`] below
+//!   that of the selected parent. It depends on the block's own past only, so all nodes
+//!   agree.
 //! - Finality depth: the selected chain of a new block goes through the finality point,
-//!   the last block of the node's own selected chain that lies `finality` below its tip.
-//!   It depends on what the node saw, so two parts of a network can disagree for good.
+//!   the last block of the node's own selected chain that lies [`FINALITY_DEPTH_V3`]
+//!   below its tip. It depends on what the node saw, so two parts of a network that mine
+//!   apart for longer than that never join again by themselves.
 
-use super::{reject, GhostdagIndexV3, Index};
-use crate::errors::PulseError;
+use super::{reject, GhostdagIndexV3, Index, PROVISIONAL_MAX_MERGE_SET_V3};
+use crate::{errors::PulseError, types::BlockId};
+
+/// Ten minutes at eight blocks per second. Approved for the GD-08 study only.
+pub const MERGE_DEPTH_V3: u64 = 4_800;
+/// One hour at eight blocks per second. Approved for the GD-08 study only.
+pub const FINALITY_DEPTH_V3: u64 = 28_800;
+
+// Otherwise a valid block could merge one that finality refuses.
+const _: () = assert!(FINALITY_DEPTH_V3 > MERGE_DEPTH_V3 + PROVISIONAL_MAX_MERGE_SET_V3 as u64);
 
 #[derive(Debug, Clone)]
 pub(super) struct Depth {
@@ -20,18 +27,39 @@ pub(super) struct Depth {
     chain: Vec<Index>,
     /// Place of the finality point in `chain`. It never goes back.
     point: usize,
+    /// The newest block and the place where its selected chain leaves `chain`. The next
+    /// block of a long branch then needs no walk to the fork.
+    newest: Option<(Index, usize)>,
+}
+
+impl Depth {
+    pub fn new() -> Self {
+        Self {
+            merge: MERGE_DEPTH_V3,
+            finality: FINALITY_DEPTH_V3,
+            chain: vec![0],
+            point: 0,
+            newest: None,
+        }
+    }
 }
 
 impl GhostdagIndexV3 {
     #[cfg(test)]
     pub(crate) fn limit_depth(&mut self, merge: u64, finality: u64) {
         assert!(merge < finality && self.nodes.len() == 1);
-        self.depth = Some(Depth {
-            merge,
-            finality,
-            chain: vec![0],
-            point: 0,
-        });
+        self.depth.merge = merge;
+        self.depth.finality = finality;
+    }
+
+    /// Whether a block with these parents would avoid the finality point of this node.
+    /// That says nothing about whoever sent it. Unknown parents are left out.
+    pub fn avoids_finality(&self, parents: &[BlockId]) -> bool {
+        parents
+            .iter()
+            .filter_map(|id| self.by_id.get(id).copied())
+            .max_by(|a, b| self.priority(*a, *b))
+            .is_some_and(|selected| self.check_finality(selected).is_err())
     }
 
     pub(super) fn check_merge_depth(
@@ -39,62 +67,78 @@ impl GhostdagIndexV3 {
         parents: &[Index],
         selected: Index,
     ) -> Result<(), PulseError> {
-        let Some(depth) = &self.depth else {
-            return Ok(());
-        };
-        let floor = self.nodes[selected].blue_score.saturating_sub(depth.merge);
+        let floor = self.nodes[selected]
+            .blue_score
+            .saturating_sub(self.depth.merge);
         if parents.iter().any(|p| self.nodes[*p].blue_score < floor) {
             return Err(reject("direct parent below the merge depth"));
         }
         Ok(())
     }
 
-    pub(super) fn check_finality(&self, selected: Index) -> Result<(), PulseError> {
-        let Some(depth) = &self.depth else {
-            return Ok(());
-        };
-        let point = depth.chain[depth.point];
-        let floor = self.nodes[point].blue_score;
+    /// The place where the selected chain that ends in `selected` leaves the settled one.
+    pub(super) fn check_finality(&self, selected: Index) -> Result<usize, PulseError> {
+        let depth = &self.depth;
+        // Every chain goes through genesis.
+        if depth.point == 0 {
+            return Ok(0);
+        }
+        let floor = self.nodes[depth.chain[depth.point]].blue_score;
         for block in self.selected_chain(selected) {
-            // Scores rise along a selected chain. The walk ends at the fork.
-            if self.nodes[block].blue_score < floor {
+            let place = match depth.newest {
+                Some((newest, place)) if newest == block => Some(place),
+                _ => self.settled_place(block),
+            };
+            if let Some(place) = place {
+                if place >= depth.point {
+                    return Ok(place);
+                }
                 break;
             }
-            if self.on_settled_chain(depth, block) {
-                return Ok(());
+            // Scores fall on the way down, so the fork lies below the finality point.
+            if self.nodes[block].blue_score <= floor {
+                break;
             }
         }
         Err(reject("selected chain avoids the finality point"))
     }
 
     /// Scores are unique within a chain, so they find a block in it.
-    fn on_settled_chain(&self, depth: &Depth, block: Index) -> bool {
+    fn settled_place(&self, block: Index) -> Option<usize> {
         let score = self.nodes[block].blue_score;
-        depth
+        self.depth
             .chain
             .binary_search_by_key(&score, |index| self.nodes[*index].blue_score)
-            .is_ok_and(|place| depth.chain[place] == block)
+            .ok()
+            .filter(|place| self.depth.chain[*place] == block)
     }
 
-    /// Follow the selected tip once its block is accepted for good.
+    /// Remember where the newest inserted block leaves the settled chain.
+    pub(super) fn note_newest(&mut self, place: usize) {
+        self.depth.newest = Some((self.nodes.len() - 1, place));
+    }
+
+    pub(super) fn forget_newest(&mut self) {
+        self.depth.newest = None;
+    }
+
+    /// Follow the selected tip. The caller has accepted its block for good.
     pub(crate) fn settle(&mut self) {
-        let Some(mut depth) = self.depth.take() else {
-            return;
-        };
-        let added: Vec<Index> = self
-            .selected_chain(self.best)
-            .take_while(|block| !self.on_settled_chain(&depth, *block))
-            .collect();
-        let joint = added
-            .last()
-            .map_or(Some(self.best), |block| self.nodes[*block].selected);
-        while depth.chain.last().copied() != joint && depth.chain.len() > 1 {
-            depth.chain.pop();
+        let mut added = Vec::new();
+        let mut joint = 0;
+        for block in self.selected_chain(self.best) {
+            if let Some(place) = self.settled_place(block) {
+                joint = place;
+                break;
+            }
+            added.push(block);
         }
-        depth.chain.extend(added.into_iter().rev());
         let floor = self.nodes[self.best]
             .blue_score
-            .saturating_sub(depth.finality);
+            .saturating_sub(self.depth.finality);
+        let depth = &mut self.depth;
+        depth.chain.truncate(joint + 1);
+        depth.chain.extend(added.into_iter().rev());
         while depth
             .chain
             .get(depth.point + 1)
@@ -102,6 +146,6 @@ impl GhostdagIndexV3 {
         {
             depth.point += 1;
         }
-        self.depth = Some(depth);
+        depth.newest = None;
     }
 }

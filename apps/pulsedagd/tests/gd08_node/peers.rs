@@ -1,7 +1,5 @@
 //! Three daemons in a line, A - B - C, that reach the same state.
 
-use std::time::Instant;
-
 use super::*;
 
 /// Nobody listens there, so only the other side dials.
@@ -78,21 +76,27 @@ fn nodes_relay_catch_up_and_agree_after_a_crash() {
     });
     agree(&[&node_a, &node_b, &node_c], 30);
 
-    // B dies. The ends diverge until it is back.
+    // B dies. The ends still solve the work that they gave out, and diverge until B is
+    // back. Alone, they give out no more.
+    let open = [&node_a, &node_c].map(|node| (node, node.get("/")));
     drop(node_b);
-    for _ in 0..5 {
-        node_a.mine(&profile);
-        node_c.mine(&profile);
-    }
-    for node in [&node_a, &node_c] {
-        assert_eq!(node.get("/status")["generation"], 35);
+    for (node, work) in &open {
+        for first in (0..4).map(|n| n * 1_000_000) {
+            node.solve(&profile, work, first);
+        }
+        assert_eq!(node.get("/status")["generation"], 34);
+        let deadline = Instant::now() + PATIENCE;
+        while node.request("GET /", &node.address, "", b"").0 != 503 {
+            assert!(Instant::now() < deadline, "work without a peer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     let (node_b, _) = networked(b, &address, &outer);
-    agree(&[&node_a, &node_b, &node_c], 40);
-    // The next block merges both branches.
+    agree(&[&node_a, &node_b, &node_c], 38);
+    // The next block merges all eight tips.
     node_b.mine(&profile);
-    let state = agree(&[&node_a, &node_b, &node_c], 41);
-    assert_eq!(state["score"], 41, "{state}");
+    let state = agree(&[&node_a, &node_b, &node_c], 39);
+    assert_eq!(state["score"], 39, "{state}");
 }
 
 #[test]

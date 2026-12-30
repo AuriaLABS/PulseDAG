@@ -84,6 +84,11 @@ struct HeadRecord<'r> {
 pub enum Gd08JournalError {
     /// The accepted state moved on. Nothing was evaluated or written.
     Stale,
+    /// A parent is not accepted here. Nothing was evaluated or written.
+    MissingParent,
+    /// The block leaves the selected chain below the finality point of this node. It may
+    /// be valid for others. Nothing was evaluated or written.
+    BelowFinality,
     /// The block or draft is invalid. Nothing was written.
     Rejected(String),
     /// Storage failed or differs from the published state. The writer refuses all
@@ -358,6 +363,14 @@ impl<'a> Gd08JournalV3<'a> {
         let mut guard = self.lock()?;
         if let Some(base) = base {
             self.require_base(&guard, base)?;
+        }
+        let index = published(&guard)?.chain.index();
+        let parents = &block.header.parents;
+        if !parents.iter().all(|parent| index.contains(parent)) {
+            return Err(Gd08JournalError::MissingParent);
+        }
+        if index.avoids_finality(parents) {
+            return Err(Gd08JournalError::BelowFinality);
         }
         // Taken before anything can fail: an early return or panic past this point
         // leaves the writer closed unless the state is explicitly put back.

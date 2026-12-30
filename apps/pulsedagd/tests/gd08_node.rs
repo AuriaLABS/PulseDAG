@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use pulsedag_core::{
@@ -157,10 +157,24 @@ impl Node {
     }
 
     fn mine(&self, profile: &CpuProfile) -> String {
-        let work = self.get("/");
+        self.solve(profile, &self.work(), 0)
+    }
+
+    /// A node with peers gives out work once one of them is connected.
+    fn work(&self) -> Value {
+        let deadline = Instant::now() + PATIENCE;
+        while self.request("GET /", &self.address, "", b"").0 == 503 {
+            assert!(Instant::now() < deadline, "no work");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.get("/")
+    }
+
+    /// Submit the first solution of `work` from nonce `first` on.
+    fn solve(&self, profile: &CpuProfile, work: &Value, first: u64) -> String {
         let header: BlockHeaderV3 = serde_json::from_value(work["header"].clone()).unwrap();
         let job = profile.prepare(&header, header.difficulty).unwrap();
-        let nonce = (0..u64::MAX)
+        let nonce = (first..u64::MAX)
             .find(|nonce| job.meets_target(*nonce))
             .unwrap();
         let solution = json!({ "job_id": work["job_id"], "nonce": nonce }).to_string();
