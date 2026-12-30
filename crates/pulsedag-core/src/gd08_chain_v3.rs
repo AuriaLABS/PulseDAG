@@ -6,10 +6,11 @@
 //! view, also for side blocks, before anything becomes visible. The selected tip follows
 //! GD-04.
 //!
-//! There is one ledger. It moves to the selected parent of the block in hand and then
-//! back to the tip, undoing and repeating the changes of the blocks in between. A side
-//! block or a reorganization therefore costs what the blocks since the fork changed, and
-//! not the size of the state.
+//! There is one ledger. It moves to the selected parent of the block in hand, undoing and
+//! repeating the changes of the blocks in between, and stays there until somebody needs
+//! another state. A side block or a reorganization therefore costs what the blocks since
+//! the fork changed, and not the size of the state. The blocks of a long branch, as they
+//! arrive after a partition, pay for that way once and not each.
 //!
 //! This is an in-memory state machine. The caller owes the local clock check, startup
 //! authentication, durable publication and the writer lock. Bodies and authorization
@@ -33,7 +34,7 @@ use crate::{
     pow_v3::pulsehash_cpu_study::CpuProfile,
     protocol::BLOCK_HEADER_VERSION_V3,
     tx_v3::ChainBindingV3,
-    types::{BlockId, Transaction},
+    types::{BlockId, StateRoot, Transaction},
 };
 
 /// Accepted blocks whose changes are retained. This only bounds memory and the cost of
@@ -61,10 +62,12 @@ pub struct Gd08ChainV3<'a> {
     index: GhostdagIndexV3,
     bodies: BTreeMap<BlockId, BlockEnvelopeV3>,
     tip: BlockId,
+    tip_totals: Gd08TotalsV3,
     ledger: Gd08LedgerV3<'a>,
-    /// The block whose state the ledger holds. It is the tip between calls.
+    /// The accepted block whose state the ledger holds, not always the tip.
     at: BlockId,
-    /// Set if the ledger could not be moved back. Then every operation is refused.
+    /// Set if the ledger could not reach an accepted block. Then every operation is
+    /// refused.
     lost: bool,
     genesis: (BlockId, Gd08LedgerV3<'a>),
     /// How each recent block changes the ledger of its selected parent, by position.
@@ -108,6 +111,7 @@ impl<'a> Gd08ChainV3<'a> {
             index: GhostdagIndexV3::new(binding.chain_id(), &genesis.header, k)?,
             bodies: BTreeMap::from([(genesis.hash.clone(), genesis.clone())]),
             tip: genesis.hash.clone(),
+            tip_totals: ledger.totals(),
             ledger: ledger.clone(),
             at: genesis.hash.clone(),
             lost: false,
@@ -126,18 +130,36 @@ impl<'a> Gd08ChainV3<'a> {
         self.bodies.get(id)
     }
 
-    /// Monetary state of the selected tip.
-    pub fn ledger(&self) -> Result<&Gd08LedgerV3<'a>, PulseError> {
+    /// Monetary state of the selected tip. The ledger moves there first; see
+    /// [`Self::tip_state`] for the root and the totals alone.
+    pub fn ledger(&mut self) -> Result<&Gd08LedgerV3<'a>, PulseError> {
+        let tip = self.tip.clone();
+        self.move_to(&tip)?;
+        Ok(&self.ledger)
+    }
+
+    /// State root and totals of the selected tip.
+    pub fn tip_state(&self) -> Result<(&StateRoot, Gd08TotalsV3), PulseError> {
+        self.usable()?;
+        let body = self
+            .bodies
+            .get(&self.tip)
+            .ok_or_else(|| reject("missing accepted body"))?;
+        // Checked against the ledger before the block was accepted.
+        Ok((&body.header.state_root, self.tip_totals))
+    }
+
+    fn usable(&self) -> Result<(), PulseError> {
         if self.lost {
             return Err(reject("state requires a full replay"));
         }
-        Ok(&self.ledger)
+        Ok(())
     }
 
     /// Validate and accept one block whose parents are already accepted. On error the
     /// accepted history, tip and ledger are the same as before.
     pub fn accept(&mut self, block: &BlockEnvelopeV3) -> Result<Gd08AcceptanceV3, PulseError> {
-        self.ledger()?;
+        self.usable()?;
         if block.chain_id != self.binding.chain_id() {
             return Err(PulseError::ChainIdMismatch);
         }
@@ -149,7 +171,6 @@ impl<'a> Gd08ChainV3<'a> {
             Err(reject("block hash mismatch"))
         };
         if let Err(error) = evaluated {
-            self.return_to_tip()?;
             self.index.undo_insert(&id, &self.tip)?;
             return Err(error);
         }
@@ -157,13 +178,13 @@ impl<'a> Gd08ChainV3<'a> {
         let selected = self.index.selected_tip() == id;
         if selected {
             self.tip = id.clone();
+            self.tip_totals = self.ledger.totals();
         }
-        self.return_to_tip()?;
         Ok(Gd08AcceptanceV3 {
             block: id,
             selected,
             reorganized: selected && !extends,
-            totals: self.ledger.totals(),
+            totals: self.tip_totals,
         })
     }
 
@@ -199,7 +220,7 @@ impl<'a> Gd08ChainV3<'a> {
         timestamp_ns: u64,
         body: impl FnOnce(&Gd08LedgerV3<'a>) -> Result<Vec<Transaction>, PulseError>,
     ) -> Result<BlockEnvelopeV3, PulseError> {
-        self.ledger()?;
+        self.usable()?;
         parents.sort_unstable();
         let template = self.index.template(&parents, timestamp_ns)?;
         // Placeholder roots. Neither the order of the past nor any live output depends
@@ -217,7 +238,6 @@ impl<'a> Gd08ChainV3<'a> {
         };
         let id = self.index.insert_unsolved(&header)?;
         let built = self.build_indexed(&id, header, &template.selected_parent, body);
-        self.return_to_tip()?;
         self.index.undo_insert(&id, &self.tip)?;
         built
     }
@@ -335,16 +355,16 @@ impl<'a> Gd08ChainV3<'a> {
         }
     }
 
-    fn return_to_tip(&mut self) -> Result<(), PulseError> {
-        let tip = self.tip.clone();
-        let moved = self.move_to(&tip);
+    /// Move the ledger to the state of an accepted block.
+    fn move_to(&mut self, target: &str) -> Result<(), PulseError> {
+        self.usable()?;
+        let moved = self.walk_to(target);
         // Every block on the way was accepted before.
-        self.lost |= moved.is_err();
+        self.lost = moved.is_err();
         moved
     }
 
-    /// Move the ledger to the state of an accepted block.
-    fn move_to(&mut self, target: &str) -> Result<(), PulseError> {
+    fn walk_to(&mut self, target: &str) -> Result<(), PulseError> {
         let mut path = Vec::new();
         let mut next = target.to_owned();
         while next != self.at {

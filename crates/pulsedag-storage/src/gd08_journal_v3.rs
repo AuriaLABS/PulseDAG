@@ -101,12 +101,12 @@ struct State<'a> {
 
 impl State<'_> {
     fn base(&self) -> Result<Gd08BaseV3, String> {
-        let ledger = self.chain.ledger().map_err(message)?;
+        let (state_root, totals) = self.chain.tip_state().map_err(message)?;
         Ok(Gd08BaseV3 {
             generation: self.generation,
             tip: self.chain.index().selected_tip().to_owned(),
-            state_root: ledger.state_root(),
-            totals: ledger.totals(),
+            state_root: state_root.clone(),
+            totals,
         })
     }
 
@@ -293,13 +293,14 @@ impl<'a> Gd08JournalV3<'a> {
         &self,
         read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
     ) -> Result<R, Gd08JournalError> {
-        let guard = self.lock()?;
-        let state = published(&guard)?;
+        let mut guard = self.lock()?;
+        let state = guard.as_mut().ok_or_else(unavailable)?;
+        let generation = state.generation;
         let ledger = state
             .chain
             .ledger()
             .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
-        Ok(read(state.generation, ledger))
+        Ok(read(generation, ledger))
     }
 
     /// The current generation and up to `limit` blocks accepted after `since`, in the
