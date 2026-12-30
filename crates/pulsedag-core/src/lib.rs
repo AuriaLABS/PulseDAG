@@ -106,6 +106,7 @@ pub mod snapshot_transfer;
 pub mod spend_authorization_v3;
 pub mod state;
 pub mod state_replay_v2;
+pub mod state_tree_v3;
 pub mod sync_pipeline;
 pub mod tx;
 pub mod tx_protocol;
