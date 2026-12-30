@@ -1141,7 +1141,7 @@ mod tests {
             difficulty: 0x207f_ffff,
             nonce: 0,
             merkle_root: compute_merkle_root(&txs),
-            state_root: UtxoState::default().compute_state_root().unwrap(),
+            state_root: UtxoState::default().compute_state_root_v3().unwrap(),
             blue_score: 1,
             height: 1,
         };
@@ -1495,7 +1495,7 @@ mod tests {
         let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, NS).unwrap();
         let g = genesis.hash.clone();
         let opening = UtxoState::default();
-        let empty_root = opening.compute_state_root().unwrap();
+        let empty_root = opening.compute_state_root_v3().unwrap();
         assert_eq!(empty_root, genesis.header.state_root);
         let mut corpus = BTreeMap::from([(g.clone(), genesis.clone())]);
         let mut parent = g.clone();
@@ -1674,7 +1674,7 @@ mod tests {
                     difficulty: 0x207f_ffff,
                     nonce: 0,
                     merkle_root: compute_merkle_root(&txs),
-                    state_root: state.compute_state_root().unwrap(),
+                    state_root: state.compute_state_root_v3().unwrap(),
                     blue_score: height,
                     height,
                 };
@@ -1699,7 +1699,7 @@ mod tests {
                     CHAIN, NS, &g, &parent, &corpus, &cadence,
                 )
                 .unwrap();
-                assert_eq!(report.state_root, state.compute_state_root().unwrap());
+                assert_eq!(report.state_root, state.compute_state_root_v3().unwrap());
                 assert_eq!(report.mature_rewards, (height - 1) as usize);
                 assert_eq!(report.applied_transfers, usize::from(height >= 3));
                 assert_eq!(
@@ -1825,7 +1825,7 @@ mod tests {
                     assert_eq!(row.committed_generation, height);
                     assert_eq!(
                         row.committed_state_root,
-                        state.compute_state_root().unwrap()
+                        state.compute_state_root_v3().unwrap()
                     );
                     drop(reader);
                     db = open_test_writer(&db_path);

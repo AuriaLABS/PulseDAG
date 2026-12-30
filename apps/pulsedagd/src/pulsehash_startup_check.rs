@@ -23,10 +23,10 @@ const USAGE: &str = concat!(
 );
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
-const D8_CHAIN: &str = "980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e";
-const D8_GENESIS: &str = "50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1";
+const D8_CHAIN: &str = "adce884ed4fe33c77c2674639be4b5e70f0113aedbb8029cad53d4f908ae6ac6";
+const D8_GENESIS: &str = "016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371";
 const D8_ALGORITHM: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
-const D8_CONFIG: &str = "2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90";
+const D8_CONFIG: &str = "ed583aabc6abe2e41fb0360f23ef87b8c56d772f178e9594db1c7942b852ef0c";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

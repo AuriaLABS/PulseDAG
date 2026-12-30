@@ -166,7 +166,7 @@ fn authentic_pow_merkle_signed_transfer_is_still_rejected_by_full_dag_admission_
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let signed = signed_spend(source.clone(), "pulse1test-recipient-a", 90, 10, 1);
     let block = mine_full_native_envelope(&genesis.hash, vec![claim(1), signed.clone()], 1);
-    let state_before = state.utxo.compute_state_root().unwrap();
+    let state_before = state.utxo.compute_state_root_v3().unwrap();
     validate_block_envelope_v3(&block, CHAIN).unwrap();
     validate_dormant_native_v3_monetary_body_preflight(&block, CHAIN).unwrap();
     let preview = inspect_dormant_native_v3_signed_prestate_trial(&block, &state).unwrap();
@@ -177,10 +177,10 @@ fn authentic_pow_merkle_signed_transfer_is_still_rejected_by_full_dag_admission_
     apply_transaction(&signed, &mut independently_applied, 1).unwrap();
     assert_eq!(
         preview.resulting_utxo_root,
-        independently_applied.utxo.compute_state_root().unwrap()
+        independently_applied.utxo.compute_state_root_v3().unwrap()
     );
     assert_ne!(block.header.state_root, preview.resulting_utxo_root);
-    assert_eq!(state.utxo.compute_state_root().unwrap(), state_before);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), state_before);
     assert!(state.utxo.utxos.contains_key(&source));
 
     // A separately valid Ed25519 spend and valid native PoW do not close the
@@ -233,12 +233,12 @@ fn competing_pow_valid_siblings_cannot_double_spend_in_either_candidate_order() 
             .candidate_fees,
         20
     );
-    let state_before = state.utxo.compute_state_root().unwrap();
+    let state_before = state.utxo.compute_state_root_v3().unwrap();
     assert!(
         inspect_dormant_native_v3_explicit_order_trial(&[a.clone(), b.clone()], &state).is_err()
     );
     assert!(inspect_dormant_native_v3_explicit_order_trial(&[b, a], &state).is_err());
-    assert_eq!(state.utxo.compute_state_root().unwrap(), state_before);
+    assert_eq!(state.utxo.compute_state_root_v3().unwrap(), state_before);
     assert!(state.utxo.utxos.contains_key(&source));
 }
 
@@ -292,7 +292,7 @@ fn red_inclusive_real_pow_merge_does_not_create_a_double_spend_or_second_fee() {
         ],
         21,
     );
-    let root_before = state.utxo.compute_state_root().unwrap();
+    let root_before = state.utxo.compute_state_root_v3().unwrap();
     assert_eq!(
         inspect_dormant_native_v3_signed_prestate_trial(&a, &state)
             .unwrap()
@@ -361,7 +361,7 @@ fn red_inclusive_real_pow_merge_does_not_create_a_double_spend_or_second_fee() {
             &state,
         )
         .is_err());
-        assert_eq!(state.utxo.compute_state_root().unwrap(), root_before);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), root_before);
         assert!(state.utxo.utxos.contains_key(&source));
     }
 }

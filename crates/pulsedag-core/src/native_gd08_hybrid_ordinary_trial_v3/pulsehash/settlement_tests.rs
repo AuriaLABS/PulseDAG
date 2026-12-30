@@ -217,7 +217,7 @@ fn k32_zero_issuance_through_signed_spend() {
         if totals.score >= 7200 {
             let edge = &pins["edges"][(totals.score - 7200) as usize];
             assert_eq!(edge["tip"], position.block);
-            assert_eq!(edge["root"], ledger.state_root().unwrap());
+            assert_eq!(edge["root"], ledger.state_root());
             assert_eq!(edge["issued"], totals.issued);
             assert_eq!(edge["reserved"], totals.reserved);
             assert_eq!(edge["balance"], totals.balance);
@@ -235,10 +235,7 @@ fn k32_zero_issuance_through_signed_spend() {
         if totals.score >= 7200 {
             let edge = &pins["edges"][(totals.score - 7200) as usize];
             assert_eq!(edge["tip"], history.index().selected_tip());
-            assert_eq!(
-                edge["root"],
-                history.ledger().unwrap().state_root().unwrap()
-            );
+            assert_eq!(edge["root"], history.ledger().unwrap().state_root());
             assert_eq!(edge["issued"], totals.issued);
             assert_eq!(edge["reserved"], totals.reserved);
             assert_eq!(edge["balance"], totals.balance);
@@ -256,7 +253,7 @@ fn k32_zero_issuance_through_signed_spend() {
 
     let mut view = start_first_maturity_study(&binding, ns, &join.hash, &bodies, ELIGIBLE).unwrap();
     // Independently validate the old-only nonces sent by the HTTP worker.
-    for (block, nonce) in blocks[7205..].iter().zip([3, 5]) {
+    for (block, nonce) in blocks[7205..].iter().zip([1, 6]) {
         let header = &block.header;
         let seed = v3_pow_preimage_bytes(header, chain).unwrap();
         assert!(

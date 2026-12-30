@@ -244,23 +244,23 @@ fn apply_validated_detached_transfer(
 #[test]
 fn zero_allocation_v3_test_start_cannot_accept_synthetic_funding_without_seed() {
     let mut initially_empty = empty_v3_test_state();
-    let pristine_root = initially_empty.utxo.compute_state_root().unwrap();
+    let pristine_root = initially_empty.utxo.compute_state_root_v3().unwrap();
     let (seeded, external_outpoint, signer) = funding_state();
-    assert_ne!(seeded.utxo.compute_state_root().unwrap(), pristine_root);
+    assert_ne!(seeded.utxo.compute_state_root_v3().unwrap(), pristine_root);
     let signed = signed_transfer(external_outpoint, &signer, 201);
     assert!(validate_transaction_v2(&signed, &initially_empty, CHAIN).is_err());
     assert!(apply_validated_detached_transfer(&mut initially_empty, &signed, PREFIX + 1).is_err());
     assert!(initially_empty.utxo.utxos.is_empty());
     assert!(initially_empty.utxo.address_index.is_empty());
     assert_eq!(
-        initially_empty.utxo.compute_state_root().unwrap(),
+        initially_empty.utxo.compute_state_root_v3().unwrap(),
         pristine_root
     );
 
     let mut explicitly_seeded = seeded;
     apply_validated_detached_transfer(&mut explicitly_seeded, &signed, PREFIX + 1).unwrap();
     assert_ne!(
-        explicitly_seeded.utxo.compute_state_root().unwrap(),
+        explicitly_seeded.utxo.compute_state_root_v3().unwrap(),
         pristine_root
     );
 }
@@ -268,7 +268,7 @@ fn zero_allocation_v3_test_start_cannot_accept_synthetic_funding_without_seed() 
 #[test]
 fn signed_detached_checkpoint_rejects_unaccounted_surplus_and_preserves_utxo() {
     let (funded, source, key) = funding_state();
-    let original_root = funded.utxo.compute_state_root().unwrap();
+    let original_root = funded.utxo.compute_state_root_v3().unwrap();
     let mut gap = signed_transfer(source.clone(), &key, 500);
     gap.outputs[0].amount -= 1;
     gap.inputs[0].signature = hex::encode(
@@ -282,7 +282,7 @@ fn signed_detached_checkpoint_rejects_unaccounted_surplus_and_preserves_utxo() {
     let err = apply_validated_detached_transfer(&mut still_funded, &gap, PREFIX + 1).unwrap_err();
     assert!(err.contains("unaccounted fee/burn gap"));
     assert_eq!(
-        still_funded.utxo.compute_state_root().unwrap(),
+        still_funded.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
     assert_eq!(still_funded.utxo.utxos[&source].amount, 100_000);
@@ -291,7 +291,7 @@ fn signed_detached_checkpoint_rejects_unaccounted_surplus_and_preserves_utxo() {
     let valid = signed_transfer(source, &key, 501);
     apply_validated_detached_transfer(&mut still_funded, &valid, PREFIX + 1).unwrap();
     assert_ne!(
-        still_funded.utxo.compute_state_root().unwrap(),
+        still_funded.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
     assert_eq!(still_funded.utxo.utxos.len(), 1);
@@ -306,7 +306,7 @@ fn pruned_rocksdb_replays_real_signed_v2_transfer_inside_pow_valid_v3_frame_fail
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let (funded, funding_outpoint, key) = funding_state();
     let funding_coins: Vec<Utxo> = funded.utxo.utxos.values().cloned().collect();
-    let funding_root = funded.utxo.compute_state_root().unwrap();
+    let funding_root = funded.utxo.compute_state_root_v3().unwrap();
     let signed = signed_transfer(funding_outpoint, &key, 7);
     validate_transaction_v2(&signed, &funded, CHAIN).unwrap();
 
@@ -349,7 +349,7 @@ fn pruned_rocksdb_replays_real_signed_v2_transfer_inside_pow_valid_v3_frame_fail
 
     let mut expected = funded.clone();
     apply_validated_detached_transfer(&mut expected, &signed, PREFIX + 1).unwrap();
-    let expected_root = expected.utxo.compute_state_root().unwrap();
+    let expected_root = expected.utxo.compute_state_root_v3().unwrap();
     assert_ne!(expected_root, funding_root);
     assert_ne!(signed_block.header.state_root, expected_root);
     assert_eq!(
@@ -455,7 +455,7 @@ fn pruned_rocksdb_replays_real_signed_v2_transfer_inside_pow_valid_v3_frame_fail
         }
         if reconstructed
             .utxo
-            .compute_state_root()
+            .compute_state_root_v3()
             .map_err(|e| e.to_string())?
             != funding_root
         {
@@ -521,7 +521,7 @@ fn pruned_rocksdb_replays_real_signed_v2_transfer_inside_pow_valid_v3_frame_fail
         apply_validated_detached_transfer(&mut reconstructed, &transactions[0], PREFIX + 1)?;
         if reconstructed
             .utxo
-            .compute_state_root()
+            .compute_state_root_v3()
             .map_err(|e| e.to_string())?
             != expected_root
         {
@@ -649,7 +649,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
 
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let (funded, funding_id, signing_key) = funding_state();
-    let initial_root = funded.utxo.compute_state_root().unwrap();
+    let initial_root = funded.utxo.compute_state_root_v3().unwrap();
     let funding_coins: Vec<Utxo> = funded.utxo.utxos.values().cloned().collect();
     let funding_bytes = serde_json::to_vec(&funding_coins).unwrap();
     let tx_a = signed_transfer(funding_id.clone(), &signing_key, 301);
@@ -741,7 +741,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             PREFIX + 1,
         )
         .unwrap();
-        let winning_root = complete_winner.utxo.compute_state_root().unwrap();
+        let winning_root = complete_winner.utxo.compute_state_root_v3().unwrap();
         assert_ne!(winning_root, initial_root);
         assert!(apply_validated_detached_transfer(
             &mut complete_winner,
@@ -750,13 +750,13 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
         )
         .is_err());
         assert_eq!(
-            complete_winner.utxo.compute_state_root().unwrap(),
+            complete_winner.utxo.compute_state_root_v3().unwrap(),
             winning_root
         );
         let mut alternative = funded.clone();
         apply_validated_detached_transfer(&mut alternative, &loser.transactions[0], PREFIX + 1)
             .unwrap();
-        let alternative_root = alternative.utxo.compute_state_root().unwrap();
+        let alternative_root = alternative.utxo.compute_state_root_v3().unwrap();
         assert_ne!(alternative_root, winning_root);
         assert!(apply_validated_detached_transfer(
             &mut alternative,
@@ -765,7 +765,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
         )
         .is_err());
         assert_eq!(
-            alternative.utxo.compute_state_root().unwrap(),
+            alternative.utxo.compute_state_root_v3().unwrap(),
             alternative_root
         );
         let conditional_fee_burn = u128::from(winner.transactions[0].fee);
@@ -918,7 +918,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             }
             if replay
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|e| e.to_string())?
                 != initial_root
             {
@@ -993,7 +993,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             )?;
             if replay
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|e| e.to_string())?
                 != winning_root
             {
@@ -1010,7 +1010,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             }
             if replay
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|e| e.to_string())?
                 != winning_root
             {
@@ -1187,7 +1187,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             }
             if recovered
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|error| error.to_string())?
                 != expected_root
             {
@@ -1199,7 +1199,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             apply_validated_detached_transfer(&mut oracle_replay, tx, PREFIX + 1)?;
             if oracle_replay
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|error| error.to_string())?
                 != expected_root
             {
@@ -1215,7 +1215,7 @@ fn competing_signed_spends_reopen_from_pruned_rocksdb_and_refuse_double_settleme
             }
             if recovered
                 .utxo
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|error| error.to_string())?
                 != expected_root
             {

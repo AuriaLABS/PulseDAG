@@ -17,11 +17,7 @@ fn output(n: u64, amount: u64) -> Utxo {
 }
 
 fn tree<'u>(outputs: impl IntoIterator<Item = &'u Utxo>) -> StateTreeV3 {
-    let mut tree = StateTreeV3::default();
-    for output in outputs {
-        tree.insert(output);
-    }
-    tree
+    outputs.into_iter().collect()
 }
 
 /// The definition, written without the incremental code: split a set by its first
@@ -110,7 +106,7 @@ fn every_field_changes_the_root() {
     assert_ne!(tree(&base[1..]).root(), root);
 }
 
-/// Pins the format. The proposal gives the same values from independent Python code.
+/// Pins the format. `scripts/native_v3_state_tree.py` pins the same values.
 #[test]
 fn fixed_values() {
     let roots = [0, 1, 2, 100].map(|count| {
@@ -131,19 +127,13 @@ fn fixed_values() {
 fn measure() {
     use std::time::Instant;
     for size in [20_000_u64, 100_000, 1_000_000] {
-        let mut outputs = BTreeMap::new();
         let mut tree = StateTreeV3::default();
         let start = Instant::now();
         for n in 0..size {
-            let output = output(n, n);
-            tree.insert(&output);
-            outputs.insert(output.outpoint.clone(), output);
+            tree.insert(&output(n, n));
         }
         tree.root();
         let build = start.elapsed();
-        let start = Instant::now();
-        crate::state::state_root_of(outputs.len(), outputs.iter());
-        let flat = start.elapsed();
         let (mut small, mut full) = (Vec::new(), Vec::new());
         for round in 0..200 {
             // One claim, as in a block without spends.
@@ -169,7 +159,7 @@ fn measure() {
         small.sort();
         full.sort();
         println!(
-            "{size} outputs: flat {flat:?}, tree: empty block {:?}, full block {:?}, build {build:?}",
+            "{size} outputs: empty block {:?}, full block {:?}, build {build:?}",
             small[100], full[100]
         );
     }

@@ -41,7 +41,7 @@ pub const USAGE: &str = concat!(
 const FLAG: &str = "--gd08-study";
 const PEER_ID_FLAG: &str = "--gd08-peer-id";
 // Independent pins from docs/fixtures/pulsehash_v1_1_k32_settlement.json.
-const GENESIS: &str = "a23871576a3e922830805726c4acaa68b19c90aeddefe4f45cda3d21f92b4a2f";
+const GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
 const CONFIG: &str = "fde8594bda329d93304540fcc6ccd9af0276bbb0956ca1e0ee8d1e1d2bce4183";
 const GENESIS_TIME: u64 = 1_800_000_000_000_000_001;
 /// Wall time at which the study clock shows the genesis time: 2026-12-29T00:00:00Z.

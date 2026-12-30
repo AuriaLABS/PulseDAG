@@ -121,7 +121,7 @@ pub fn inspect_dormant_native_v3_signed_prestate_trial(
     Ok(DormantNativeV3SignedPrestateResult {
         signed_transactions,
         candidate_fees,
-        resulting_utxo_root: working.utxo.compute_state_root()?,
+        resulting_utxo_root: working.utxo.compute_state_root_v3()?,
     })
 }
 
@@ -186,7 +186,7 @@ pub fn inspect_dormant_native_v3_explicit_order_trial(
         signed_transactions,
         candidate_fees,
         fees_by_block,
-        resulting_utxo_root: working.utxo.compute_state_root()?,
+        resulting_utxo_root: working.utxo.compute_state_root_v3()?,
     })
 }
 
@@ -316,7 +316,7 @@ mod tests {
         b.header.height = 2;
         b.header.timestamp_ns += 500_000_000;
         b.hash = crate::header_v3::compute_block_hash_v3(&b.header, CHAIN).unwrap();
-        let root_before = state.utxo.compute_state_root().unwrap();
+        let root_before = state.utxo.compute_state_root_v3().unwrap();
         let result =
             inspect_dormant_native_v3_explicit_order_trial(&[a.clone(), b.clone()], &state)
                 .unwrap();
@@ -329,9 +329,9 @@ mod tests {
         apply_transaction(&second, &mut expected, 2).unwrap();
         assert_eq!(
             result.resulting_utxo_root,
-            expected.utxo.compute_state_root().unwrap()
+            expected.utxo.compute_state_root_v3().unwrap()
         );
-        assert_eq!(state.utxo.compute_state_root().unwrap(), root_before);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), root_before);
         // This is an explicitly supplied order, NOT inferred consensus.
         assert!(inspect_dormant_native_v3_explicit_order_trial(&[b, a], &state).is_err());
     }
@@ -344,7 +344,7 @@ mod tests {
         let mut second = native_envelope(vec![tx]);
         second.header.height = 2;
         second.hash = crate::header_v3::compute_block_hash_v3(&second.header, CHAIN).unwrap();
-        let root_before = state.utxo.compute_state_root().unwrap();
+        let root_before = state.utxo.compute_state_root_v3().unwrap();
         let error = inspect_dormant_native_v3_explicit_order_trial(&[first, second], &state)
             .unwrap_err()
             .to_string();
@@ -352,7 +352,7 @@ mod tests {
             error.contains("repeated ordinary transaction ID"),
             "{error}"
         );
-        assert_eq!(state.utxo.compute_state_root().unwrap(), root_before);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), root_before);
     }
 
     #[test]
@@ -380,7 +380,7 @@ mod tests {
         // UTXO roots differ. Without a separately approved DAG total order,
         // neither hypothesis is consensus authority or a reward entitlement.
         let (state, funding) = funded_state();
-        let original_root = state.utxo.compute_state_root().unwrap();
+        let original_root = state.utxo.compute_state_root_v3().unwrap();
         let low_fee = native_envelope(vec![signed(funding.clone(), address(), 90, 10, 11)]);
         let high_fee = native_envelope(vec![signed(funding, address(), 80, 20, 12)]);
         assert_ne!(low_fee.hash, high_fee.hash);
@@ -412,7 +412,7 @@ mod tests {
                 "conflicting signed spends must never credit both fees"
             );
         }
-        assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
     }
 
     #[test]
@@ -435,15 +435,15 @@ mod tests {
         let mut b = native_envelope(vec![forged]);
         b.header.height = 2;
         b.hash = crate::header_v3::compute_block_hash_v3(&b.header, CHAIN).unwrap();
-        let original_root = state.utxo.compute_state_root().unwrap();
+        let original_root = state.utxo.compute_state_root_v3().unwrap();
         assert!(inspect_dormant_native_v3_explicit_order_trial(&[a, b], &state).is_err());
-        assert_eq!(state.utxo.compute_state_root().unwrap(), original_root);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), original_root);
     }
 
     #[test]
     fn two_chain_bound_signed_spends_conserve_exact_fees_and_utxo_root() {
         let (state, funding) = funded_state();
-        let root_before = state.utxo.compute_state_root().unwrap();
+        let root_before = state.utxo.compute_state_root_v3().unwrap();
         let first = signed(funding.clone(), address(), 90, 10, 1);
         let second = signed(
             OutPoint {
@@ -466,9 +466,9 @@ mod tests {
         apply_transaction(&second, &mut expected, 1).unwrap();
         assert_eq!(
             trial.resulting_utxo_root,
-            expected.utxo.compute_state_root().unwrap()
+            expected.utxo.compute_state_root_v3().unwrap()
         );
-        assert_eq!(state.utxo.compute_state_root().unwrap(), root_before);
+        assert_eq!(state.utxo.compute_state_root_v3().unwrap(), root_before);
         assert!(state.utxo.utxos.contains_key(&funding));
     }
 
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn conditional_checkpoint_signed_suffix_matches_complete_three_block_trial() {
         let (original, funding) = funded_state();
-        let original_root = original.utxo.compute_state_root().unwrap();
+        let original_root = original.utxo.compute_state_root_v3().unwrap();
         let first = signed(funding, address(), 90, 10, 101);
         let second = signed(
             OutPoint {
@@ -610,7 +610,7 @@ mod tests {
         let prefix = inspect_dormant_native_v3_explicit_order_trial(&[a], &original).unwrap();
         let mut locally_authenticated = original.clone();
         apply_transaction(&first, &mut locally_authenticated, 1).unwrap();
-        let prefix_root = locally_authenticated.utxo.compute_state_root().unwrap();
+        let prefix_root = locally_authenticated.utxo.compute_state_root_v3().unwrap();
         assert_eq!(prefix.resulting_utxo_root, prefix_root);
         assert_eq!(prefix.candidate_fees, 10);
 
@@ -650,11 +650,14 @@ mod tests {
             index: 0,
         };
         tampered.utxo.utxos.get_mut(&first_output).unwrap().amount += 1;
-        assert_ne!(tampered.utxo.compute_state_root().unwrap(), prefix_root);
+        assert_ne!(tampered.utxo.compute_state_root_v3().unwrap(), prefix_root);
         assert!(inspect_dormant_native_v3_explicit_order_trial(&[b, c], &tampered).is_err());
-        assert_eq!(original.utxo.compute_state_root().unwrap(), original_root);
         assert_eq!(
-            locally_authenticated.utxo.compute_state_root().unwrap(),
+            original.utxo.compute_state_root_v3().unwrap(),
+            original_root
+        );
+        assert_eq!(
+            locally_authenticated.utxo.compute_state_root_v3().unwrap(),
             prefix_root
         );
     }
@@ -667,7 +670,7 @@ mod tests {
         let prefix = inspect_dormant_native_v3_explicit_order_trial(&[a], &original).unwrap();
         let mut checkpoint = original.clone();
         apply_transaction(&first, &mut checkpoint, 1).unwrap();
-        let checkpoint_root = checkpoint.utxo.compute_state_root().unwrap();
+        let checkpoint_root = checkpoint.utxo.compute_state_root_v3().unwrap();
         assert_eq!(prefix.resulting_utxo_root, checkpoint_root);
 
         let source = OutPoint {
@@ -695,7 +698,7 @@ mod tests {
             assert!(inspect_dormant_native_v3_explicit_order_trial(&order, &checkpoint).is_err());
         }
         assert_eq!(
-            checkpoint.utxo.compute_state_root().unwrap(),
+            checkpoint.utxo.compute_state_root_v3().unwrap(),
             checkpoint_root
         );
     }

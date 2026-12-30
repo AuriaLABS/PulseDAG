@@ -13,6 +13,8 @@ on:
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
       - "Cargo.lock"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_state_tree.py"
+      - "crates/pulsedag-core/src/state_tree_v3.rs"
       - "scripts/native_v3_gd08_hybrid_export_check.py"
       - ".github/workflows/gd08-hybrid-ordinary-corpus.yml"
   push:
@@ -29,6 +31,8 @@ on:
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
       - "Cargo.lock"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_state_tree.py"
+      - "crates/pulsedag-core/src/state_tree_v3.rs"
       - "scripts/native_v3_gd08_hybrid_export_check.py"
       - ".github/workflows/gd08-hybrid-ordinary-corpus.yml"
 permissions:
@@ -75,7 +79,7 @@ jobs:
           test "$(grep -B1 -Fx 'pub mod native_v3_pulsehash_d8_preflight;' "$messages.rs")" = $'#[cfg(feature = "pulsehash-study")]\npub mod native_v3_pulsehash_d8_preflight;'
           test "$(grep -F native_gd08_hybrid_ordinary_trial_v3 "$preflight")" = '    native_gd08_hybrid_ordinary_trial_v3::{'
           test "$(grep -F inspect_pulsehash_d8_from_genesis "$preflight")" = $'        pulsehash::{inspect_pulsehash_d8_from_genesis, Projection},\n    let projection = inspect_pulsehash_d8_from_genesis('
-          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$worker/local.rs $race $maturity crates/pulsedag-core/src/gd08_ledger_v3.rs crates/pulsedag-core/src/lib.rs $exchange $preflight $journal.rs $journal/tests.rs"
+          test "$(git grep -l native_gd08_hybrid_ordinary_trial_v3 -- '*.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs' ':!crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/' | paste -sd' ')" = "$worker/local.rs $race $maturity crates/pulsedag-core/src/lib.rs $exchange $preflight $journal.rs $journal/tests.rs"
           test "$(git grep -l inspect_dormant_native_gd08_hybrid_ordinary_trial -- '*.rs' | paste -sd' ')" = "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/tests.rs"
       - name: Rust corpus, negatives and export
         run: |

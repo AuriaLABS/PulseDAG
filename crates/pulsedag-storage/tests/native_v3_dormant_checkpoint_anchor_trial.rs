@@ -162,7 +162,7 @@ fn read_with_external_trust(
         || manifest.retained_block_hashes.last().map(String::as_str) != Some(trusted_tip_hash)
         || manifest.claimed_empty_v3_utxo_root
             != UtxoState::default()
-                .compute_state_root()
+                .compute_state_root_v3()
                 .map_err(|e| e.to_string())?
     {
         return Err("manifest conflicts with externally trusted test identity".into());
@@ -252,7 +252,7 @@ fn only_independently_pinned_signer_can_approve_tiny_trial_manifest_after_rocksd
         externally_pinned_tip: second.hash.clone(),
         retained_block_hashes: vec![first.hash.clone(), second.hash.clone()],
         retained_frame_digest: digest_frames(&frames),
-        claimed_empty_v3_utxo_root: UtxoState::default().compute_state_root().unwrap(),
+        claimed_empty_v3_utxo_root: UtxoState::default().compute_state_root_v3().unwrap(),
     };
     let bytes = serde_json::to_vec(&manifest).unwrap();
     let trusted_signing_key = SigningKey::from_bytes(&[73; 32]);
@@ -392,7 +392,7 @@ fn genuine_signed_checkpoint_rollback_is_rejected_only_with_external_fresh_tip_p
         externally_pinned_tip: first.hash.clone(),
         retained_block_hashes: vec![first.hash.clone()],
         retained_frame_digest: digest_frames(&frames[..1]),
-        claimed_empty_v3_utxo_root: UtxoState::default().compute_state_root().unwrap(),
+        claimed_empty_v3_utxo_root: UtxoState::default().compute_state_root_v3().unwrap(),
     };
     let new_manifest = TrialManifest {
         externally_pinned_tip: second.hash.clone(),

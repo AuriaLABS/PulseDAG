@@ -250,7 +250,7 @@ fn monetary_linear_corpus() -> (BTreeMap<BlockId, BlockEnvelopeV3>, Vec<BlockId>
             difficulty: BITS,
             nonce: 0,
             merkle_root: compute_merkle_root(&transactions),
-            state_root: state.compute_state_root().unwrap(),
+            state_root: state.compute_state_root_v3().unwrap(),
             blue_score: height,
             height,
         };

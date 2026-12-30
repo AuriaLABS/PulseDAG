@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(pin.payload().len(), 210);
         assert_eq!(
             hex::encode(Sha256::digest(pin.payload())),
-            "65e92a8cf464986ef8af40ac4d42063121f21dbf79ef01c86fa9db3e149dd524"
+            "50fece3271b2dc6742cbaf5ff727451f85b3376065c874ba691a7107ebf8fdeb"
         );
         let ed_seed = [73; 32];
         let ed = SigningKey::from_bytes(&ed_seed).verifying_key().to_bytes();

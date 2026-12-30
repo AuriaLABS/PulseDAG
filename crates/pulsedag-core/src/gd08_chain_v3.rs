@@ -262,7 +262,7 @@ impl<'a> Gd08ChainV3<'a> {
                 in_past: &|ancestor| index.is_strict_ancestor(ancestor, id),
             })?;
             changes.push(change);
-            block.header.state_root = ledger.state_root()?;
+            block.header.state_root = ledger.state_root();
             block.hash.clear();
             Ok(block)
         });

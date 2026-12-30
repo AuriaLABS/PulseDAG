@@ -15,7 +15,7 @@ from native_v3_kheavyhash_oracle import canonical_header
 
 CHAIN = "pulsedag-dormant-ghostdag-rust-policy-probe"
 GENESIS_NS = 1_800_000_000_500_000_000
-GENESIS = "8897ac04d1ace55caf6c8660f7b0fcff19179b2ea046fb80c9cd3b543c1d65ae"
+GENESIS = "cf5e2aae8c98f46a61d616788677b0d8ca84f8dbe3db3e257a856abdb29abb4f"
 DOMAIN = b"PulseDAG:dormant-v3-full-history-reference:v1"
 
 

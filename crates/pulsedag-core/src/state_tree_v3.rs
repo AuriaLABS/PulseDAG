@@ -1,7 +1,6 @@
-//! Candidate commitment to the spendable outputs, with a bounded cost per change.
-//!
-//! PROPOSAL ONLY: nothing uses this module. The current root hashes every output for
-//! every block. See `docs/STATE_ROOT_TREE_PROPOSAL_20261230.md`.
+//! State root of native v3 blocks: a commitment to all spendable outputs whose cost per
+//! block depends on what the block changes. See `docs/STATE_ROOT_TREE_V3.md`. Blocks with
+//! v1 and v2 headers keep `UtxoState::compute_state_root`.
 //!
 //! The commitment is a binary radix tree over `SHA-256(outpoint)`. A leaf commits to its
 //! key and to the whole output. An inner node commits to the first bit in which its two
@@ -9,9 +8,11 @@
 //! exist, so that the shape, and therefore the root, depends on the set of outputs and
 //! on nothing else. A change only hashes the nodes above it again.
 
+use std::sync::OnceLock;
+
 use sha2::{Digest, Sha256};
 
-use crate::types::{OutPoint, Utxo};
+use crate::types::{OutPoint, StateRoot, Utxo};
 
 const KEY_DOMAIN: &[u8] = b"PulseDAG:state-tree:key:v1";
 const LEAF_DOMAIN: &[u8] = b"PulseDAG:state-tree:leaf:v1";
@@ -29,13 +30,13 @@ enum Node {
     Inner {
         /// All keys below agree on the bits before this one.
         bit: u16,
-        /// Absent after a change below.
-        hash: Option<Digest32>,
+        /// Empty after a change below, until somebody asks.
+        hash: OnceLock<Digest32>,
         sides: Box<[Node; 2]>,
     },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct StateTreeV3 {
     top: Option<Node>,
     outputs: u64,
@@ -81,6 +82,23 @@ fn split(a: &Digest32, b: &Digest32) -> Option<u16> {
     let byte = a.iter().zip(b).position(|(a, b)| a != b)?;
     let zeros = (a[byte] ^ b[byte]).leading_zeros();
     u16::try_from(byte * 8 + zeros as usize).ok()
+}
+
+/// Only what it commits to: which hashes are known already is not part of its value.
+impl std::fmt::Debug for StateTreeV3 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StateTreeV3({}, {})", self.outputs, self.state_root())
+    }
+}
+
+impl<'u> FromIterator<&'u Utxo> for StateTreeV3 {
+    fn from_iter<I: IntoIterator<Item = &'u Utxo>>(outputs: I) -> Self {
+        let mut tree = Self::default();
+        for output in outputs {
+            tree.insert(output);
+        }
+        tree
+    }
 }
 
 impl StateTreeV3 {
@@ -129,13 +147,18 @@ impl StateTreeV3 {
     }
 
     /// Hashes only what changed since the last call.
-    pub fn root(&mut self) -> Digest32 {
+    pub fn root(&self) -> Digest32 {
         let mut hash = tagged(ROOT_DOMAIN);
         hash.update(self.outputs.to_le_bytes());
-        if let Some(top) = &mut self.top {
+        if let Some(top) = &self.top {
             hash.update(top.hash());
         }
         hash.finalize().into()
+    }
+
+    /// The root as headers carry it.
+    pub fn state_root(&self) -> StateRoot {
+        hex::encode(self.root())
     }
 }
 
@@ -154,7 +177,7 @@ impl Node {
         match self {
             Self::Leaf { hash, .. } => *hash = leaf,
             Self::Inner { bit, hash, sides } => {
-                *hash = None;
+                hash.take();
                 sides[bit_of(key, *bit)].replace(key, leaf);
             }
         }
@@ -164,7 +187,7 @@ impl Node {
     fn join(&mut self, split: u16, key: Digest32, leaf: Digest32) {
         if let Self::Inner { bit, hash, sides } = self {
             if *bit < split {
-                *hash = None;
+                hash.take();
                 return sides[bit_of(&key, *bit)].join(split, key, leaf);
             }
         }
@@ -177,7 +200,7 @@ impl Node {
         };
         *self = Self::Inner {
             bit: split,
-            hash: None,
+            hash: OnceLock::new(),
             sides: Box::new(sides),
         };
     }
@@ -189,7 +212,7 @@ impl Node {
         };
         let side = bit_of(target, *bit);
         if matches!(sides[side], Self::Inner { .. }) {
-            *hash = None;
+            hash.take();
             return sides[side].cut(target);
         }
         // The other side takes the place of this node.
@@ -200,19 +223,16 @@ impl Node {
         *self = std::mem::replace(&mut sides[1 - side], empty);
     }
 
-    fn hash(&mut self) -> Digest32 {
+    fn hash(&self) -> Digest32 {
         match self {
-            Self::Leaf { hash, .. }
-            | Self::Inner {
-                hash: Some(hash), ..
-            } => *hash,
-            Self::Inner { bit, hash, sides } => {
+            Self::Leaf { hash, .. } => *hash,
+            Self::Inner { bit, hash, sides } => *hash.get_or_init(|| {
                 let mut node = tagged(NODE_DOMAIN);
                 node.update(bit.to_le_bytes());
                 node.update(sides[0].hash());
                 node.update(sides[1].hash());
-                *hash.insert(node.finalize().into())
-            }
+                node.finalize().into()
+            }),
         }
     }
 }

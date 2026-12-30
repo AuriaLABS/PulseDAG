@@ -105,7 +105,7 @@ impl State<'_> {
         Ok(Gd08BaseV3 {
             generation: self.generation,
             tip: self.chain.index().selected_tip().to_owned(),
-            state_root: ledger.state_root().map_err(message)?,
+            state_root: ledger.state_root(),
             totals: ledger.totals(),
         })
     }
@@ -194,6 +194,8 @@ impl<'a> Gd08JournalV3<'a> {
             state.order.push(receipt.block);
             state.generation = generation;
         }
+        let ledger = state.chain.ledger().map_err(message)?;
+        ledger.audit().map_err(message)?;
         state.head = state.encode_head(startup.payload())?;
         if stored_head.as_deref() != Some(state.head.as_slice()) {
             return Err("GD-08 journal head differs from replay".into());
