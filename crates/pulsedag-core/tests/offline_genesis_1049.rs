@@ -27,16 +27,23 @@ const NS: u64 = 1_800_000_000_123_456_789;
 const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-public-testnet/v1";
 const SPEC: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
 const WORK: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
-const VECTOR: &str = include_str!("../../../docs/fixtures/offline_genesis_1049.json");
+const FLAT: &str = include_str!("../../../docs/fixtures/offline_genesis_1049.json");
+const VECTOR: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_tree.json");
+const RULES: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_rules.json");
 
 fn lp(out: &mut Vec<u8>, field: &[u8]) {
     out.extend(u32::try_from(field.len()).unwrap().to_le_bytes());
     out.extend_from_slice(field);
 }
 
-fn config(spec: [u8; 32], work: [u8; 32]) -> Vec<u8> {
+fn config(spec: [u8; 32], work: [u8; 32], settlement: Option<[u8; 32]>) -> Vec<u8> {
     let mut out = Vec::new();
-    lp(&mut out, b"PulseDAG/PulseHash/config-rehearsal/v1");
+    let schema = if settlement.is_some() {
+        b"PulseDAG/PulseHash/config-rehearsal/v2"
+    } else {
+        b"PulseDAG/PulseHash/config-rehearsal/v1"
+    };
+    lp(&mut out, schema);
     lp(&mut out, LABEL.as_bytes());
     lp(&mut out, b"offline:1049:d9");
     lp(&mut out, TX_SIGNATURE_V3_DOMAIN);
@@ -59,19 +66,44 @@ fn config(spec: [u8; 32], work: [u8; 32]) -> Vec<u8> {
     out.extend(NS.to_le_bytes());
     let rules = b"GD08-eligible-only/D9-Ed25519+ML-DSA-65/bin1/contracts-off";
     lp(&mut out, rules);
+    if let Some(digest) = settlement {
+        out.extend(digest);
+    }
     out
 }
 
 #[test]
 fn offline_genesis_and_unsigned_d8_pin_match_python() {
-    let vector: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
+    check_vector(VECTOR, None);
+
+    // Ordered (rule, revision) pairs. Revision 2 of rule 2 is the settlement
+    // policy in #1863. The final field counts eligible intervals to maturity.
+    let mut policy = Vec::new();
+    lp(&mut policy, b"PulseDAG/GD08/offline-rules/v1");
+    policy.extend([1, 1, 2, 2, 3, 1, 4, 1, 5, 1, 6, 1]);
+    policy.extend(7_200_u32.to_le_bytes());
+    let digest = Sha256::digest(&policy).into();
+    check_vector(RULES, Some(digest));
+}
+
+fn check_vector(json: &str, settlement: Option<[u8; 32]>) {
+    let vector: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(vector["status"], "OFFLINE TEST ONLY / NO-GO");
     let spec = Sha256::digest(SPEC.replace("\r\n", "\n").as_bytes()).into();
     let work = Sha256::digest(WORK.replace("\r\n", "\n").as_bytes()).into();
-    let bytes = config(spec, work);
+    let bytes = config(spec, work, settlement);
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     assert_eq!(vector["config_hex"], hex::encode(bytes));
     assert_eq!(vector["config_sha256"], hex::encode(digest));
+
+    // The historical flat-root identity must fail canonical genesis validation.
+    let old: serde_json::Value = serde_json::from_str(FLAT).unwrap();
+    let old_chain = old["effective_id"].as_str().unwrap();
+    let old_hash = hex::decode(old["genesis_sha256"].as_str().unwrap()).unwrap();
+    let old_config = hex::decode(old["config_sha256"].as_str().unwrap()).unwrap();
+    let stale = ChainBindingV3::new(old_chain.to_owned(), old_hash.try_into().unwrap()).unwrap();
+    let old_digest = old_config.try_into().unwrap();
+    assert!(D8StartupPin::new(stale, spec, work, old_digest, NS).is_none());
 
     let initial = genesis(LABEL, NS).unwrap();
     let recipe = encode(&initial.header, LABEL).unwrap();
@@ -86,6 +118,7 @@ fn offline_genesis_and_unsigned_d8_pin_match_python() {
     assert_eq!(vector["chain_preimage_hex"], hex::encode(&frame));
     let chain = hex::encode(Sha256::digest(frame));
     assert_eq!(vector["effective_id"], chain);
+    assert_ne!(chain, old_chain);
     assert_ne!(chain, pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN);
     assert!(PulseHashV1Chain::new(&chain).is_ok());
 

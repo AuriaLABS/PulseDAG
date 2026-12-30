@@ -77,6 +77,20 @@ The negative cases change the signing label, network label, one nanosecond or th
 
 The rehearsal ID differs from the reserved K=32 settlement ID used for GD-08 loopback mining. The v1 draft rejects both as network labels. Neither the issuance and cadence fingerprints nor the fixture tag distinguish the revised rule 2 in #1863. A spend carried by an ancestor may appear again if it has yet to settle. Before deriving a public ID, bind this rule and the rest of the versioned settlement policy in a new canonical config. Preserve the v1 rehearsal bytes for comparison.
 
+## Offline tree-root rehearsal (30 December 2026)
+
+The [flat-root vector](fixtures/offline_genesis_1049.json) remains byte-for-byte unchanged as a rejection case. The [tree-root vector](fixtures/offline_genesis_1049_tree.json) follows [the native state tree](STATE_ROOT_TREE_V3.md) in #1870. Both use the same synthetic labels and timestamp. The 367-byte configuration stays unchanged in this comparison. The new empty root changes the recipe, identity, genesis header, genesis hash and unsigned D=8 payload. The native startup constructor must reject the old identity paired with its old genesis. Both rehearsal IDs and the K=32 settlement ID remain invalid as v1 draft network labels.
+
+## Offline GD-08 revision comparison (30 December 2026)
+
+The [third test vector](fixtures/offline_genesis_1049_rules.json) keeps the tree recipe and uses the config label `PulseDAG/PulseHash/config-rehearsal/v2`. Append the raw 32-byte SHA-256 digest of the following offline record to the configuration.
+
+1. LP of ASCII `PulseDAG/GD08/offline-rules/v1` with a little-endian u32 byte count.
+2. Six ordered pairs of single bytes (rule number, revision), encoded as hex `0101 0202 0301 0401 0501 0601`. The slots correspond to order, repetition, eligibility, allocation, maturity and recovery in [GD-08](NATIVE_V3_DECISIONS_20261218.md). These revision numbers are local to the test. In slot 2, revision 1 rejects a repeated spend from the block's past, while revision 2 rejects a previously settled spend and permits another attempt for an unsettled spend. Both reject duplicates within a body.
+3. Little-endian u32 value 7,200 for the eligible intervals to maturity.
+
+Changing any one revision or the maturity changes the config digest, identity, genesis and unsigned D=8 payload. The workflow also requires two existing Rust tests to exercise the semantics of #1863. Editing prose has no effect on the bytes. This is a proposed test encoding only. Freezing any public policy requires separate review and explicit identity parameters.
+
 ## CPU miner integration boundary
 
 The normal miner still selects its historical proof through `apps/pulsedag-miner/src/protocol_pow.rs`. #1850 binds solutions to authenticated templates. #1855 adds the incremental GD-08 journal, and #1860 serves work from that journal in process. #1861 adds a study worker and a loopback HTTP router. #1863 selects pending spends from the live set of the selected tip. Production must authenticate the node identity, derive the target from accepted ancestry and use PulseHash without a legacy fallback.
