@@ -82,7 +82,7 @@ def full_history_digest(blocks: dict, tip: str, chain: str, ns: int, genesis: st
 
 
 def self_test(known: dict, golden: dict) -> None:
-    # The existing independent Python native-v3 canonical SHA/KHeavyHash oracle
+    # The existing independent Python native-v3 canonical SHA/PulseHash oracle
     # must recreate the frozen full-byte corpus before trusting any digest.
     if generate() != known:
         raise AssertionError("full-byte PoW corpus diverged from independent generator")

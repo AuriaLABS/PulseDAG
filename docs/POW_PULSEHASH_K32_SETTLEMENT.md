@@ -48,7 +48,7 @@ export PULSEDAG_K32_EXCHANGE="$tmp/settlement.json"
 python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE"
 sha256sum "$PULSEDAG_K32_EXCHANGE"
 cargo test --locked -p pulsedag-core --lib \
-  pow_v3::tests::dedicated_d8_studies_reject_legacy_work_even_when_both_digests_pass -- --exact
+  pow_v3::tests::dedicated_d8_studies_reject_the_generic_check_even_with_valid_work -- --exact
 cargo test --locked -p pulsedag-core --features pulsehash-study --lib \
   native_gd08_hybrid_ordinary_trial_v3::pulsehash::settlement_tests::k32_zero_issuance_through_signed_spend -- --ignored --exact
 cargo test --locked -p pulsedag-storage --features pulsehash-study --lib \

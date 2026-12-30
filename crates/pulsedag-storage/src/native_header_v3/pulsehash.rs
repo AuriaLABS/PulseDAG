@@ -203,7 +203,8 @@ mod tests {
         genesis_v3::dormant_native_genesis_envelope_v3_ns,
         hybrid_authorization::sign_hybrid,
         ml_dsa_65,
-        pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuProfile},
+        pow::{canonical_pow_engine, PowEngine},
+        pow_v3::{pulsehash_cpu_study::CpuProfile, v3_pow_preimage_bytes},
         pulsehash_startup_study::D8StartupPin,
         ChainBindingV3,
     };
@@ -476,7 +477,13 @@ mod tests {
         let nonce = (0..512)
             .find(|nonce| {
                 old.nonce = *nonce;
-                evaluate_v3_header_pow(&old, chain).unwrap().pow.accepted
+                canonical_pow_engine()
+                    .evaluate_pre_pow_bytes_with_nonce(
+                        &v3_pow_preimage_bytes(&old, chain).unwrap(),
+                        *nonce,
+                        old.difficulty,
+                    )
+                    .accepted
                     && !profile.evaluate_header(&old, INITIAL).unwrap().accepted
             })
             .unwrap();

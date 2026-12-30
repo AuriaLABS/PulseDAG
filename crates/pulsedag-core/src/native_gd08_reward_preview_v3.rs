@@ -1,6 +1,6 @@
 //! DORMANT native-v3 GD-08 reward/fee accounting preview only (#1410/#1466).
 //!
-//! This recomputes signed-spend winner fees from authentic KHeavyHash block
+//! This recomputes signed-spend winner fees from authentic PulseHash block
 //! envelopes, checks every amountless reward claim, and audits hypothetical
 //! subsidy/supply against the v3 economic-time schedule. Unlike the legacy
 //! reward engine, it does NOT call OrderedDagV2 or ChainState<types::Block>.
@@ -337,7 +337,7 @@ mod tests {
         );
     }
 
-    /// Fully KHeavyHash-PoW-mined native-v3 fork and multiparent rejoin.
+    /// Fully PulseHash-PoW-mined native-v3 fork and multiparent rejoin.
     /// Header state roots are placeholders: this reward *preview* does not
     /// claim to verify committed roots or issue any real coinbase UTXO.
     fn mined_multiparent_preview_body(
@@ -369,7 +369,7 @@ mod tests {
                 header.nonce = *nonce;
                 evaluate_v3_header_pow(&header, CHAIN).unwrap().pow.accepted
             })
-            .expect("genuine easy-target KHeavyHash nonce");
+            .expect("genuine easy-target PulseHash nonce");
         build_block_envelope_v3(CHAIN, header, transactions).unwrap()
     }
 

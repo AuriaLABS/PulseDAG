@@ -348,7 +348,7 @@ mod tests {
         // SHA-256 fingerprints calculated independently using Python stdlib
         // (struct.pack + hashlib), not through Rust canonical serialization.
         // These pin the existing 64-parent pre-freeze wire envelope, NOT K,
-        // blue-work, monetary-v3 parent eligibility or KHeavyHash PoW.
+        // blue-work, monetary-v3 parent eligibility or PulseHash PoW.
         assert_eq!(full.len(), 4_704);
         assert_eq!(mining.len(), 4_696);
         assert_eq!(
@@ -380,7 +380,7 @@ mod tests {
     }
 
     /// Frozen SHA-256 bytes derived by the separate Python/stdlib reference
-    /// in scripts/native_v3_header_hash_oracle.py; NOT KHeavyHash PoW evidence.
+    /// in scripts/native_v3_header_hash_oracle.py; NOT PoW evidence.
     #[test]
     fn matches_independent_native_v3_sha256_header_and_preimage_vectors() {
         fn check(

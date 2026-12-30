@@ -1,4 +1,4 @@
-//! All blocks in this probe are real easy-target KHeavyHash-valid native-v3
+//! All blocks in this probe are real easy-target PulseHash-valid native-v3
 //! envelopes with chain-bound txids and body Merkle commitments, but EMPTY
 //! state-root placeholders. No monetary state, signatures, finality or P2P.
 
@@ -55,7 +55,7 @@ fn mine(
 }
 
 // This fixture deliberately creates a bad-signature ordinary transaction
-// with a VALID canonical chain-bound txid, Merkle root and native KHeavyHash.
+// with a VALID canonical chain-bound txid, Merkle root and native PulseHash.
 // The inspector must reject it because no native signed-UTXO authority exists.
 fn mine_with_ordinary_transfer(
     join: &BlockEnvelopeV3,

@@ -33,7 +33,7 @@ cat > expected <<'NAMES'
 pow_v3::tests::native_v3_compact_target_matches_independent_full_256_bit_vectors
 header_v3::tests::matches_independent_native_v3_sha256_header_and_preimage_vectors
 header_v3::tests::maximum_parent_window_has_a_bounded_canonical_envelope
-pow_v3::tests::native_v3_matches_independent_kheavyhash_goldens
+pow_v3::tests::independent_kheavyhash_work_never_decides_a_v3_header
 NAMES
 export target scenario
 target=valid scenario=valid

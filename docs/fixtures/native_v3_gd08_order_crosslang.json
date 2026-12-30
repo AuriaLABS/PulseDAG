@@ -6,26 +6,26 @@
   "genesis_ns": 1800000000500000000,
   "cases": {
     "K0": {
-      "tip": "ceff8c3b92e4482cf812782799ce48603fdc7a979012f674bad2d162450d9491",
+      "tip": "1339a8e1b919ccbc70be28e2987b5a6929c05da33dc63ecceece555273f10972",
       "ordered": [
         "cf5e2aae8c98f46a61d616788677b0d8ca84f8dbe3db3e257a856abdb29abb4f",
-        "51a29e7dd10355e5fa037ac7a697fe5b3a759f3043cb5fc808a6ec0bec016ddf",
-        "cc835b1ab86b4b8f55706661e9a28f2cbe1b9a48163fad6bce83a14822100229",
-        "ceff8c3b92e4482cf812782799ce48603fdc7a979012f674bad2d162450d9491"
+        "807fdef07a76b7a7e72c912ac5e6d2fbbdd910ba83b37a766202c7109e49efa1",
+        "acf8999082436fb40908320e3c0a21ba45352fc44663fa8b424ea7c2ad7d9be7",
+        "1339a8e1b919ccbc70be28e2987b5a6929c05da33dc63ecceece555273f10972"
       ],
-      "digest": "d3869d938974ba1f5a8927cce3afe2e37f13211698b7015f6bc9e3acf03f7fda",
+      "digest": "b2e88298e9a9ce71c4e22b18583c46a7c3fc09f10da50c7189c75b660f8668b2",
       "blue_count": 0,
       "red_count": 1
     },
     "K1": {
-      "tip": "59836f44f3a771c888f180b7ee0d1db660f6b9a55a8d5823f57e2111ed86aa4a",
+      "tip": "c6627389049d9a84f0737d1bf69ac12020b70a37844cde0afe694edc1a4ac538",
       "ordered": [
         "cf5e2aae8c98f46a61d616788677b0d8ca84f8dbe3db3e257a856abdb29abb4f",
-        "51a29e7dd10355e5fa037ac7a697fe5b3a759f3043cb5fc808a6ec0bec016ddf",
-        "cc835b1ab86b4b8f55706661e9a28f2cbe1b9a48163fad6bce83a14822100229",
-        "59836f44f3a771c888f180b7ee0d1db660f6b9a55a8d5823f57e2111ed86aa4a"
+        "807fdef07a76b7a7e72c912ac5e6d2fbbdd910ba83b37a766202c7109e49efa1",
+        "acf8999082436fb40908320e3c0a21ba45352fc44663fa8b424ea7c2ad7d9be7",
+        "c6627389049d9a84f0737d1bf69ac12020b70a37844cde0afe694edc1a4ac538"
       ],
-      "digest": "d3ec17e8fd9d527cc4780e5e29ba0e48bec2435d39e9b663fb459f2a41fb1eac",
+      "digest": "47dfe86a9214824a43cdd3adc401ddb9661cc575c38f5439fe7f502fe85fc66a",
       "blue_count": 1,
       "red_count": 0
     }

@@ -1,4 +1,4 @@
-//! TEST-ONLY / UNAPPROVED: actual KHeavyHash PoW GHOSTDAG trial K=0/32/33 boundary.
+//! TEST-ONLY / UNAPPROVED: actual PulseHash PoW GHOSTDAG trial K=0/32/33 boundary.
 //! 34 direct parent headers are permitted by the current diagnostic shape,
 //! NOT an endorsement of any actual native-v3 8-parent or K policy.
 //! No runtime consensus, monetary settlement, P2P, wallet, miner or contracts.
@@ -60,7 +60,7 @@ fn k32_k33_blue_anticone_pressure_on_34_actual_pow_valid_siblings() {
     // Diagnostic boundary stress, NOT approval of K=32 or a 34-parent
     // network policy. The native header currently permits more parents than
     // the unapproved 8-parent production proposal. All 34 siblings carry
-    // independently mined KHeavyHash-valid compact-target PoW.
+    // independently mined PulseHash-valid compact-target PoW.
     //
     // With exactly 33 incomparable merge-side siblings, the proposed
     // K-cluster must admit 32 and reject the 33rd at K=32. At K=33 the
@@ -156,7 +156,7 @@ fn k32_k33_blue_anticone_pressure_on_34_actual_pow_valid_siblings() {
                 trial_k
             )
             .is_err(),
-            "valid KHeavyHash cannot excuse an incorrect committed score"
+            "valid PulseHash cannot excuse an incorrect committed score"
         );
     }
 }

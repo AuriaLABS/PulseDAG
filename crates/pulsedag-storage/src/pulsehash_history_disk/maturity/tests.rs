@@ -122,7 +122,7 @@ fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, 
         )
         .unwrap_err()
         .to_string()
-        .contains("legacy v3 proof forbidden"));
+        .contains("generic v3 proof check forbidden"));
         assert!(
             NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(old, chain, ns, &genesis)
                 .is_err()

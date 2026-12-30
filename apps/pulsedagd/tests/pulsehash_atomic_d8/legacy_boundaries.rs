@@ -1,4 +1,4 @@
-//! Drive the nine historical header checks with the same old-only work.
+//! Drive the nine generic header checks with KHeavyHash-only and PulseHash work.
 //! No network transport, state admission or production writer is involved.
 
 use super::{BlockEnvelopeV3, BlockHeaderV3, CpuProfile, Value};
@@ -33,9 +33,15 @@ use std::{collections::BTreeMap, time::Instant};
 const START: u64 = 1_800_000_000_000_000_001;
 const TICK: u64 = 500_000_000;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Work {
+    KHeavyHashOnly,
+    PulseHash,
+}
+
 // Use a historical reward body to reach the proof check in the historical
 // validator. A hybrid claim might be rejected before the proof is examined.
-fn old_block(chain: &str, parent: &str, height: u64) -> BlockEnvelopeV3 {
+fn block(chain: &str, parent: &str, height: u64, work: Work) -> BlockEnvelopeV3 {
     let txs = vec![build_reward_claim_transaction_v3("pulse1native-miner", height, chain).unwrap()];
     let mut h = BlockHeaderV3 {
         version: BLOCK_HEADER_VERSION_V3,
@@ -52,24 +58,27 @@ fn old_block(chain: &str, parent: &str, height: u64) -> BlockEnvelopeV3 {
     let profile = CpuProfile::new(chain).unwrap();
     for nonce in 0..256 {
         h.nonce = nonce;
-        if canonical_pow_engine()
+        let selected = profile.evaluate_header(&h, h.difficulty).unwrap().accepted;
+        let old = canonical_pow_engine()
             .evaluate_pre_pow_bytes_with_nonce(&seed, nonce, h.difficulty)
-            .accepted
-            && !profile.evaluate_header(&h, h.difficulty).unwrap().accepted
-        {
+            .accepted;
+        if match work {
+            Work::KHeavyHashOnly => old && !selected,
+            Work::PulseHash => selected,
+        } {
             let block = build_block_envelope_v3(chain, h, txs).unwrap();
             validate_dormant_native_v3_monetary_body_preflight(&block, chain).unwrap();
             return block;
         }
     }
-    panic!("missing old-only proof")
+    panic!("missing work for the control")
 }
 
-fn old_path<T, E: std::fmt::Display>(outcome: Result<T, E>) -> bool {
+fn passes<T, E: std::fmt::Display>(outcome: Result<T, E>, refusal: &str) -> bool {
     match outcome {
         Ok(_) => true,
         Err(e) => {
-            assert!(e.to_string().contains("legacy v3 proof forbidden"), "{e}");
+            assert!(e.to_string().contains(refusal), "{e}");
             false
         }
     }
@@ -99,7 +108,7 @@ fn check_transport(block: &BlockEnvelopeV3, root: &str) -> [bool; 2] {
     if let Err(e) = &wire {
         assert_eq!(
             *e,
-            DirectGetBlockWireError::Invalid("native-v3 KHeavyHash PoW invalid")
+            DirectGetBlockWireError::Invalid("native-v3 PulseHash PoW invalid")
         );
     }
     // Exercise the typed planner independently, even if the decoder refused it.
@@ -122,13 +131,13 @@ fn check_transport(block: &BlockEnvelopeV3, root: &str) -> [bool; 2] {
     [wire.is_ok(), staged.is_ok()]
 }
 
-fn historical_checks(chain: &str, pin: &str) -> [bool; 9] {
+fn generic_checks(chain: &str, pin: &str, work: Work, refusal: &str) -> [bool; 9] {
     let genesis = dormant_native_genesis_envelope_v3_ns(chain, START).unwrap();
     let root = &genesis.hash;
     assert_eq!(root, pin);
-    let block = old_block(chain, root, 1);
+    let block = self::block(chain, root, 1, work);
     let id = &block.hash;
-    let child = old_block(chain, id, 2);
+    let child = self::block(chain, id, 2, work);
     let headers = BTreeMap::from([
         (root.clone(), genesis.header),
         (id.clone(), block.header.clone()),
@@ -137,54 +146,74 @@ fn historical_checks(chain: &str, pin: &str) -> [bool; 9] {
     let now = child.header.timestamp_ns;
     let [wire, planner] = check_transport(&block, root);
     [
-        old_path(preflight_v3_candidate_context(
-            &block, chain, root, &headers, &selected, now,
-        )),
-        old_path(preflight_v3_candidate_context(
-            &child, chain, id, &headers, &selected, now,
-        )),
-        old_path(verify_dormant_native_v3_parent_dag(
-            chain,
-            START,
-            root,
-            &child.header.parents,
-            &headers,
-        )),
-        old_path(build_dormant_v3_pre_nonce_template(
-            chain,
-            child.header.parents,
-            id,
-            &headers,
-            &selected,
-            now,
-            now,
-            2,
-            child.transactions,
-        )),
-        old_path(selected_parent_retarget_window_v3_ns(
-            chain, id, &headers, &selected,
-        )),
+        passes(
+            preflight_v3_candidate_context(&block, chain, root, &headers, &selected, now),
+            refusal,
+        ),
+        passes(
+            preflight_v3_candidate_context(&child, chain, id, &headers, &selected, now),
+            refusal,
+        ),
+        passes(
+            verify_dormant_native_v3_parent_dag(
+                chain,
+                START,
+                root,
+                &child.header.parents,
+                &headers,
+            ),
+            refusal,
+        ),
+        passes(
+            build_dormant_v3_pre_nonce_template(
+                chain,
+                child.header.parents,
+                id,
+                &headers,
+                &selected,
+                now,
+                now,
+                2,
+                child.transactions,
+            ),
+            refusal,
+        ),
+        passes(
+            selected_parent_retarget_window_v3_ns(chain, id, &headers, &selected),
+            refusal,
+        ),
         wire,
         planner,
-        old_path(NativeV3HeaderRestoreRecordV2::from_verified_header(
-            chain,
-            block.header.clone(),
-            START,
-            root,
-        )),
-        old_path(NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(
-            block, chain, START, root,
-        )),
+        passes(
+            NativeV3HeaderRestoreRecordV2::from_verified_header(
+                chain,
+                block.header.clone(),
+                START,
+                root,
+            ),
+            refusal,
+        ),
+        passes(
+            NativeV3EnvelopeRestoreRecordV1::from_verified_envelope(block, chain, START, root),
+            refusal,
+        ),
     ]
 }
 
 #[test]
-fn dedicated_d8_identities_exclude_legacy_work_at_nine_boundaries() {
+fn only_pulsehash_work_passes_and_dedicated_d8_identities_never_do() {
+    const NO_WORK: &str = "exceeds the canonical compact target";
+    const FORBIDDEN: &str = "generic v3 proof check forbidden";
+
     let control = "historical-native-v3-control";
     let root = dormant_native_genesis_envelope_v3_ns(control, START)
         .unwrap()
         .hash;
-    assert_eq!(historical_checks(control, &root), [true; 9]);
+    // KHeavyHash work passes none of the nine checks, on any chain.
+    let old = generic_checks(control, &root, Work::KHeavyHashOnly, NO_WORK);
+    assert_eq!(old, [false; 9]);
+    let selected = generic_checks(control, &root, Work::PulseHash, "");
+    assert_eq!(selected, [true; 9]);
     let mut results = Vec::new();
     for raw in [
         include_str!("../../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"),
@@ -198,7 +227,9 @@ fn dedicated_d8_identities_exclude_legacy_work_at_nine_boundaries() {
             .as_str()
             .or_else(|| fields["genesis"].as_str())
             .unwrap();
-        results.push(historical_checks(chain, root));
+        for work in [Work::KHeavyHashOnly, Work::PulseHash] {
+            results.push(generic_checks(chain, root, work, FORBIDDEN));
+        }
     }
-    assert_eq!(results, [[false; 9]; 4]);
+    assert_eq!(results, [[false; 9]; 8]);
 }
