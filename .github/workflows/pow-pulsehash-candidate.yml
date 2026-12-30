@@ -482,9 +482,30 @@ jobs:
         run: |
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-wallet-processes.txt
-          cargo build --locked -p pulsedagd --features pulsehash-study --bin pulsedagd
+          cargo build --locked -p pulsedagd --features pulsehash-only --bin pulsedagd
+          cargo build --locked -p pulsedag-miner --features pulsehash-only --bin pulsedag-miner
           cargo build --locked -p pulsedag-wallet --features pulsehash-study --bin pulsedag-wallet --bin pulsedag-wallet-gd08
-          # The preceding process test built the real study miner.
+          bin="$(realpath "${CARGO_TARGET_DIR:-target}/debug")"
+          reject() {
+            local expected="$1"
+            shift
+            if timeout 10 "$@" >"$RUNNER_TEMP/pulsehash-only-refusal.txt" 2>&1; then
+              echo 'historical runtime unexpectedly succeeded' >&2
+              return 1
+            fi
+            grep -Fq "$expected" "$RUNNER_TEMP/pulsehash-only-refusal.txt"
+          }
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' "$bin/pulsedagd"
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' env PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid "$bin/pulsedagd" --network testnet
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' "$bin/pulsedagd" --snapshot-export ignored
+          reject 'PulseHash-only candidate: historical miner runtime disabled' "$bin/pulsedag-miner"
+          for backend in cpu gpu cuda mixed auto; do
+            reject 'PulseHash-only candidate: historical miner runtime disabled' "$bin/pulsedag-miner" --miner-address invalid --backend "$backend" --node http://127.0.0.1:1
+          done
+          "$bin/pulsedagd" --version
+          "$bin/pulsedag-miner" --version
+          echo 'PASS PulseHash-only candidate refuses historical daemon and miner entry points'
+          # Repeat real signed local study processes with the historical entry points closed.
           python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
           grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
 
