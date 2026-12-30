@@ -279,21 +279,18 @@ impl<'a> Gd08ChainV3<'a> {
             .ok_or_else(|| reject("missing selected parent"))?
             .to_owned();
         self.move_to(&parent)?;
-        self.step_to(block)?;
+        let changes = self.place_tail(block)?;
         if let Err(error) = self.ledger.require_state_root(&block.header) {
-            if let Some(changes) = self.changes.remove(&block.hash) {
-                undo(&mut self.ledger, changes);
-            }
-            self.retained.pop_back();
-            self.at = parent;
+            undo(&mut self.ledger, changes);
             return Err(error);
         }
+        self.remember_step(block.hash.clone(), changes);
         Ok(())
     }
 
-    /// Apply the order tail of an indexed block to the ledger of its selected parent. On
-    /// error the ledger is unchanged.
-    fn step_to(&mut self, block: &BlockEnvelopeV3) -> Result<(), PulseError> {
+    /// Apply the order tail to the selected parent's ledger. The caller must undo
+    /// the returned changes or commit them with `remember_step`.
+    fn place_tail(&mut self, block: &BlockEnvelopeV3) -> Result<Vec<Gd08UndoV3>, PulseError> {
         let id = &block.hash;
         let mut tail = self
             .index
@@ -322,16 +319,20 @@ impl<'a> Gd08ChainV3<'a> {
                 return Err(error);
             }
         }
+        Ok(changes)
+    }
+
+    /// Only accepted blocks may displace a retained change.
+    fn remember_step(&mut self, id: BlockId, changes: Vec<Gd08UndoV3>) {
         self.at = id.clone();
         if self.changes.insert(id.clone(), changes).is_none() {
-            self.retained.push_back(id.clone());
+            self.retained.push_back(id);
         }
         if self.retained.len() > self.max_retained {
             if let Some(oldest) = self.retained.pop_front() {
                 self.changes.remove(&oldest);
             }
         }
-        Ok(())
     }
 
     fn return_to_tip(&mut self) -> Result<(), PulseError> {
@@ -375,7 +376,8 @@ impl<'a> Gd08ChainV3<'a> {
                     .get(&id)
                     .cloned()
                     .ok_or_else(|| reject("missing accepted body"))?;
-                self.step_to(&block)?;
+                let changes = self.place_tail(&block)?;
+                self.remember_step(id, changes);
             }
         }
         Ok(())
