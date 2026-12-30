@@ -114,6 +114,7 @@ pub mod tx_submission;
 pub mod tx_v3;
 pub mod tx_v3_bin;
 pub mod types;
+mod undo_map_v3;
 pub mod validation;
 pub mod validation_v2;
 pub mod validation_v3;
