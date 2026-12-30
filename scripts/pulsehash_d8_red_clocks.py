@@ -8,7 +8,7 @@ import pulsehash_mixed_study as s
 from pulsehash_rocksdb_accounting import early_supply
 
 FIXTURE = s.FIXTURES / "pulsehash_v1_1_atomic_d8.json"
-WIDTH_DIGEST = "91642e691f8f2b2b2fca9c5245cc68e97e4d9173e77148dca9680ee9b65c6553"
+WIDTH_DIGEST = "ce98b6b606a1bd09595b68e73ee57f808b05e20e9212efb140752016cdf02630"
 
 
 def replay(fixture, matrix, widths, separate):

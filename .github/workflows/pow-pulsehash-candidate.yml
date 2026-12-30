@@ -26,6 +26,7 @@ on:
       - "apps/pulsedag-miner/tests/pulsehash_d8_loopback/local.rs"
       - "scripts/test_pulsehash_d8_loopback.py"
       - "scripts/pulsehash_d8_atomic.py"
+      - "scripts/pulsehash_d8_mining.py"
       - "scripts/pulsehash_d8_pair.py"
       - "scripts/pulsehash_d8_red_clocks.py"
       - "apps/pulsedag-miner/Cargo.toml"
@@ -87,6 +88,8 @@ on:
       - "crates/pulsedag-core/src/native_v3_checkpoint_external_signature.rs"
       - "crates/pulsedag-core/src/native_v3_checkpoint_snapshot_bytes_trial.rs"
       - "crates/pulsedag-core/src/state.rs"
+      - "crates/pulsedag-core/src/state_tree_v3.rs"
+      - "crates/pulsedag-core/src/state_tree_v3/tests.rs"
       - "crates/pulsedag-core/src/monetary_v3.rs"
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/pulsehash_boundary_d8_q64.py"
@@ -128,6 +131,7 @@ on:
       - "crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3/pulsehash.rs"
       - "crates/pulsedag-core/src/native_gd08_order_kernel_v3.rs"
       - "scripts/native_v3_gd08_utxo_accounting_oracle.py"
+      - "scripts/native_v3_state_tree.py"
       - "docs/fixtures/pulsehash_round_study_vectors.json"
       - "docs/fixtures/pulsehash_matrix_controls_vectors.json"
       - "scripts/native_v3_header_hash_oracle.py"
@@ -179,10 +183,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/native_v3_header_hash_oracle.py --self-test docs/fixtures/native_v3_header_hash_vectors.json
+          python3 scripts/native_v3_state_tree.py
           study=$(mktemp -d)
           trap 'rm -rf "$study"' EXIT
           mkdir -p "$study/scripts" "$study/docs/fixtures"
-          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py "$study/scripts/"
+          cp scripts/pulsehash_*.py scripts/native_v3_header_hash_oracle.py scripts/native_v3_state_tree.py "$study/scripts/"
           cp docs/fixtures/pulsehash_v1_1_* "$study/docs/fixtures/"
           (
             cd "$study"
@@ -503,6 +508,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/pulsehash_d8_atomic.py
+          python3 scripts/pulsehash_d8_mining.py
           log=ci-evidence/pulsehash/atomic-d8.txt
           cargo test --locked -p pulsedagd --features pulsehash-study --test pulsehash_atomic_d8 2>&1 | tee "$log"
           grep -Fxq 'test pulsehash_d8_competing_jobs_commit_once_and_replay ... ok' "$log"

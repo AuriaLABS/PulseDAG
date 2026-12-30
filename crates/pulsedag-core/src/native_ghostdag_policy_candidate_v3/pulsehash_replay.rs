@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub(super) const PULSEHASH_STUDY_K: usize = 3;
-const SETTLEMENT_GENESIS: &str = "a23871576a3e922830805726c4acaa68b19c90aeddefe4f45cda3d21f92b4a2f";
+const SETTLEMENT_GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
 const SETTLEMENT_K: usize = 32;
 const MAX_SETTLEMENT_PARENTS: usize = 8;
 

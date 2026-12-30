@@ -22,15 +22,15 @@ use pulsedag_rpc::pulsehash_d8_study::PulseHashD8RpcHistory;
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
-const CHAIN: &str = "980c653a043b4f8ec541186165977652fe583bdf786877adaa7b0c03c99f465e";
-const BLOCK: &str = "46b6589638139da9fadb1c5e7cd10ed2b805e9b835c7009487a0a0ef9e5fb019";
+const CHAIN: &str = "adce884ed4fe33c77c2674639be4b5e70f0113aedbb8029cad53d4f908ae6ac6";
+const BLOCK: &str = "3932b6c013b58ed6ebad7365bad78e7b1485d8e8df8419bbfc9621811910791e";
 
-const GENESIS: &str = "50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1";
-const PARENT: &str = "3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec";
-const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"2334833c4ac69875a0f39c72c58669152a8244a22a5af3714a23090050cddb4c","blue_score":0,"height":0}"#;
-const PARENT_HEADER: &str = r#"{"version":3,"parents":["50b854e057fdbc062e0a062fcc8ecdb24c9ee9b2a3a223053ba4e400b6a0bbd1"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"c51b8e1d7ed9a8a073185a3c83eff96f2cb09ff889701a3755bb37f7601008d5","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":1,"height":1}"#;
+const GENESIS: &str = "016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371";
+const PARENT: &str = "33d8bdaf4bf4b5e9e27f20edd623ffa2b2a000c264ed5a4bbdca684242bd2c24";
+const GENESIS_HEADER: &str = r#"{"version":3,"parents":[],"timestamp_ns":1800000000000000001,"difficulty":545259519,"nonce":0,"merkle_root":"45ccf13a3c2275dfd95531e5b4d72eb064cb75c0d25d7cdb98330281ebdaeb14","state_root":"7122cde8d9c7f4290044f32fa2246037d840d279ec1939425d8455dd45c39761","blue_score":0,"height":0}"#;
+const PARENT_HEADER: &str = r#"{"version":3,"parents":["016f59f9ee4f97cbc0e70c32ea6e8bb92dbb82b00e29e3552cc2d534d9565371"],"timestamp_ns":1800000000250000001,"difficulty":545259519,"nonce":0,"merkle_root":"3ee67cb53a05346c2276842144a07e267317dbbecd192d9fba8f92224ce9a845","state_root":"6912b5a2f453ae5490b1004a72979698a4b1cf83c554660967766248fb79aafc","blue_score":1,"height":1}"#;
 
-const HEADER: &str = r#"{"version":3,"parents":["3478850152413d45c93ad4e337e4b6cf61180110eed2c6137b86d836337a70ec"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"ec6c59da4e9bdc2370436348fa0f44e8cdc48471b3c44010872e57d74fdd9c28","state_root":"fca9269a19c9ab397ba2a8afa4be7fca0c84a07c693f05e22fda4874a86e5506","blue_score":2,"height":2}"#;
+const HEADER: &str = r#"{"version":3,"parents":["33d8bdaf4bf4b5e9e27f20edd623ffa2b2a000c264ed5a4bbdca684242bd2c24"],"timestamp_ns":1800000000500000001,"difficulty":544327544,"nonce":0,"merkle_root":"a52ecbfec870abaee38fc9bf4a7f31cd927c0bcb47dc069d500d1c7a1c9a2408","state_root":"6912b5a2f453ae5490b1004a72979698a4b1cf83c554660967766248fb79aafc","blue_score":2,"height":2}"#;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -359,7 +359,8 @@ async fn pulsehash_d8_two_miner_lanes_match_the_atomic_fixture() {
     let mut work: Work = serde_json::from_slice(&bytes).unwrap();
     let profile = CpuProfile::new(chain).unwrap();
     let job = profile.prepare(&work.header, 0x207f_ffff).unwrap();
-    for (index, lane) in [1, 0].into_iter().enumerate() {
+    // Of three lanes, these two find the first and the second valid nonce.
+    for (index, lane) in [0, 1].into_iter().enumerate() {
         let partition = ProtocolNoncePartition::new(lane, 3, 16).unwrap();
         work.header.nonce = mine_pulsehash_study_job(&job, partition).unwrap().unwrap();
         let id = compute_block_hash_v3(&work.header, chain).unwrap();

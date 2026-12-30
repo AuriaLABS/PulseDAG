@@ -163,7 +163,7 @@ def terminal_siblings(blocks, pins):
     matrix = s.chain_matrix(chain)
     merkle = s.witness_root([claim["txid"]])
 
-    def solve(state, lower):
+    def solve(state, accept):
         header = dict(signed["header"], state_root=state, merkle_root=merkle)
         pre = s.canonical_header(header, chain, False)
         for nonce in range(4096):
@@ -172,16 +172,17 @@ def terminal_siblings(blocks, pins):
                 continue
             header["nonce"] = nonce
             block = s.sha(s.canonical_header(header, chain, True)).hex()
-            if block != signed["hash"] and (block < signed["hash"]) == lower:
+            if accept(block):
                 return dict(nonce=nonce, hash=block, state_root=state)
         raise ValueError("no sibling in fixture budget")
 
     # The negative control has valid work and wins the ID tie, but commits
     # the signed spend's root in a body that contains no spend.
+    lower = solve(root, lambda block: block < signed["hash"])
     return dict(parent=blocks[-2]["hash"], signed=signed["hash"], merkle_root=merkle,
                 balance=balance, reserved=supply(7202) - balance, fees=0,
-                lower=solve(root, True), higher=solve(root, False),
-                wrong_root=solve(edge["root"], True))
+                lower=lower, higher=solve(root, lambda block: block > signed["hash"]),
+                wrong_root=solve(edge["root"], lambda block: block < lower["hash"]))
 
 
 def generate(export=None):

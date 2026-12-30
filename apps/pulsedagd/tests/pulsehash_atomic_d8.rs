@@ -209,7 +209,7 @@ impl FixtureIdentity {
     fn new(fixture: &Fixture) -> Self {
         Self::from_binding(
             ChainBindingV3::new(&fixture.chain, bytes32(&fixture.root)).unwrap(),
-            bytes32("2642c0358484762aff0b82d5f45e80cfa819490d8cd0e8b7ed49be1ecf254b90"),
+            bytes32("ed583aabc6abe2e41fb0360f23ef87b8c56d772f178e9594db1c7942b852ef0c"),
             fixture.genesis.timestamp_ns,
         )
     }

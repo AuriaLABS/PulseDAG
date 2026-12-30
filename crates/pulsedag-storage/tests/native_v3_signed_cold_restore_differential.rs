@@ -209,7 +209,7 @@ fn reload_frames(db: &DB, genesis: &str) -> Result<[BlockEnvelopeV3; 2], String>
 #[test]
 fn cold_reopen_signed_utxo_root_and_fees_match_full_explicit_replay() {
     let (trusted_test_state, genesis, original) = fixture();
-    let initial_root = trusted_test_state.utxo.compute_state_root().unwrap();
+    let initial_root = trusted_test_state.utxo.compute_state_root_v3().unwrap();
     let baseline =
         inspect_dormant_native_v3_explicit_order_trial(&original, &trusted_test_state).unwrap();
     assert_eq!(baseline.signed_transactions, 2);
@@ -239,7 +239,7 @@ fn cold_reopen_signed_utxo_root_and_fees_match_full_explicit_replay() {
         .is_err());
     }
     assert_eq!(
-        trusted_test_state.utxo.compute_state_root().unwrap(),
+        trusted_test_state.utxo.compute_state_root_v3().unwrap(),
         initial_root
     );
 }
@@ -247,7 +247,7 @@ fn cold_reopen_signed_utxo_root_and_fees_match_full_explicit_replay() {
 #[test]
 fn persisted_missing_or_corrupted_later_signed_frame_fails_before_fee_claim() {
     let (trusted_test_state, genesis, blocks) = fixture();
-    let original_root = trusted_test_state.utxo.compute_state_root().unwrap();
+    let original_root = trusted_test_state.utxo.compute_state_root_v3().unwrap();
     let frames = encode_frames(&genesis, &blocks);
     let disk = TemporaryDb::new();
     {
@@ -270,7 +270,7 @@ fn persisted_missing_or_corrupted_later_signed_frame_fails_before_fee_claim() {
         assert!(reload_frames(&db, &genesis).is_err());
     }
     assert_eq!(
-        trusted_test_state.utxo.compute_state_root().unwrap(),
+        trusted_test_state.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
 }
@@ -278,7 +278,7 @@ fn persisted_missing_or_corrupted_later_signed_frame_fails_before_fee_claim() {
 #[test]
 fn cold_reopen_rejects_distinct_signed_double_spend_without_crediting_later_fee() {
     let (trusted_test_state, original_input) = synthetic_prestate();
-    let original_root = trusted_test_state.utxo.compute_state_root().unwrap();
+    let original_root = trusted_test_state.utxo.compute_state_root_v3().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(CHAIN, GENESIS_NS).unwrap();
     let first = mine(&genesis.hash, 1, signed(original_input.clone(), 90, 10, 1));
     let second = mine(&first.hash, 2, signed(original_input, 80, 20, 2));
@@ -307,7 +307,7 @@ fn cold_reopen_rejects_distinct_signed_double_spend_without_crediting_later_fee(
         assert!(result.is_err());
     }
     assert_eq!(
-        trusted_test_state.utxo.compute_state_root().unwrap(),
+        trusted_test_state.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
 }
@@ -315,7 +315,7 @@ fn cold_reopen_rejects_distinct_signed_double_spend_without_crediting_later_fee(
 #[test]
 fn cold_reopen_authentic_pow_frame_with_forged_signature_rejects_signed_replay() {
     let (trusted_test_state, genesis, original) = fixture();
-    let original_root = trusted_test_state.utxo.compute_state_root().unwrap();
+    let original_root = trusted_test_state.utxo.compute_state_root_v3().unwrap();
     let mut forged_spend = original[1].transactions[1].clone();
     forged_spend.inputs[0].signature = "00".repeat(64);
     forged_spend.txid = compute_txid_v2(&forged_spend, CHAIN).unwrap();
@@ -338,7 +338,7 @@ fn cold_reopen_authentic_pow_frame_with_forged_signature_rejects_signed_replay()
         assert!(result.is_err());
     }
     assert_eq!(
-        trusted_test_state.utxo.compute_state_root().unwrap(),
+        trusted_test_state.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
 }
@@ -349,7 +349,7 @@ fn cold_reopen_signed_frames_do_not_authenticate_missing_or_tampered_funding_pre
     // the UTXO that a caller had injected into the full-history hypothesis.
     // Authenticated framing MUST NOT invent an independently trusted prestate.
     let (trusted_test_state, genesis, blocks) = fixture();
-    let original_root = trusted_test_state.utxo.compute_state_root().unwrap();
+    let original_root = trusted_test_state.utxo.compute_state_root_v3().unwrap();
     let no_funding = init_chain_state_v3(CHAIN.into(), GENESIS_NS / 1_000_000_000).unwrap();
     assert!(!no_funding.contracts.config.enabled);
     assert!(no_funding.utxo.utxos.is_empty());
@@ -357,7 +357,7 @@ fn cold_reopen_signed_frames_do_not_authenticate_missing_or_tampered_funding_pre
     let input = blocks[0].transactions[1].inputs[0].previous_output.clone();
     let mut tampered_funding = trusted_test_state.clone();
     tampered_funding.utxo.utxos.get_mut(&input).unwrap().amount = 101;
-    let altered_root = tampered_funding.utxo.compute_state_root().unwrap();
+    let altered_root = tampered_funding.utxo.compute_state_root_v3().unwrap();
     assert_ne!(altered_root, original_root);
 
     let disk = TemporaryDb::new();
@@ -387,11 +387,11 @@ fn cold_reopen_signed_frames_do_not_authenticate_missing_or_tampered_funding_pre
         );
     }
     assert_eq!(
-        trusted_test_state.utxo.compute_state_root().unwrap(),
+        trusted_test_state.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
     assert_eq!(
-        tampered_funding.utxo.compute_state_root().unwrap(),
+        tampered_funding.utxo.compute_state_root_v3().unwrap(),
         altered_root
     );
 }
@@ -433,12 +433,12 @@ fn cold_reopen_conditional_signed_utxo_roots_detect_pow_valid_false_commitment()
     }
 
     let (trusted_prestate, genesis, originals) = fixture();
-    let initial_root = trusted_prestate.utxo.compute_state_root().unwrap();
+    let initial_root = trusted_prestate.utxo.compute_state_root_v3().unwrap();
     let mut independent = trusted_prestate.clone();
     apply_transaction(&originals[0].transactions[1], &mut independent, 1).unwrap();
-    let first_root = independent.utxo.compute_state_root().unwrap();
+    let first_root = independent.utxo.compute_state_root_v3().unwrap();
     apply_transaction(&originals[1].transactions[1], &mut independent, 2).unwrap();
-    let second_root = independent.utxo.compute_state_root().unwrap();
+    let second_root = independent.utxo.compute_state_root_v3().unwrap();
     assert_ne!(first_root, second_root);
 
     let first = remine(&originals[0], &genesis, &first_root);
@@ -480,7 +480,7 @@ fn cold_reopen_conditional_signed_utxo_roots_detect_pow_valid_false_commitment()
         assert!(check_conditional_roots(&recovered, &trusted_prestate).is_err());
     }
     assert_eq!(
-        trusted_prestate.utxo.compute_state_root().unwrap(),
+        trusted_prestate.utxo.compute_state_root_v3().unwrap(),
         initial_root
     );
 }
@@ -537,7 +537,7 @@ fn cold_reopen_real_pow_signed_roots_require_pinned_prestate_and_tip_witness() {
         }
         let initial = prestate
             .utxo
-            .compute_state_root()
+            .compute_state_root_v3()
             .map_err(|error| error.to_string())?;
         pinned_signer
             .verify(
@@ -562,12 +562,12 @@ fn cold_reopen_real_pow_signed_roots_require_pinned_prestate_and_tip_witness() {
     }
 
     let (prestate, genesis, originals) = fixture();
-    let initial_root = prestate.utxo.compute_state_root().unwrap();
+    let initial_root = prestate.utxo.compute_state_root_v3().unwrap();
     let mut independent = prestate.clone();
     apply_transaction(&originals[0].transactions[1], &mut independent, 1).unwrap();
-    let first_root = independent.utxo.compute_state_root().unwrap();
+    let first_root = independent.utxo.compute_state_root_v3().unwrap();
     apply_transaction(&originals[1].transactions[1], &mut independent, 2).unwrap();
-    let second_root = independent.utxo.compute_state_root().unwrap();
+    let second_root = independent.utxo.compute_state_root_v3().unwrap();
     assert_ne!(first_root, second_root);
 
     let first = remine(&originals[0], &genesis, &first_root);
@@ -631,5 +631,5 @@ fn cold_reopen_real_pow_signed_roots_require_pinned_prestate_and_tip_witness() {
             "missing prestate anchor must never fall back to self-asserted frame roots"
         );
     }
-    assert_eq!(prestate.utxo.compute_state_root().unwrap(), initial_root);
+    assert_eq!(prestate.utxo.compute_state_root_v3().unwrap(), initial_root);
 }

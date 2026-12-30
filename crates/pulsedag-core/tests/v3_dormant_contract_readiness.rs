@@ -136,7 +136,7 @@ fn native_v3_signed_replay_refuses_enabled_contract_state_in_both_feature_profil
     const CHAIN: &str = "TEST-ONLY-v3-inactive-contract-signed-replay";
     let clean_state = init_chain_state_v3(CHAIN.into(), 1_800_000_000).unwrap();
     assert!(!clean_state.contracts.config.enabled);
-    let original_root = clean_state.utxo.compute_state_root().unwrap();
+    let original_root = clean_state.utxo.compute_state_root_v3().unwrap();
     let claim = build_reward_claim_transaction_v3("pulse1test-miner", 1, CHAIN).unwrap();
     let transactions = vec![claim];
     let header = BlockHeaderV3 {
@@ -162,17 +162,17 @@ fn native_v3_signed_replay_refuses_enabled_contract_state_in_both_feature_profil
 
     let mut unsafe_state = clean_state.clone();
     unsafe_state.contracts.config.enabled = true;
-    let root_before_rejection = unsafe_state.utxo.compute_state_root().unwrap();
+    let root_before_rejection = unsafe_state.utxo.compute_state_root_v3().unwrap();
     let rejected = inspect_dormant_native_v3_explicit_order_trial(&[block], &unsafe_state)
         .unwrap_err()
         .to_string();
     assert!(rejected.contains("INACTIVE"), "{rejected}");
     assert_eq!(
-        unsafe_state.utxo.compute_state_root().unwrap(),
+        unsafe_state.utxo.compute_state_root_v3().unwrap(),
         root_before_rejection
     );
     assert_eq!(
-        clean_state.utxo.compute_state_root().unwrap(),
+        clean_state.utxo.compute_state_root_v3().unwrap(),
         original_root
     );
 }

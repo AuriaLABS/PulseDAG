@@ -103,7 +103,7 @@ fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, 
 
     // A rehashed old-only block still matches its body and header commitments.
     // Refuse it both on frame import and in the historical restore APIs.
-    for (block, nonce) in blocks[7205..].iter().zip([3, 5]) {
+    for (block, nonce) in blocks[7205..].iter().zip([1, 6]) {
         let bytes = Frame::encode_verified(block, &profile, binding, bits, budget).unwrap();
         let mut frame: Value = serde_json::from_slice(&bytes).unwrap();
         let mut old = block.clone();
@@ -411,12 +411,19 @@ fn k32_settlement_survives_atomic_reopen() {
         Err(PulseHashNonceError::Stale)
     );
     assert_eq!(
-        journal.submit_nonce(&job, job.id(), 3),
+        journal.submit_nonce(&job, job.id(), 1),
         Err(PulseHashNonceError::Invalid)
     );
     assert_eq!(journal.commitments().unwrap(), opening.commitments(1));
-    assert_eq!(journal.submit_nonce(&job, job.id(), 0).unwrap(), release);
-    assert!(journal.submit_nonce(&job, job.id(), 0).is_err());
+    assert_eq!(
+        journal
+            .submit_nonce(&job, job.id(), suffix[0].header.nonce)
+            .unwrap(),
+        release
+    );
+    assert!(journal
+        .submit_nonce(&job, job.id(), suffix[0].header.nonce)
+        .is_err());
 
     let mut parent = opening.clone();
     parent.append(&suffix[0]).unwrap();
@@ -432,7 +439,7 @@ fn k32_settlement_survives_atomic_reopen() {
         Err(PulseHashNonceError::Stale)
     );
     let spend = journal.prepare_job(&template).unwrap();
-    assert!(journal.submit_nonce(&spend, spend.id(), 5).is_err());
+    assert!(journal.submit_nonce(&spend, spend.id(), 6).is_err());
     assert_eq!(journal.commitments().unwrap(), parent.commitments(2));
     let other = (1..128)
         .find_map(|nonce| {
@@ -1006,11 +1013,11 @@ fn two_position_replacement() {
     let (length, expected) = match cases.join {
         6 => (
             7203,
-            "6bcc9a801619bdead6950ac772bd92811a2d2695622778ada927fa8356eee3ea",
+            "37ff949394796b54346b26e14e3fc31c152c2dec055074320ca2fa4c911c1b68",
         ),
         41 => (
             7207,
-            "3b98bf21bc82893c862ab2e108aecc8c5b3e14c774dfb9980c318ea2a1645d0e",
+            "e06421e6da53d51c18783581f00ff2c99a855bd211342c29eb2b4add8621c3f3",
         ),
         _ => panic!("unknown fork"),
     };

@@ -81,7 +81,7 @@ fn state_root(state: &PreviewSet) -> String {
             .push(output.outpoint.clone());
     }
     utxo.validate_deterministic_indexes().unwrap();
-    utxo.compute_state_root().unwrap()
+    utxo.compute_state_root_v3().unwrap()
 }
 
 /// Hypothetical *post-finality* entries, NOT spendable rewards or a v3

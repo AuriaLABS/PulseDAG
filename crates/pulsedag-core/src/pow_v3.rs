@@ -20,17 +20,17 @@ use crate::{
 /// Never allow a legacy caller to validate this chain, even in a build
 /// without the PulseHash study. This is not a public network identifier.
 pub const K32_SETTLEMENT_CHAIN: &str =
-    "c3453c5897a7c6517f4db21aa8e82afa49e2dcf534371916ca496c37efbd3f91";
+    "7f1b1a6057b58135ca8d9e74f3d6f7bd30dc82053b8faaf265cd80ad304b93c9";
 
 // Dedicated D=8 identities, in fixture order. The historical adapter must
 // fail closed for these even when the study feature is absent. This list
 // grants no authority to activate a chain or select a replacement engine.
 pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
     // K=3 zero-issuance writer and first maturity, respectively.
-    "218088d310794843f6215049ccb101ccf8344984eedb62cf585601e416926e4a",
-    "87d41b14c78954ef3074c5ce70ed7a23c1666156e12908d48afb905a48aebbc6",
+    "b060fc7c2ad4341a6e082c0a1255d4b262b277ab95e47326069b89f77a1e5c83",
+    "f7ec60dd0e44806bedbbef2bea2e612894f615c99e26b33572b320a426cb0b97",
     // K=32 header boundary and signed settlement, respectively.
-    "7ea33d8d142845095452a14160dbd86478b415d311dc708398101e0a6cb69be8",
+    "57189fcfe11bcbc263b69f27fb2841cbccf1dc5a0effb8565f5e3e8b2a4ac708",
     K32_SETTLEMENT_CHAIN,
 ];
 

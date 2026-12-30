@@ -274,7 +274,7 @@ fn replay_linear_state(
         return Err(invalid("unrelated or competing blocks in linear trial"));
     }
     let state = UtxoState::default();
-    let genesis_root = state.compute_state_root()?;
+    let genesis_root = state.compute_state_root_v3()?;
     if genesis_root != genesis.header.state_root {
         return Err(invalid("genesis must have zero issuance"));
     }
@@ -401,7 +401,7 @@ fn apply_linear_trial_block(
             "issued supply differs from UTXO plus pending rewards",
         ));
     }
-    let root = replay.state.compute_state_root()?;
+    let root = replay.state.compute_state_root_v3()?;
     if root != block.header.state_root {
         return Err(invalid("native committed state root mismatch"));
     }
@@ -992,7 +992,7 @@ fn reconcile_verified_siblings(
     {
         return Err(invalid("hypothetical reward plan does not conserve supply"));
     }
-    let ordinary_only_state_root = opening.state.compute_state_root()?;
+    let ordinary_only_state_root = opening.state.compute_state_root_v3()?;
     // Materialize the hypothetical reward queue only AFTER ordinary spends.
     // Preserve the independently replayed prefix's pending claims rather
     // than deriving them from caller-supplied balances or branch-local sums.
@@ -1053,7 +1053,7 @@ fn reconcile_verified_siblings(
         hypothetical_reward_positions,
         hypothetical_total_issued_atoms,
         hypothetical_reward_reserve_before_maturity_atoms,
-        hypothetical_post_maturity_state_root: opening.state.compute_state_root()?,
+        hypothetical_post_maturity_state_root: opening.state.compute_state_root_v3()?,
         hypothetical_post_maturity_spendable_atoms,
         hypothetical_post_maturity_pending_atoms,
         hypothetical_newly_matured_rewards,
@@ -2801,7 +2801,7 @@ mod tests {
             }
             insert_coin(&mut state, coin)?;
         }
-        if state.compute_state_root()? != root {
+        if state.compute_state_root_v3()? != root {
             return Err(invalid("reconstructed checkpoint state root mismatch"));
         }
         let mut pending_outpoints = BTreeSet::new();
@@ -3161,7 +3161,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[19u8; 32]);
         let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
         let mut expected = UtxoState::default();
-        let empty = expected.compute_state_root().unwrap();
+        let empty = expected.compute_state_root_v3().unwrap();
         let b1 = mine(&g, 1, &owner, empty.clone(), vec![]);
         let subsidy1 = subsidy_atoms_for_score(1, &CADENCE).unwrap();
         let r1 = reward(&b1, subsidy1);
@@ -3170,14 +3170,14 @@ mod tests {
             &b1.hash,
             2,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let spend = signed_spend(&key, &r1.outpoint, subsidy1);
         // Block 2 is the maturity boundary: its reward of block 1 releases after the
         // spends. The same signed spend there is skipped, pays no fee and leaves the
         // block valid. A bad signature or an unknown input still rejects the block.
-        let matured = expected.compute_state_root().unwrap();
+        let matured = expected.compute_state_root_v3().unwrap();
         let mut forged = spend.clone();
         forged.inputs[0].signature = "00".repeat(64);
         forged.txid = compute_txid_v2(&forged, CHAIN).unwrap();
@@ -3255,7 +3255,7 @@ mod tests {
             &b2.hash,
             3,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![spend.clone()],
         );
         insert_coin(
@@ -3267,7 +3267,7 @@ mod tests {
             &b3.hash,
             4,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let corpus = BTreeMap::from([
@@ -3283,7 +3283,10 @@ mod tests {
         .unwrap();
         assert_eq!(observed.applied_transfers, 1);
         assert_eq!(observed.mature_rewards, 3);
-        assert_eq!(observed.state_root, expected.compute_state_root().unwrap());
+        assert_eq!(
+            observed.state_root,
+            expected.compute_state_root_v3().unwrap()
+        );
         assert_eq!(
             observed.pending_reward_atoms,
             subsidy_atoms_for_score(4, &CADENCE).unwrap()
@@ -3368,7 +3371,7 @@ mod tests {
         // and total pending amount but must change the checkpoint commitment.
         full.pending.front_mut().unwrap().1.address = "pulse1different".into();
         assert_eq!(
-            full.state.compute_state_root().unwrap(),
+            full.state.compute_state_root_v3().unwrap(),
             observed.state_root
         );
         assert_ne!(
@@ -3380,7 +3383,7 @@ mod tests {
         // must remain in the creation history to prevent outpoint reuse.
         assert!(full.created.remove(&r1.outpoint));
         assert_eq!(
-            full.state.compute_state_root().unwrap(),
+            full.state.compute_state_root_v3().unwrap(),
             observed.state_root
         );
         assert_ne!(
@@ -3428,14 +3431,20 @@ mod tests {
         let key = SigningKey::from_bytes(&[23u8; 32]);
         let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
         let mut opening = UtxoState::default();
-        let b1 = mine(&g, 1, &owner, opening.compute_state_root().unwrap(), vec![]);
+        let b1 = mine(
+            &g,
+            1,
+            &owner,
+            opening.compute_state_root_v3().unwrap(),
+            vec![],
+        );
         let r1 = reward(&b1, subsidy_atoms_for_score(1, &CADENCE).unwrap());
         insert_coin(&mut opening, r1.clone()).unwrap();
         let b2 = mine(
             &b1.hash,
             2,
             &owner,
-            opening.compute_state_root().unwrap(),
+            opening.compute_state_root_v3().unwrap(),
             vec![],
         );
         let r2 = reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap());
@@ -3444,7 +3453,7 @@ mod tests {
             &b2.hash,
             3,
             &owner,
-            opening.compute_state_root().unwrap(),
+            opening.compute_state_root_v3().unwrap(),
             vec![],
         );
         let r3 = reward(&b3, subsidy_atoms_for_score(3, &CADENCE).unwrap());
@@ -3481,7 +3490,7 @@ mod tests {
             insert_coin(&mut state, unspent.clone()).unwrap();
             insert_coin(&mut state, r3.clone()).unwrap();
             insert_coin(&mut state, output(tx)).unwrap();
-            state.compute_state_root().unwrap()
+            state.compute_state_root_v3().unwrap()
         };
         let a = mine(
             &b3.hash,
@@ -3529,14 +3538,14 @@ mod tests {
         assert_eq!(report.unchanged_pending_reward_atoms, r3.amount);
         assert_eq!(
             report.opening_state_root,
-            opening.compute_state_root().unwrap()
+            opening.compute_state_root_v3().unwrap()
         );
         let mut expected = UtxoState::default();
         insert_coin(&mut expected, output(&a_tx)).unwrap();
         insert_coin(&mut expected, output(&b_tx)).unwrap();
         assert_eq!(
             report.ordinary_only_state_root,
-            expected.compute_state_root().unwrap()
+            expected.compute_state_root_v3().unwrap()
         );
 
         // The merge spends an accepted sibling output, before newly mature
@@ -3560,7 +3569,7 @@ mod tests {
             vec![a.hash.clone(), b.hash.clone()],
             5,
             &owner,
-            merged_state.compute_state_root().unwrap(),
+            merged_state.compute_state_root_v3().unwrap(),
             vec![merge_tx.clone()],
         );
         let mut paying_corpus = corpus.clone();
@@ -3601,7 +3610,7 @@ mod tests {
         let early = signed_spend(&key, &r3.outpoint, r3.amount);
         let mut idle = opening.clone();
         insert_coin(&mut idle, r3.clone()).unwrap();
-        let idle = idle.compute_state_root().unwrap();
+        let idle = idle.compute_state_root_v3().unwrap();
         let mut outcomes = BTreeSet::new();
         let peers = [(&a, &b, 1), (&b, &a, 3)];
         for (tag, (peer, replaced, fee)) in (0..16).zip(peers.into_iter().cycle()) {
@@ -3676,7 +3685,7 @@ mod tests {
             &a.header.parents[0],
             4,
             &owner,
-            both.compute_state_root().unwrap(),
+            both.compute_state_root_v3().unwrap(),
             vec![a_tx.clone(), b_tx.clone()],
         );
         let multi_join = mine_with_parents(
@@ -3722,7 +3731,13 @@ mod tests {
         let key = SigningKey::from_bytes(&[29u8; 32]);
         let owner = address_from_public_key(&hex::encode(key.verifying_key().to_bytes()));
         let mut prefix = UtxoState::default();
-        let b1 = mine(&g, 1, &owner, prefix.compute_state_root().unwrap(), vec![]);
+        let b1 = mine(
+            &g,
+            1,
+            &owner,
+            prefix.compute_state_root_v3().unwrap(),
+            vec![],
+        );
         let subsidy = subsidy_atoms_for_score(1, &CADENCE).unwrap();
         let r1 = reward(&b1, subsidy);
         insert_coin(&mut prefix, r1.clone()).unwrap();
@@ -3730,7 +3745,7 @@ mod tests {
             &b1.hash,
             2,
             &owner,
-            prefix.compute_state_root().unwrap(),
+            prefix.compute_state_root_v3().unwrap(),
             vec![],
         );
         let r2 = reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap());
@@ -3765,7 +3780,7 @@ mod tests {
                 &b2.hash,
                 3,
                 &owner,
-                state.compute_state_root().unwrap(),
+                state.compute_state_root_v3().unwrap(),
                 vec![parent, child],
             )
         };
@@ -3829,7 +3844,7 @@ mod tests {
         insert_coin(&mut expected, output(&winning.transactions[2])).unwrap();
         assert_eq!(
             report.ordinary_only_state_root,
-            expected.compute_state_root().unwrap()
+            expected.compute_state_root_v3().unwrap()
         );
         insert_coin(&mut expected, r2).unwrap();
         insert_coin(
@@ -3846,7 +3861,7 @@ mod tests {
             vec![a.hash.clone(), b.hash.clone()],
             4,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let mut bound_corpus = corpus.clone();
@@ -3895,7 +3910,7 @@ mod tests {
                 &bound.hash,
                 5,
                 &owner,
-                state.compute_state_root().unwrap(),
+                state.compute_state_root_v3().unwrap(),
                 vec![tx],
             )
         };
@@ -3954,7 +3969,7 @@ mod tests {
             vec![c.hash.clone(), d.hash.clone()],
             6,
             &owner,
-            second_expected.compute_state_root().unwrap(),
+            second_expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let error = verify_dormant_native_two_sibling_merges(
@@ -4001,7 +4016,7 @@ mod tests {
         assert_eq!(second_report.fees_by_block[&second_loser.hash], 0);
         assert_eq!(
             second_report.hypothetical_post_maturity_state_root,
-            second_expected.compute_state_root().unwrap()
+            second_expected.compute_state_root_v3().unwrap()
         );
         assert_eq!(
             second_report.hypothetical_total_issued_atoms,
@@ -4039,7 +4054,7 @@ mod tests {
                 &second_bound.hash,
                 7,
                 &owner,
-                state.compute_state_root().unwrap(),
+                state.compute_state_root_v3().unwrap(),
                 vec![tx],
             )
         };
@@ -4102,7 +4117,7 @@ mod tests {
             vec![e.hash.clone(), f.hash.clone()],
             8,
             &owner,
-            third_expected.compute_state_root().unwrap(),
+            third_expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let err = verify_dormant_native_sibling_merge_sequence(
@@ -4151,7 +4166,7 @@ mod tests {
         assert_eq!(stages[2].fees_by_block[&third_loser.hash], 0);
         assert_eq!(
             stages[2].hypothetical_post_maturity_state_root,
-            third_expected.compute_state_root().unwrap()
+            third_expected.compute_state_root_v3().unwrap()
         );
         assert_eq!(
             stages[2].hypothetical_total_issued_atoms,
@@ -4202,7 +4217,7 @@ mod tests {
             &second_bound.hash,
             7,
             &owner,
-            bridge_state.compute_state_root().unwrap(),
+            bridge_state.compute_state_root_v3().unwrap(),
             vec![bridge_tx],
         );
         let mut bridged_opening = bridge_state;
@@ -4233,7 +4248,7 @@ mod tests {
                 &bridge.hash,
                 8,
                 &owner,
-                state.compute_state_root().unwrap(),
+                state.compute_state_root_v3().unwrap(),
                 vec![tx],
             )
         };
@@ -4289,7 +4304,7 @@ mod tests {
             vec![h.hash.clone(), i.hash.clone()],
             9,
             &owner,
-            bridged_expected.compute_state_root().unwrap(),
+            bridged_expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         bridged.remove(&provisional.hash);
@@ -4323,7 +4338,7 @@ mod tests {
         );
         assert_eq!(
             reports[2].hypothetical_post_maturity_state_root,
-            bridged_expected.compute_state_root().unwrap()
+            bridged_expected.compute_state_root_v3().unwrap()
         );
         assert_eq!(
             reports[2].hypothetical_total_issued_atoms,
@@ -4404,7 +4419,7 @@ mod tests {
             &final_join.hash,
             10,
             &owner,
-            continued_state.compute_state_root().unwrap(),
+            continued_state.compute_state_root_v3().unwrap(),
             vec![tx.clone()],
         );
         let mut extended = bridged.clone();
@@ -4443,7 +4458,7 @@ mod tests {
         );
         assert_eq!(
             replay.report.state_root,
-            continued_state.compute_state_root().unwrap()
+            continued_state.compute_state_root_v3().unwrap()
         );
         assert_eq!(
             replay.report.spendable_atoms + replay.report.pending_reward_atoms,
@@ -4558,7 +4573,7 @@ mod tests {
             &g,
             1,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let mut input = reward(&b1, subsidy_atoms_for_score(1, &CADENCE).unwrap());
@@ -4567,7 +4582,7 @@ mod tests {
             &b1.hash,
             2,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let mut common = b2.clone();
@@ -4620,7 +4635,7 @@ mod tests {
                     &common.hash,
                     height,
                     &owner,
-                    branch.compute_state_root().unwrap(),
+                    branch.compute_state_root_v3().unwrap(),
                     vec![tx],
                 );
                 assert!(siblings.insert(body.hash.clone(), body).is_none());
@@ -4642,7 +4657,7 @@ mod tests {
                 siblings.keys().cloned().collect(),
                 height + 1,
                 &owner,
-                expected.compute_state_root().unwrap(),
+                expected.compute_state_root_v3().unwrap(),
                 vec![],
             );
             let winner_hash = winner_hash.clone();
@@ -4715,7 +4730,7 @@ mod tests {
             &g,
             1,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let subsidy = subsidy_atoms_for_score(1, &CADENCE).unwrap();
@@ -4725,7 +4740,7 @@ mod tests {
             &b1.hash,
             2,
             &owner,
-            expected.compute_state_root().unwrap(),
+            expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let spend_a = signed_spend(&key, &r1.outpoint, subsidy);
@@ -4758,7 +4773,7 @@ mod tests {
                 reward(&b2, subsidy_atoms_for_score(2, &CADENCE).unwrap()),
             )
             .unwrap();
-            state.compute_state_root().unwrap()
+            state.compute_state_root_v3().unwrap()
         };
         let a = mine(
             &b2.hash,
@@ -4909,7 +4924,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             blue_fees.hypothetical_post_maturity_state_root,
-            blue_expected.compute_state_root().unwrap()
+            blue_expected.compute_state_root_v3().unwrap()
         );
 
         let report = inspect_dormant_native_merge_parent_linear_trials(
@@ -4973,7 +4988,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             fees.ordinary_only_state_root,
-            ordinary.compute_state_root().unwrap()
+            ordinary.compute_state_root_v3().unwrap()
         );
         assert_eq!(fees.fees_by_block[first], 1);
         assert_eq!(fees.fees_by_block[&fees.skipped[0].0], 0);
@@ -5033,7 +5048,7 @@ mod tests {
         assert_eq!(fees.hypothetical_newly_matured_rewards, 3);
         assert_eq!(
             fees.hypothetical_post_maturity_state_root,
-            projected.compute_state_root().unwrap()
+            projected.compute_state_root_v3().unwrap()
         );
         // A PoW-valid merge with an arbitrary root must not pass the strict
         // trial. Re-mine the candidate with the independently derived root.
@@ -5045,7 +5060,7 @@ mod tests {
             vec![a.hash.clone(), b.hash.clone()],
             4,
             &owner,
-            projected.compute_state_root().unwrap(),
+            projected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let mut bound_corpus = corpus.clone();
@@ -5071,7 +5086,7 @@ mod tests {
         };
         assert_ne!(
             bound.hypothetical_post_maturity_state_root,
-            blue_expected.compute_state_root().unwrap()
+            blue_expected.compute_state_root_v3().unwrap()
         );
         assert!(verify_dormant_native_sibling_merge_root_with_policy(
             CHAIN,
@@ -5087,7 +5102,7 @@ mod tests {
             vec![a.hash.clone(), b.hash.clone()],
             4,
             &owner,
-            blue_expected.compute_state_root().unwrap(),
+            blue_expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         let mut blue_corpus = corpus.clone();
@@ -5263,7 +5278,7 @@ mod tests {
                 &blue_join.hash,
                 5,
                 &owner,
-                state.compute_state_root().unwrap(),
+                state.compute_state_root_v3().unwrap(),
                 vec![tx],
             )
         };
@@ -5316,7 +5331,7 @@ mod tests {
             vec![c.hash.clone(), d.hash.clone()],
             6,
             &owner,
-            next_expected.compute_state_root().unwrap(),
+            next_expected.compute_state_root_v3().unwrap(),
             vec![],
         );
         second_corpus.remove(&provisional.hash);
@@ -5347,7 +5362,7 @@ mod tests {
         assert_eq!(reports[1].hypothetical_reward_positions.len(), 2);
         assert_eq!(
             reports[1].hypothetical_post_maturity_state_root,
-            next_expected.compute_state_root().unwrap()
+            next_expected.compute_state_root_v3().unwrap()
         );
         assert_eq!(
             reports[1].hypothetical_total_issued_atoms,

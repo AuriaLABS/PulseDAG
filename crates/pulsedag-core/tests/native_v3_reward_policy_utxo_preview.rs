@@ -50,7 +50,7 @@ fn mined_claim(parent: &str, beneficiary: &str, marker: u64) -> (BlockEnvelopeV3
         difficulty: EASY_BITS,
         nonce: 0,
         merkle_root: compute_merkle_root(std::slice::from_ref(&claim)),
-        state_root: UtxoState::default().compute_state_root().unwrap(),
+        state_root: UtxoState::default().compute_state_root_v3().unwrap(),
         blue_score: 1,
         height: 1,
     };
@@ -108,7 +108,7 @@ fn root_of(snapshot: &PreviewSet) -> String {
             .push(coin.outpoint.clone());
     }
     utxo.validate_deterministic_indexes().unwrap();
-    utxo.compute_state_root().unwrap()
+    utxo.compute_state_root_v3().unwrap()
 }
 
 #[test]

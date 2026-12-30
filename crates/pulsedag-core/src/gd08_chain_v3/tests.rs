@@ -75,7 +75,7 @@ fn view(chain: &Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
         chain.tip.clone(),
         chain.index().len(),
         ledger.totals(),
-        ledger.state_root().unwrap(),
+        ledger.state_root(),
     )
 }
 
@@ -108,7 +108,7 @@ fn check_against_replay(chain: &Gd08ChainV3<'_>, ids: &[BlockId]) {
     let ledger = chain.ledger().unwrap();
     assert_eq!(complete(&full), complete(ledger));
     assert_eq!(full.totals(), ledger.totals());
-    assert_eq!(full.state_root().unwrap(), ledger.state_root().unwrap());
+    assert_eq!(full.state_root(), ledger.state_root());
 }
 
 /// Random multi-parent histories with real proofs, spends and reorganizations.
@@ -221,6 +221,8 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
     let (genesis, binding, profile) = setup();
     let (alice, bob) = (key(0x21), key(0x42));
     let mut chain = open(&binding, &profile, &genesis);
+    // Fill the undo window before offering a block with a wrong state root.
+    chain.max_retained = 5;
     let mut line = vec![genesis.clone()];
     for _ in 0..5 {
         let tip = line.last().unwrap().hash.clone();
@@ -233,13 +235,15 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         .unwrap()
         .live()
         .values()
-        .next()
+        .find(|coin| coin.amount == issue(1))
         .unwrap()
         .clone();
-    assert_eq!(coin.amount, issue(1));
     let good = spend_for(&coin, &alice, 1, &binding, &binding);
     let tip = line[5].hash.clone();
     let side = line[4].hash.clone();
+    let retained = chain.retained.clone();
+    assert_eq!(retained.len(), chain.max_retained);
+    let ledger = complete(chain.ledger().unwrap());
     let before = view(&chain);
 
     for parent in [&tip, &side] {
@@ -249,6 +253,11 @@ fn a_refused_block_changes_nothing_and_the_chain_continues() {
         wrong_root.header.state_root = "44".repeat(32);
         let wrong_root = seal(&profile, wrong_root);
         rejected(chain.accept(&wrong_root), "state root mismatch");
+        assert_eq!(chain.at, tip);
+        assert_eq!(complete(chain.ledger().unwrap()), ledger);
+        assert_eq!(chain.retained, retained);
+        assert_eq!(chain.changes.len(), retained.len());
+        assert!(retained.iter().all(|id| chain.changes.contains_key(id)));
         // A forged signature, committed and solved again.
         for ed25519 in [true, false] {
             let mut forged = honest.clone();
@@ -367,8 +376,9 @@ fn a_deep_reorganization_replays_to_the_same_state() {
     assert!(switches >= 1);
     assert_eq!(chain.tip, rival[depth].hash);
     let (ours, theirs) = (chain.ledger().unwrap(), direct.ledger().unwrap());
+    assert_eq!(complete(ours), complete(theirs));
     assert_eq!(ours.totals(), theirs.totals());
-    assert_eq!(ours.state_root().unwrap(), theirs.state_root().unwrap());
+    assert_eq!(ours.state_root(), theirs.state_root());
     assert_eq!(chain.changes.len(), 16);
     assert!(chain.index().contains(&first[depth - 1].hash));
 }

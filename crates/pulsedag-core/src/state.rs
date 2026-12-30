@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     errors::PulseError,
+    state_tree_v3::StateTreeV3,
     types::{Address, Block, Hash, OutPoint, StateRoot, Transaction, Utxo},
 };
 
@@ -213,10 +214,16 @@ impl UtxoState {
             ordered.iter().map(|(outpoint, utxo)| (outpoint, *utxo)),
         ))
     }
+
+    /// The root that native v3 blocks commit to.
+    pub fn compute_state_root_v3(&self) -> Result<StateRoot, PulseError> {
+        self.validate_deterministic_indexes()?;
+        Ok(self.utxos.values().collect::<StateTreeV3>().state_root())
+    }
 }
 
 /// Root of `count` outputs in ascending outpoint order.
-pub(crate) fn state_root_of<'u>(
+fn state_root_of<'u>(
     count: usize,
     ordered: impl Iterator<Item = (&'u OutPoint, &'u Utxo)>,
 ) -> StateRoot {

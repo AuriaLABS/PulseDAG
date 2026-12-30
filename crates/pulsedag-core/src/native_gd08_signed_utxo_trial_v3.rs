@@ -323,7 +323,7 @@ pub fn inspect_dormant_native_gd08_signed_prefix(
         }
         eligible_fees_by_block.push((hash.clone(), block_fees));
     }
-    let resulting_state_root = current.compute_state_root()?;
+    let resulting_state_root = current.compute_state_root_v3()?;
     Ok(DormantNativeGd08SignedPrefixV3 {
         order_digest: order.digest,
         ordered_blocks: order.ordered,
@@ -485,7 +485,7 @@ mod tests {
         assert_eq!(result.eligible_fees_by_block, vec![(tip, 1)]);
         assert_ne!(
             result.resulting_state_root,
-            opening.compute_state_root().unwrap()
+            opening.compute_state_root_v3().unwrap()
         );
     }
 
