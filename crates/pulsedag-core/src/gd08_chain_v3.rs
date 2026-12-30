@@ -27,7 +27,7 @@ use crate::{
     },
     errors::PulseError,
     gd08_ledger_v3::{Gd08LedgerV3, Gd08PlacedBlockV3, Gd08TotalsV3, Gd08UndoV3},
-    ghostdag_index_v3::{GhostdagIndexV3, GHOSTDAG_K_V3},
+    ghostdag_index_v3::{GhostdagIndexV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3},
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
     native_gd08_order_kernel_v3::DormantGd08Role,
@@ -39,7 +39,7 @@ use crate::{
 
 /// Accepted blocks whose changes are retained. This only bounds memory and the cost of
 /// deep moves, never a result: the ledger is replayed from genesis if a change is gone.
-const RETAINED_CHANGES: usize = 8_192;
+const RETAINED_CHANGES: usize = FINALITY_DEPTH_V3 as usize;
 
 fn reject(reason: impl Into<String>) -> PulseError {
     PulseError::InvalidBlock(format!("GD-08 chain: {}", reason.into()))
@@ -179,6 +179,7 @@ impl<'a> Gd08ChainV3<'a> {
         if selected {
             self.tip = id.clone();
             self.tip_totals = self.ledger.totals();
+            self.index.settle();
         }
         Ok(Gd08AcceptanceV3 {
             block: id,

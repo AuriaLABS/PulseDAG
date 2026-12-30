@@ -381,3 +381,56 @@ fn invalid_headers_leave_the_index_unchanged() {
     index.undo_insert(&id, &tip).unwrap();
     assert_eq!((index.len(), index.selected_tip()), (30, tip.as_str()));
 }
+
+/// The settled chain and the noted fork are shortcuts. Compare them with a walk over the
+/// plain selected chains, on branches that overtake each other.
+#[test]
+fn finality_agrees_with_its_definition() {
+    let mut rng = Rng(0x5eed);
+    let mut index = GhostdagIndexV3::new(&chain(), &genesis(), 3).unwrap();
+    index.limit_depth(4, 12);
+    let mut point = 0;
+    let (mut refused, mut reorganized) = (0, 0);
+    let mut branch = 0;
+    for _ in 0..1_500 {
+        // Mostly go on with one branch, sometimes start or pick up another.
+        if rng.below(12) == 0 {
+            branch = index.nodes.len() - 1 - rng.below(index.nodes.len().min(40));
+        }
+        let through = index.selected_chain(branch).any(|block| block == point);
+        let parents = vec![index.nodes[branch].id.clone()];
+        assert_eq!(index.avoids_finality(&parents), !through);
+        if !through {
+            refused += 1;
+            branch = index.best;
+            continue;
+        }
+        let time = index.nodes[branch].header.timestamp_ns + 1 + rng.below(900_000_000) as u64;
+        let next = header(&index, parents, time);
+        let before = index.best;
+        let place = index.check_finality(branch).unwrap();
+        index.insert_unsolved(&next).unwrap();
+        index.note_newest(place);
+        if rng.below(8) == 0 {
+            let id = index.nodes.last().unwrap().id.clone();
+            let best = index.nodes[before].id.clone();
+            index.undo_insert(&id, &best).unwrap();
+            continue;
+        }
+        branch = index.nodes.len() - 1;
+        if index.best != before {
+            reorganized += usize::from(index.nodes[branch].selected != Some(before));
+            index.settle();
+            let floor = index.nodes[index.best].blue_score.saturating_sub(12);
+            let newest = index
+                .selected_chain(index.best)
+                .find(|block| index.nodes[*block].blue_score <= floor)
+                .unwrap();
+            // It never goes back.
+            if index.nodes[newest].blue_score > index.nodes[point].blue_score {
+                point = newest;
+            }
+        }
+    }
+    assert!(refused > 10 && reorganized > 10, "{refused} {reorganized}");
+}

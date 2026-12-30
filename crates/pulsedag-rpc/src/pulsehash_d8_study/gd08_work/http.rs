@@ -38,6 +38,10 @@ pub trait Gd08WorkHost: Send + Sync + 'static {
     fn now_ns(&self) -> u64;
     /// The reward claim for a block at this height.
     fn claim(&self, height: u64) -> Result<Transaction, String>;
+    /// Whether new work makes sense now, or why not. Open jobs can always be solved.
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// `block` was mined here and is on disk, ready to relay. Calls may overlap, so a
     /// block can be reported before its parent.
     fn published(&self, block: &BlockEnvelopeV3);
@@ -232,6 +236,7 @@ async fn spend<H: Gd08WorkHost>(
 async fn work<H: Gd08WorkHost>(State(service): State<Arc<Service<H>>>) -> Response {
     blocking(move || {
         let host = &service.host;
+        host.ready().map_err(Gd08WorkError::Unavailable)?;
         service
             .rpc
             .work(host.now_ns(), |height| host.claim(height))
