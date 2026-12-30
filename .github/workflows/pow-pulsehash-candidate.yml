@@ -14,7 +14,9 @@ on:
       - "apps/pulsedagd/tests/native_v3_identity_check.rs"
       - "apps/pulsedagd/src/pulsehash_startup_check.rs"
       - "apps/pulsedagd/src/gd08_node.rs"
+      - "apps/pulsedagd/src/gd08_node/peers.rs"
       - "apps/pulsedagd/tests/gd08_node.rs"
+      - "apps/pulsedagd/tests/gd08_node/**"
       - "apps/pulsedagd/tests/pulsehash_startup_check.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8.rs"
       - "apps/pulsedagd/tests/pulsehash_atomic_d8/maturity.rs"
@@ -36,6 +38,10 @@ on:
       - "crates/pulsedag-rpc/tests/gd08_*.rs"
       - "crates/pulsedag-rpc/tests/gd08_support/**"
       - "apps/pulsedag-miner/src/gd08_worker.rs"
+      - "apps/pulsedag-miner/src/gd08_command.rs"
+      - "apps/pulsedag-miner/src/main.rs"
+      - "apps/pulsedag-miner/src/lib.rs"
+      - "crates/pulsedag-rpc/tests/gd08_loopback/**"
       - "crates/pulsedag-rpc/tests/pulsehash_d8_rpc_study.rs"
       - "crates/pulsedag-wallet/src/hybrid_signing.rs"
       - "crates/pulsedag-wallet/src/gd08_spend.rs"
@@ -47,6 +53,8 @@ on:
       - "crates/pulsedag-core/src/candidate_context_v3.rs"
       - "crates/pulsedag-core/src/pre_nonce_template_v3.rs"
       - "crates/pulsedag-p2p/Cargo.toml"
+      - "crates/pulsedag-p2p/src/gd08_sync.rs"
+      - "crates/pulsedag-p2p/src/gd08_sync/tests.rs"
       - "crates/pulsedag-p2p/src/messages.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_candidate_staging.rs"
       - "crates/pulsedag-p2p/src/messages/native_v3_getblock_candidate_v1.rs"
@@ -291,9 +299,28 @@ jobs:
           # Includes a user spend mined after the production maturity of 7,200 blocks.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_work -- --include-ignored 2>&1 | tee "$log"
           grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
-          # Separate miner processes; the ignored test is the body of each one.
+          # Separate processes. CI also invokes the ignored real-binary test below.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 1 ignored' "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 2 ignored' "$log"
+
+      - name: GD-08 real CPU miner with a signed local study pin
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-cli.txt
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --no-default-features
+          miner="$(realpath "${CARGO_TARGET_DIR:-target}/debug/pulsedag-miner")"
+          for flag in --gd08-study --gd08-study=invalid; do
+            if "$miner" --version "$flag" >"$log" 2>&1; then
+              echo "study argument reached the normal CLI" >&2
+              exit 1
+            fi
+            grep -Fq 'GD-08 study requires the pulsehash-study feature' "$log"
+          done
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --features pulsehash-study
+          export PULSEDAG_GD08_TEST_MINER="$miner"
+          case_name=executable::signed_cli_mines_one_durable_block
+          cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback "$case_name" -- --ignored --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
 
       - name: D=8 zero-issuance multiparent replay
         run: |
@@ -420,12 +447,29 @@ jobs:
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-node.txt
           cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 4 passed; 0 failed; 1 ignored' "$log"
+          cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib gd08_sync 2>&1 | tee -a "$log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
+          cargo test --locked -p pulsedagd --features pulsehash-study --bin pulsedagd gd08_node:: 2>&1 | tee -a "$log"
           grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored' "$log"
           # An ordinary build refuses the whole flag namespace before its configuration.
           cargo build --locked -p pulsedagd
           if PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid target/debug/pulsedagd --gd08-study 2>disabled.txt; then exit 1; fi
           grep -Fq 'the GD-08 study node requires the pulsehash-study feature' disabled.txt
           rm disabled.txt
+
+      - name: GD-08 daemon and CPU miner processes across two restarts
+        run: |
+          set -euo pipefail
+          log=ci-evidence/pulsehash/gd08-processes.txt
+          cargo build --locked -p pulsedag-miner --bin pulsedag-miner --features pulsehash-study
+          miner="$(realpath "${CARGO_TARGET_DIR:-target}/debug/pulsedag-miner")"
+          test -x "$miner"
+          export PULSEDAG_GD08_TEST_MINER="$miner"
+          case_name=executable::daemon_and_miner_reopen_the_same_history
+          cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node "$case_name" -- --ignored --exact 2>&1 | tee "$log"
+          grep -Fxq "test $case_name ... ok" "$log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
 
       - name: Native-v3 identity preflight (no runtime)
         run: |

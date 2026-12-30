@@ -208,21 +208,35 @@ impl UtxoState {
             ordered.insert(outpoint.clone(), utxo);
         }
 
-        let mut bytes = Vec::new();
-        encode_len_prefixed_bytes(&mut bytes, UTXO_STATE_ROOT_DOMAIN);
-        let count = u64::try_from(ordered.len()).expect("utxo set length exceeds u64::MAX");
-        bytes.extend_from_slice(&count.to_le_bytes());
-        for (outpoint, utxo) in ordered {
-            encode_len_prefixed_str(&mut bytes, &outpoint.txid);
-            bytes.extend_from_slice(&outpoint.index.to_le_bytes());
-            encode_len_prefixed_str(&mut bytes, &utxo.address);
-            bytes.extend_from_slice(&utxo.amount.to_le_bytes());
-            bytes.push(u8::from(utxo.coinbase));
-            bytes.extend_from_slice(&utxo.height.to_le_bytes());
-        }
-
-        Ok(hex::encode(Sha256::digest(bytes)))
+        Ok(state_root_of(
+            ordered.len(),
+            ordered.iter().map(|(outpoint, utxo)| (outpoint, *utxo)),
+        ))
     }
+}
+
+/// Root of `count` outputs in ascending outpoint order.
+pub(crate) fn state_root_of<'u>(
+    count: usize,
+    ordered: impl Iterator<Item = (&'u OutPoint, &'u Utxo)>,
+) -> StateRoot {
+    let mut digest = Sha256::new();
+    let mut bytes = Vec::new();
+    encode_len_prefixed_bytes(&mut bytes, UTXO_STATE_ROOT_DOMAIN);
+    let count = u64::try_from(count).expect("utxo set length exceeds u64::MAX");
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for (outpoint, utxo) in ordered {
+        digest.update(&bytes);
+        bytes.clear();
+        encode_len_prefixed_str(&mut bytes, &outpoint.txid);
+        bytes.extend_from_slice(&outpoint.index.to_le_bytes());
+        encode_len_prefixed_str(&mut bytes, &utxo.address);
+        bytes.extend_from_slice(&utxo.amount.to_le_bytes());
+        bytes.push(u8::from(utxo.coinbase));
+        bytes.extend_from_slice(&utxo.height.to_le_bytes());
+    }
+    digest.update(&bytes);
+    hex::encode(digest.finalize())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

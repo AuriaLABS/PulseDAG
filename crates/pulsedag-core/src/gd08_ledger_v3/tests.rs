@@ -69,11 +69,34 @@ fn place<'a>(
     role: DormantGd08Role,
     past: &[&BlockEnvelopeV3],
 ) -> Result<(Gd08LedgerV3<'a>, Gd08PositionV3), PulseError> {
-    ledger.clone().apply(Gd08PlacedBlockV3 {
+    let in_past = |hash: &str| past.iter().any(|ancestor| ancestor.hash == hash);
+    let next = Gd08PlacedBlockV3 {
         envelope,
         role,
-        in_past: &|hash| past.iter().any(|ancestor| ancestor.hash == hash),
-    })
+        in_past: &in_past,
+    };
+    let applied = ledger.clone().apply(next);
+
+    // In place, back and forward again. A refused block changes nothing.
+    let (before, mut moving) = (complete(ledger), ledger.clone());
+    if let Ok((_, change)) = moving.place(next) {
+        let after = complete(&applied.as_ref().unwrap().0);
+        assert_eq!(complete(&moving), after);
+        let change = moving.swap(change);
+        assert_eq!(complete(&moving), before);
+        let change = moving.swap(change);
+        assert_eq!(complete(&moving), after);
+        let _ = moving.swap(change);
+    } else {
+        assert!(applied.is_err());
+    }
+    assert_eq!(complete(&moving), before);
+    applied
+}
+
+/// Every field, provenance included.
+pub(crate) fn complete(ledger: &Gd08LedgerV3<'_>) -> String {
+    format!("{ledger:?}")
 }
 
 fn reward_of(envelope: &BlockEnvelopeV3, amount: u64) -> Utxo {
@@ -94,11 +117,11 @@ pub(crate) fn rejected<T: std::fmt::Debug>(result: Result<T, PulseError>, reason
 fn same(a: &Gd08LedgerV3<'_>, b: &Gd08LedgerV3<'_>) -> bool {
     a.totals == b.totals
         && a.state_root().unwrap() == b.state_root().unwrap()
-        && a.placed == b.placed
+        && *a.placed == *b.placed
         && a.pending.len() == b.pending.len()
         && a.pending
             .iter()
-            .zip(&b.pending)
+            .zip(b.pending.iter())
             .all(|(x, y)| x.0 == y.0 && x.1.outpoint == y.1.outpoint && x.1.amount == y.1.amount)
 }
 

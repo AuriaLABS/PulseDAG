@@ -41,6 +41,8 @@ pub trait Gd08WorkHost: Send + Sync + 'static {
     /// `block` was mined here and is on disk, ready to relay. Calls may overlap, so a
     /// block can be reported before its parent.
     fn published(&self, block: &BlockEnvelopeV3);
+    /// A wallet's spend was new and is held here, ready to relay.
+    fn admitted(&self) {}
 }
 
 struct Service<H> {
@@ -65,8 +67,9 @@ const WINDOW: Duration = Duration::from_secs(1);
 const MAX_LISTED_COINS: usize = 1_000;
 const SPEND_TYPE: &str = "application/octet-stream";
 
-struct Wallets {
+struct Wallets<H> {
     rpc: Arc<Gd08WorkRpc<'static>>,
+    host: Arc<H>,
     window: Mutex<(Instant, AttemptedAuthorizationBudgetV3)>,
 }
 
@@ -75,6 +78,7 @@ struct Wallets {
 pub fn gd08_node_router<H: Gd08WorkHost>(rpc: Arc<Gd08WorkRpc<'static>>, host: Arc<H>) -> Router {
     let wallets = Arc::new(Wallets {
         rpc: rpc.clone(),
+        host: host.clone(),
         window: Mutex::new((
             Instant::now(),
             AttemptedAuthorizationBudgetV3::new(CHECKS_PER_WINDOW),
@@ -86,9 +90,9 @@ pub fn gd08_node_router<H: Gd08WorkHost>(rpc: Arc<Gd08WorkRpc<'static>>, host: A
     )
     .unwrap_or(0);
     Router::new()
-        .route("/status", get(status))
-        .route("/coins/:address", get(coins))
-        .route("/spends", post(spend))
+        .route("/status", get(status::<H>))
+        .route("/coins/:address", get(coins::<H>))
+        .route("/spends", post(spend::<H>))
         .layer(DefaultBodyLimit::max(largest))
         .with_state(wallets)
         .merge(gd08_work_router(rpc, host))
@@ -116,7 +120,7 @@ fn names_loopback(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
-async fn status(State(wallets): State<Arc<Wallets>>) -> Response {
+async fn status<H: Gd08WorkHost>(State(wallets): State<Arc<Wallets<H>>>) -> Response {
     blocking(move || {
         let (base, pending) = wallets.rpc.wallet_status()?;
         Ok(Json(serde_json::json!({
@@ -137,7 +141,10 @@ async fn status(State(wallets): State<Arc<Wallets>>) -> Response {
 }
 
 /// Spendable coins only: a reward appears here once it is mature.
-async fn coins(State(wallets): State<Arc<Wallets>>, Path(address): Path<String>) -> Response {
+async fn coins<H: Gd08WorkHost>(
+    State(wallets): State<Arc<Wallets<H>>>,
+    Path(address): Path<String>,
+) -> Response {
     blocking(move || {
         let (generation, count, total, listed) =
             wallets.rpc.journal().read_ledger(|generation, ledger| {
@@ -165,7 +172,11 @@ async fn coins(State(wallets): State<Arc<Wallets>>, Path(address): Path<String>)
 
 /// `202` means that the spend is held for a later block. It is not settled, and a
 /// restart forgets it.
-async fn spend(State(wallets): State<Arc<Wallets>>, headers: HeaderMap, wire: Bytes) -> Response {
+async fn spend<H: Gd08WorkHost>(
+    State(wallets): State<Arc<Wallets<H>>>,
+    headers: HeaderMap,
+    wire: Bytes,
+) -> Response {
     // Not a type that a web page may send without asking first.
     if headers
         .get(header::CONTENT_TYPE)
@@ -189,9 +200,16 @@ async fn spend(State(wallets): State<Arc<Wallets>>, headers: HeaderMap, wire: By
             Ok((status, Json(serde_json::json!({ field: text }))).into_response())
         };
         match wallets.rpc.admit(&wire, &mut window.1) {
-            Ok(
-                Admission::Admitted { txid, .. } | Admission::WitnessVariantRecorded { txid, .. },
-            ) => answer(StatusCode::ACCEPTED, "txid", txid),
+            Ok(admission) => {
+                let txid = match admission {
+                    Admission::Admitted { txid, .. } => {
+                        wallets.host.admitted();
+                        txid
+                    }
+                    Admission::WitnessVariantRecorded { txid, .. } => txid,
+                };
+                answer(StatusCode::ACCEPTED, "txid", txid)
+            }
             Err(Gd08AdmissionError::Unavailable(error)) => Err(error),
             Err(Gd08AdmissionError::Refused(refusal)) => {
                 let status = match &refusal {

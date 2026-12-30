@@ -1,5 +1,7 @@
 mod bootnodes;
 mod connection_shaping;
+#[cfg(feature = "pulsehash-study")]
+pub mod gd08_sync;
 mod getblock;
 mod gossip_relay;
 mod inbound_admission;

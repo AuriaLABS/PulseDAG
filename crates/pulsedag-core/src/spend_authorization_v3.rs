@@ -32,6 +32,7 @@ use crate::{
     reward_settlement_v3::validate_dormant_hybrid_non_genesis_reward_v3,
     tx_v3::{validate_dormant_hybrid_utxo_spend_v3, ChainBindingV3},
     types::{OutPoint, Transaction, Utxo},
+    undo_map_v3::{UndoMap, UndoRows},
 };
 
 fn reject(reason: impl Into<String>) -> PulseError {
@@ -248,15 +249,24 @@ pub struct SpendPositionV3<'p> {
 #[derive(Debug, Clone)]
 pub struct SpendProvenanceV3<'a> {
     binding: &'a ChainBindingV3,
-    records: BTreeMap<OutPoint, Utxo>,
+    records: UndoMap<OutPoint, Utxo>,
     /// Claims that earn nothing in this order. Amount zero: identity and owner only.
-    unpaid_claims: BTreeMap<OutPoint, Utxo>,
+    unpaid_claims: UndoMap<OutPoint, Utxo>,
     opening_txids: BTreeSet<String>,
     /// Blocks carrying each spend seen so far.
-    occurrences: BTreeMap<String, Vec<String>>,
+    occurrences: UndoMap<String, Vec<String>>,
     /// Spends that this order carries but has not settled. A descendant may carry them
     /// again; every other identity of its past is used up.
-    unsettled: BTreeSet<String>,
+    unsettled: UndoMap<String, ()>,
+}
+
+/// What a part of an order changed in a provenance.
+#[derive(Debug)]
+pub(crate) struct ProvenanceUndoV3 {
+    records: UndoRows<OutPoint, Utxo>,
+    unpaid_claims: UndoRows<OutPoint, Utxo>,
+    occurrences: UndoRows<String, Vec<String>>,
+    unsettled: UndoRows<String, ()>,
 }
 
 impl<'a> SpendProvenanceV3<'a> {
@@ -274,12 +284,32 @@ impl<'a> SpendProvenanceV3<'a> {
         }
         Ok(Self {
             binding,
-            records: opening,
-            unpaid_claims: BTreeMap::new(),
+            records: UndoMap::new(opening),
+            unpaid_claims: UndoMap::new(BTreeMap::new()),
             opening_txids,
-            occurrences: BTreeMap::new(),
-            unsettled: BTreeSet::new(),
+            occurrences: UndoMap::new(BTreeMap::new()),
+            unsettled: UndoMap::new(BTreeMap::new()),
         })
+    }
+
+    /// The changes since the last call.
+    pub(crate) fn take_undo(&mut self) -> ProvenanceUndoV3 {
+        ProvenanceUndoV3 {
+            records: self.records.take(),
+            unpaid_claims: self.unpaid_claims.take(),
+            occurrences: self.occurrences.take(),
+            unsettled: self.unsettled.take(),
+        }
+    }
+
+    /// Undo the newest changes. The result does them again in the same way.
+    pub(crate) fn swap(&mut self, undo: ProvenanceUndoV3) -> ProvenanceUndoV3 {
+        ProvenanceUndoV3 {
+            records: self.records.swap(undo.records),
+            unpaid_claims: self.unpaid_claims.swap(undo.unpaid_claims),
+            occurrences: self.occurrences.swap(undo.occurrences),
+            unsettled: self.unsettled.swap(undo.unsettled),
+        }
     }
 
     /// Whether `txid` is in the opening view, the past of `at`, or earlier in its body.
@@ -302,12 +332,12 @@ impl<'a> SpendProvenanceV3<'a> {
         };
         self.opening_txids.contains(txid)
             || in_body()
-            || !merged && !self.unsettled.contains(txid) && self.visible(txid, at)
+            || !merged && !self.unsettled.contains_key(txid) && self.visible(txid, at)
     }
 
     /// The accounting of this order settled an authorized spend.
     pub(crate) fn record_settled(&mut self, txid: &str) {
-        self.unsettled.remove(txid);
+        self.unsettled.remove(&txid.to_owned());
     }
 
     /// The accounting of this order skipped an authorized spend. Without this call it
@@ -319,7 +349,7 @@ impl<'a> SpendProvenanceV3<'a> {
             .get(txid)
             .is_some_and(|blocks| blocks.len() == 1)
         {
-            self.unsettled.insert(txid.to_owned());
+            self.unsettled.insert(txid.to_owned(), ());
         }
     }
 
@@ -367,12 +397,13 @@ impl<'a> SpendProvenanceV3<'a> {
         // The txid was recomputed above and commits to every output, so a repeated
         // occurrence can only describe the records that are already here.
         for coin in authorized.created(at.height)? {
-            self.records.entry(coin.outpoint.clone()).or_insert(coin);
+            if !self.records.contains_key(&coin.outpoint) {
+                self.records.insert(coin.outpoint.clone(), coin);
+            }
         }
-        self.occurrences
-            .entry(tx.txid.clone())
-            .or_default()
-            .push(at.block.to_owned());
+        let mut blocks = self.occurrences.get(&tx.txid).cloned().unwrap_or_default();
+        blocks.push(at.block.to_owned());
+        self.occurrences.insert(tx.txid.clone(), blocks);
         Ok(authorized)
     }
 
@@ -477,14 +508,14 @@ impl<'a> SpendProvenanceV3<'a> {
             height: envelope.header.height,
             in_past,
         };
+        let marks = (self.records.mark(), self.occurrences.mark());
         let mut spends: Vec<AuthorizedSpendV3<'t>> = Vec::new();
         for tx in &envelope.transactions[1..] {
             match self.authorize_in_view(tx, at, merged) {
                 Ok(spend) => spends.push(spend),
                 Err(error) => {
-                    for spend in &spends {
-                        self.forget(&spend.tx.txid, &envelope.hash);
-                    }
+                    self.records.rewind(marks.0);
+                    self.occurrences.rewind(marks.1);
                     return Err(error);
                 }
             }
@@ -514,18 +545,6 @@ impl<'a> SpendProvenanceV3<'a> {
         self.occurrences
             .insert(txid.clone(), vec![block.to_owned()]);
         Ok(())
-    }
-
-    /// Drop one occurrence, and the outputs once no other block carries the spend.
-    fn forget(&mut self, txid: &str, block: &str) {
-        let Some(blocks) = self.occurrences.get_mut(txid) else {
-            return;
-        };
-        blocks.retain(|carrier| carrier != block);
-        if blocks.is_empty() {
-            self.occurrences.remove(txid);
-            self.records.retain(|outpoint, _| outpoint.txid != txid);
-        }
     }
 }
 

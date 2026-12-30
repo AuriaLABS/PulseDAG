@@ -1,7 +1,8 @@
 //! CPU worker for GD-08 mining work served by a node on the same machine (#1466).
 //!
 //! The worker trusts its own node for the block, and holds only the chain identity. It
-//! receives a header and returns a job ID and a nonce. No binary starts it.
+//! receives a header and returns a job ID and a nonce. The explicit GD-08 study
+//! command uses this worker only for the reserved K=32 settlement study.
 
 use std::{net::SocketAddr, ops::ControlFlow, sync::Arc, time::Duration};
 

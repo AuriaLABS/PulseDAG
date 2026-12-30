@@ -11,8 +11,8 @@
 //!
 //! Opening is a full replay and bodies are never pruned: a signed checkpoint and a
 //! pruning rule are still required for long runs. The caller owes the local clock
-//! check. Only the feature-gated mining-work study in `pulsedag-rpc` uses this writer;
-//! no runtime, P2P or startup path does.
+//! check. Only the feature-gated GD-08 study uses this writer: mining work in
+//! `pulsedag-rpc` and the study node of `pulsedagd`.
 
 use std::{
     path::Path,
@@ -94,6 +94,8 @@ pub enum Gd08JournalError {
 struct State<'a> {
     chain: Gd08ChainV3<'a>,
     generation: u64,
+    /// Accepted blocks by generation, without genesis. Parents always come first.
+    order: Vec<BlockId>,
     head: Vec<u8>,
 }
 
@@ -193,7 +195,8 @@ impl<'a> Gd08JournalV3<'a> {
             if encode_body(&block)?.as_slice() != value.as_ref() {
                 return Err("noncanonical GD-08 journal body".into());
             }
-            state.chain.accept(&block).map_err(message)?;
+            let receipt = state.chain.accept(&block).map_err(message)?;
+            state.order.push(receipt.block);
             state.generation = generation;
         }
         state.head = state.encode_head(startup.payload())?;
@@ -217,6 +220,7 @@ impl<'a> Gd08JournalV3<'a> {
         let mut state = State {
             chain,
             generation: 0,
+            order: Vec::new(),
             head: Vec::new(),
         };
         state.head = state.encode_head(startup.payload())?;
@@ -315,6 +319,33 @@ impl<'a> Gd08JournalV3<'a> {
         Ok(read(state.generation, ledger))
     }
 
+    /// The current generation and up to `limit` blocks accepted after `since`, in the
+    /// order of acceptance. A peer that takes them in this order never misses a parent.
+    pub fn accepted_since(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> Result<(u64, Vec<BlockId>), Gd08JournalError> {
+        let guard = self.lock()?;
+        let state = published(&guard)?;
+        let after = usize::try_from(since).unwrap_or(usize::MAX);
+        let blocks = state.order.iter().skip(after).take(limit).cloned();
+        Ok((state.generation, blocks.collect()))
+    }
+
+    /// Those of `ids` that are not accepted yet, in the given order.
+    pub fn missing(&self, mut ids: Vec<BlockId>) -> Result<Vec<BlockId>, Gd08JournalError> {
+        let guard = self.lock()?;
+        let index = published(&guard)?.chain.index();
+        ids.retain(|id| !index.contains(id));
+        Ok(ids)
+    }
+
+    pub fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, Gd08JournalError> {
+        let guard = self.lock()?;
+        Ok(published(&guard)?.chain.body(id).cloned())
+    }
+
     pub fn binding(&self) -> &'a ChainBindingV3 {
         self.binding
     }
@@ -380,6 +411,7 @@ impl<'a> Gd08JournalV3<'a> {
             &state.head,
         )
         .map_err(Gd08JournalError::Unavailable)?;
+        state.order.push(receipt.block.clone());
         *guard = Some(state);
         Ok(receipt)
     }

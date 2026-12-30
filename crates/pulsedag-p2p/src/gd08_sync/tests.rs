@@ -1,0 +1,327 @@
+//! Real TCP and Noise between exchanges over a toy history: any block whose parents are
+//! accepted is valid, unless its nonce says otherwise.
+
+use std::{
+    collections::BTreeSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
+
+use pulsedag_core::header_v3::BlockHeaderV3;
+use tokio::sync::oneshot;
+
+use super::*;
+
+const VALID: u64 = 0;
+const INVALID: u64 = 1;
+/// Ahead of the clock until `Toy::late` is set.
+const EARLY: u64 = 2;
+
+#[derive(Default)]
+struct Toy {
+    blocks: Mutex<Vec<BlockEnvelopeV3>>,
+    /// Each names the block that it needs.
+    spends: Mutex<Vec<Vec<u8>>>,
+    events: Mutex<Vec<Gd08SyncEvent>>,
+    late: AtomicBool,
+    /// Has no signature checks left for the next spend.
+    busy: AtomicBool,
+    refused: AtomicBool,
+    relay: Mutex<Option<Gd08Relay>>,
+}
+
+impl Toy {
+    fn mine(&self, name: &str, parents: &[&str], nonce: u64) {
+        self.blocks
+            .lock()
+            .unwrap()
+            .push(block(name, parents, nonce));
+        if let Some(relay) = &*self.relay.lock().unwrap() {
+            relay.changed();
+        }
+    }
+
+    fn extend(&self, prefix: &str, count: usize) {
+        for n in 0..count {
+            let parent = self.blocks.lock().unwrap().last().map(|b| b.hash.clone());
+            let parents: Vec<_> = parent.iter().map(String::as_str).collect();
+            self.mine(&format!("{prefix}{n}"), &parents, VALID);
+        }
+    }
+
+    fn spend(&self, block: &str) {
+        self.spends.lock().unwrap().push(block.into());
+        if let Some(relay) = &*self.relay.lock().unwrap() {
+            relay.changed();
+        }
+    }
+
+    fn names(&self) -> BTreeSet<String> {
+        let blocks = self.blocks.lock().unwrap();
+        let names: BTreeSet<_> = blocks.iter().map(|block| block.hash.clone()).collect();
+        assert_eq!(names.len(), blocks.len(), "accepted twice");
+        names
+    }
+
+    fn refusals(&self) -> usize {
+        let events = self.events.lock().unwrap();
+        let refused = |event: &&Gd08SyncEvent| matches!(event, Gd08SyncEvent::Refused(..));
+        events.iter().filter(refused).count()
+    }
+}
+
+impl Gd08SyncHost for Toy {
+    fn accepted_since(&self, since: u64, limit: usize) -> Result<(u64, Vec<BlockId>), String> {
+        let blocks = self.blocks.lock().unwrap();
+        let after = blocks.iter().skip(since.try_into().unwrap());
+        let ids = after.take(limit).map(|block| block.hash.clone()).collect();
+        Ok((blocks.len() as u64, ids))
+    }
+
+    fn missing(&self, mut ids: Vec<BlockId>) -> Result<Vec<BlockId>, String> {
+        let names = self.names();
+        ids.retain(|id| !names.contains(id));
+        Ok(ids)
+    }
+
+    fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, String> {
+        let blocks = self.blocks.lock().unwrap();
+        Ok(blocks.iter().find(|block| block.hash == id).cloned())
+    }
+
+    fn accept(&self, block: &BlockEnvelopeV3) -> Result<Gd08Verdict, String> {
+        let mut blocks = self.blocks.lock().unwrap();
+        let known = |id: &String| blocks.iter().any(|block| block.hash == *id);
+        if known(&block.hash) {
+            return Ok(Gd08Verdict::Known);
+        }
+        if block.header.nonce == EARLY && !self.late.load(Ordering::Relaxed) {
+            return Ok(Gd08Verdict::Early);
+        }
+        if block.header.nonce == INVALID || !block.header.parents.iter().all(known) {
+            return Ok(Gd08Verdict::Invalid("toy".into()));
+        }
+        blocks.push(block.clone());
+        Ok(Gd08Verdict::New)
+    }
+
+    fn admitted(&self) -> Result<u64, String> {
+        Ok(self.spends.lock().unwrap().len() as u64)
+    }
+
+    /// Three at a time.
+    fn pending_since(&self, since: u64, _: usize) -> Result<Gd08Spends, String> {
+        let spends = self.spends.lock().unwrap();
+        let after = spends.iter().skip(since.try_into().unwrap());
+        let wires: Vec<_> = after.take(3).cloned().collect();
+        Ok(Gd08Spends {
+            until: since + wires.len() as u64,
+            wires,
+        })
+    }
+
+    /// A spend is valid once the block that it names is accepted.
+    fn admit(&self, wire: &[u8]) -> Result<Gd08Offer, String> {
+        let name = String::from_utf8(wire.to_vec()).unwrap();
+        if !self.names().contains(&name) {
+            self.refused.store(true, Ordering::Relaxed);
+            return Ok(Gd08Offer::Refused);
+        }
+        if self.busy.swap(false, Ordering::Relaxed) {
+            return Ok(Gd08Offer::Busy);
+        }
+        let mut spends = self.spends.lock().unwrap();
+        if spends.iter().any(|known| known == wire) {
+            return Ok(Gd08Offer::Known);
+        }
+        spends.push(wire.to_vec());
+        Ok(Gd08Offer::New)
+    }
+
+    fn event(&self, event: Gd08SyncEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+fn block(name: &str, parents: &[&str], nonce: u64) -> BlockEnvelopeV3 {
+    BlockEnvelopeV3 {
+        hash: name.into(),
+        chain_id: "toy".into(),
+        header: BlockHeaderV3 {
+            version: 3,
+            parents: parents.iter().map(|parent| parent.to_string()).collect(),
+            timestamp_ns: 0,
+            difficulty: 0,
+            nonce,
+            merkle_root: String::new(),
+            state_root: String::new(),
+            blue_score: 0,
+            height: 0,
+        },
+        transactions: Vec::new(),
+    }
+}
+
+struct Node {
+    id: PeerId,
+    address: Multiaddr,
+    stop: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+fn key(seed: u8) -> Keypair {
+    Keypair::ed25519_from_bytes([seed; 32]).unwrap()
+}
+
+fn id(seed: u8) -> PeerId {
+    key(seed).public().to_peer_id()
+}
+
+/// Nobody listens there, so only the other side can dial.
+fn nowhere() -> Multiaddr {
+    "/ip4/127.0.0.1/tcp/1".parse().unwrap()
+}
+
+async fn start(toy: &Arc<Toy>, seed: u8, genesis: &str, peers: &[(PeerId, Multiaddr)]) -> Node {
+    let relay = Gd08Relay::default();
+    *toy.relay.lock().unwrap() = Some(relay.clone());
+    let any = "/ip4/127.0.0.1/tcp/0".parse().unwrap();
+    let peers = peers.iter().cloned().collect();
+    let (sync, address) = Gd08Sync::listen(toy.clone(), relay, key(seed), genesis, any, peers)
+        .await
+        .unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    Node {
+        id: id(seed),
+        address,
+        stop: Some(stop),
+        task: tokio::spawn(sync.run(async {
+            let _ = stopped.await;
+        })),
+    }
+}
+
+impl Node {
+    fn peer(&self) -> (PeerId, Multiaddr) {
+        (self.id, self.address.clone())
+    }
+
+    async fn stop(mut self) {
+        self.stop.take().unwrap().send(()).unwrap();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+async fn until(what: &str, ready: impl Fn() -> bool) {
+    for _ in 0..3_000 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+#[tokio::test]
+async fn a_new_node_catches_up_and_a_middle_node_relays_both_ways() {
+    let [a, b, c] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    // More than one page, with a fork.
+    a.extend("a", PAGE + 2 * BATCH + 3);
+    a.mine("side", &["a7"], VALID);
+    // Only valid on the newest block, so it is useless to a node that is behind.
+    a.spend("side");
+    b.busy.store(true, Ordering::Relaxed);
+
+    // A - B - C. A and C do not know each other.
+    let node_a = start(&a, 1, "g", &[(id(2), nowhere())]).await;
+    let node_b = start(&b, 2, "g", &[node_a.peer(), (id(3), nowhere())]).await;
+    let node_c = start(&c, 3, "g", &[node_b.peer()]).await;
+    until("C has the history of A", || c.names() == a.names()).await;
+    until("C has the pending spend", || {
+        c.spends.lock().unwrap().len() == 1
+    })
+    .await;
+
+    // Both ends mine at the same time.
+    a.extend("x", 20);
+    c.extend("y", 20);
+    // A burst, far beyond one answer and the streams of a connection.
+    for n in 0..20 {
+        c.spend(&format!("y{n}"));
+        a.spend(&format!("x{n}"));
+    }
+    until("all agree", || {
+        a.names().len() == PAGE + 2 * BATCH + 44 && a.names() == b.names() && b.names() == c.names()
+    })
+    .await;
+    let held = |count| [&a, &b, &c].map(|toy| toy.spends.lock().unwrap().len()) == [count; 3];
+    until("all have every spend", || held(41)).await;
+
+    // Spends of new blocks race against these blocks.
+    for n in 0..20 {
+        a.mine(&format!("w{n}"), &["a3"], VALID);
+        a.spend(&format!("w{n}"));
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    until("all have the late spends", || held(61)).await;
+
+    // B restarts with an empty history while the others go on.
+    node_b.stop().await;
+    a.extend("z", 5);
+    let b = Arc::new(Toy::default());
+    let node_b = start(&b, 2, "g", &[node_a.peer(), node_c.peer()]).await;
+    until("all agree again", || {
+        a.names() == b.names() && b.names() == c.names()
+    })
+    .await;
+    until("B has every pending spend", || {
+        b.spends.lock().unwrap().len() == 61
+    })
+    .await;
+    for toy in [&a, &b, &c] {
+        assert_eq!(toy.refusals(), 0);
+        assert!(!toy.refused.load(Ordering::Relaxed), "offered too early");
+    }
+    for node in [node_a, node_b, node_c] {
+        node.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn invalid_blocks_other_networks_and_strangers_are_refused() {
+    let [a, b, other, stranger] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 3);
+    a.mine("early", &["a2"], EARLY);
+    let node_b = start(&b, 2, "g", &[(id(1), nowhere()), (id(3), nowhere())]).await;
+    let node_a = start(&a, 1, "g", &[node_b.peer()]).await;
+    let node_other = start(&other, 3, "another", &[node_b.peer()]).await;
+    let node_stranger = start(&stranger, 4, "g", &[node_b.peer()]).await;
+
+    until("B has the first blocks", || b.names().len() == 3).await;
+    until("the other network is refused", || {
+        b.refusals() + other.refusals() > 0
+    })
+    .await;
+    // An early block is not held against the peer.
+    tokio::time::sleep(RETRY * 2).await;
+    assert_eq!(b.names().len(), 3);
+
+    b.late.store(true, Ordering::Relaxed);
+    until("the early block is due", || b.names().len() == 4).await;
+
+    a.mine("bad", &["early"], INVALID);
+    let refused = Gd08SyncEvent::Refused(id(1), "toy".into());
+    until("A is refused", || {
+        b.events.lock().unwrap().contains(&refused)
+    })
+    .await;
+    a.extend("after", 2);
+    tokio::time::sleep(RETRY * 2).await;
+    assert_eq!(b.names().len(), 4);
+    assert!(stranger.names().is_empty() && other.names().is_empty());
+    for node in [node_a, node_b, node_other, node_stranger] {
+        node.stop().await;
+    }
+}
