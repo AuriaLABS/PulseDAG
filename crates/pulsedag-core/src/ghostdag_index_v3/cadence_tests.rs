@@ -12,6 +12,7 @@ use super::{
 use crate::pow::{target_from_bits, PowTarget};
 
 #[derive(Debug)]
+#[allow(dead_code)] // Printed only.
 struct Speed {
     blocks: f64,
     selected: f64,
