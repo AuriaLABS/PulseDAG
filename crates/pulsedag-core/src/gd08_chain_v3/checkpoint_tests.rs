@@ -72,6 +72,8 @@ fn a_history_continues_from_its_finality_point() {
         };
         let stores: [Arc<Rows>; 2] = Default::default();
         let (mut full, mut short, mut restarted) = (limited(), limited(), limited());
+        // So few changes that the ledger is replayed from the last cut again and again.
+        short.max_retained = 5;
         let mut ids = vec![genesis.hash.clone()];
         let mut blocks: Vec<BlockEnvelopeV3> = vec![genesis.clone()];
         let mut offers: Vec<Transaction> = Vec::new();

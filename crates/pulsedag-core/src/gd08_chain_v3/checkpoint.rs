@@ -113,7 +113,8 @@ impl Gd08CheckpointV3 {
 
 impl<'a> Gd08ChainV3<'a> {
     /// The state at the finality point, or `None` while that is still where this history
-    /// starts. The ledger goes there and comes back to the tip.
+    /// starts. The ledger goes there and stays, so that [`Self::forget_below_finality`] never
+    /// replays older blocks with rows that belong to later ones.
     pub fn checkpoint(&mut self) -> Result<Option<Gd08CutV3>, PulseError> {
         let point = self.index.finality_point().to_owned();
         if point == self.base.0 {
@@ -139,14 +140,13 @@ impl<'a> Gd08ChainV3<'a> {
                 .cloned()
                 .collect(),
         };
-        let tip = self.tip.clone();
-        self.move_to(&tip)?;
         Ok(Some(cut))
     }
 
     /// Drop everything that no later block can need. The history then starts at the
     /// finality point and keeps the bodies of the blocks that do not lie below it.
-    /// `store` must already have the rows of [`Self::checkpoint`] for the same point.
+    /// Only directly after [`Self::checkpoint`], once `store` has its rows. A store that is
+    /// ahead of the ledger would show it transactions before their block.
     pub fn forget_below_finality(
         &mut self,
         store: Arc<dyn ProvenanceStoreV3>,
@@ -155,7 +155,11 @@ impl<'a> Gd08ChainV3<'a> {
         if point == self.base.0 {
             return Ok(());
         }
-        self.move_to(&point)?;
+        if self.at != point {
+            return Err(reject(
+                "nothing may be forgotten without a stored checkpoint",
+            ));
+        }
         let index = self.index.cut();
         let rows = self.ledger.rows(|id| index.contains(id));
         let header = index
