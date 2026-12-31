@@ -44,7 +44,7 @@ fn grow(
         let block = mine(journal, fixture, binding, &parents, 1);
         journal.accept(&block).unwrap();
         blocks.push(block);
-        if blocks.len() % 3 == 0 {
+        if blocks.len().is_multiple_of(3) {
             let twin = mine(journal, fixture, binding, &[&tip], 2);
             // Only a sibling if its parents are the same.
             if twin.header.parents == blocks.last().unwrap().header.parents {
