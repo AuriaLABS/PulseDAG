@@ -633,6 +633,7 @@ impl GhostdagIndexV3 {
 #[cfg(test)]
 #[path = "ghostdag_index_v3/cadence_tests.rs"]
 mod cadence_tests;
+#[cfg(test)]
 #[path = "ghostdag_index_v3/cut_tests.rs"]
 mod cut_tests;
 #[cfg(test)]
