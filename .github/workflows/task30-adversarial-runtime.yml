@@ -29,6 +29,7 @@ on:
       # Main miner CLI can change exhaustion classification or its evidence.
       # Include it so every miner telemetry patch gets full 5N/64-block checks.
       - apps/pulsedag-miner/src/main.rs
+      - apps/pulsedag-miner/src/tests.rs
       - apps/pulsedag-miner/src/protocol_backend.rs
       - crates/pulsedag-core/src/pow.rs
   pull_request:
@@ -58,6 +59,7 @@ on:
       # Main miner CLI can change exhaustion classification or its evidence.
       # Include it so every miner telemetry patch gets full 5N/64-block checks.
       - apps/pulsedag-miner/src/main.rs
+      - apps/pulsedag-miner/src/tests.rs
       - apps/pulsedag-miner/src/protocol_backend.rs
       - crates/pulsedag-core/src/pow.rs
 
