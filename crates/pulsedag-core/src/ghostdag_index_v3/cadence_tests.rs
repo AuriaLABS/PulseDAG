@@ -48,7 +48,6 @@ impl GhostdagIndexV3 {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // Printed only.
 struct Speed {
     blocks: f64,
     selected: f64,
@@ -115,20 +114,39 @@ fn run(count_blues: bool, delay: f64, limit: f64, seconds: f64, seed: u64) -> Sp
     }
 }
 
+/// The tables of `docs/GD08_BLOCK_RATE.md`, in their order.
 #[test]
 #[ignore = "table"]
 fn cadence_table() {
-    let mut cases: Vec<_> = [0.001, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0, 2.0]
-        .map(|delay| (true, delay, 100.0))
-        .into();
-    // The former rule has no equilibrium here: it reaches whatever the miners can do.
-    cases.extend([(false, 0.5, 20.0), (false, 0.5, 40.0), (false, 1.0, 20.0)]);
-    std::thread::scope(|threads| {
-        for (blues, delay, limit) in cases {
-            threads.spawn(move || {
-                let speed = run(blues, delay, limit, 2_000.0, 7);
-                println!("blues={blues} delay={delay} limit={limit} {speed:?}");
-            });
-        }
-    });
+    println!("former rule, 3,000 seconds, mean of two seeds");
+    for delay in [0.001, 0.05, 0.1, 0.2, 0.3, 0.4] {
+        let [a, b] = std::thread::scope(|threads| {
+            [7, 1_234_567]
+                .map(|seed| threads.spawn(move || run(false, delay, 100.0, 3_000.0, seed)))
+                .map(|thread| thread.join().unwrap())
+        });
+        println!(
+            "delay {delay}: blocks {:.2} selected {:.2} issuance {:.2}",
+            (a.blocks + b.blocks) / 2.0,
+            (a.selected + b.selected) / 2.0,
+            (a.blue + b.blue) / 4.0,
+        );
+    }
+    println!("former rule without equilibrium, 2,000 seconds, one seed");
+    // It reaches whatever the miners can do.
+    for (delay, limit) in [(0.5, 20.0), (0.5, 40.0), (1.0, 20.0)] {
+        let speed = run(false, delay, limit, 2_000.0, 7);
+        println!(
+            "delay {delay} limit {limit}: blocks {:.1} blue {:.1} red {:.0}%",
+            speed.blocks, speed.blue, speed.red_percent
+        );
+    }
+    println!("counting blue blocks, 2,000 seconds, one seed");
+    for delay in [0.001, 0.1, 0.2, 0.4, 0.5, 1.0, 2.0] {
+        let speed = run(true, delay, 100.0, 2_000.0, 7);
+        println!(
+            "delay {delay}: blocks {:.2} selected {:.2} red {:.0}%",
+            speed.blocks, speed.selected, speed.red_percent
+        );
+    }
 }
