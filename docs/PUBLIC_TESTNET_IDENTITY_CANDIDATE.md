@@ -91,6 +91,12 @@ The [third test vector](fixtures/offline_genesis_1049_rules.json) keeps the tree
 
 Changing any one revision or the maturity changes the config digest, identity, genesis and unsigned D=8 payload. The workflow also requires two existing Rust tests to exercise the semantics of #1863. Editing prose has no effect on the bytes. This is a proposed test encoding only. Freezing any public policy requires separate review and explicit identity parameters.
 
+## Offline merge depth (31 December 2026)
+
+The merge depth of [#1873](GD08_DEPTH_LIMITS.md) is a consensus rule: a block with a direct parent more than 4,800 in blue score below its selected parent is invalid. The third vector does not name it, so two nodes with different limits would share one identity and could still split. The [fourth test vector](fixtures/offline_genesis_1049_depth.json) closes that gap in a new offline record. It uses the label `PulseDAG/GD08/offline-rules/v2`, the same six pairs and maturity, and then the merge depth as a little-endian u64. The digest again ends the configuration. Rust reads the value from the code that applies it.
+
+Any other depth changes the config digest, identity, genesis and unsigned D=8 payload. The finality depth of 28,800 is left out on purpose: it depends on what a node saw, and a node that uses another one follows the same consensus. The earlier vectors stay byte-for-byte unchanged. The signed rehearsal below still uses the third one. This remains a proposed test encoding.
+
 ## Signed offline settlement rehearsal
 
 The [integration test](../crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs) uses only the GD-08 revision vector above. It reconstructs the expected D=8 payload locally before authenticating it with a synthetic Ed25519 and ML-DSA-65 key pair. The resulting binding supplies both the PulseHash profile and the GD-08 chain. Separate test keys sign the D9 spend.
