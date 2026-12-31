@@ -229,6 +229,8 @@ impl GhostdagIndexV3 {
                 point: place,
                 newest: None,
             },
+            #[cfg(test)]
+            count_blues: self.count_blues,
             is_cut: self.is_cut || !below.is_empty(),
         }
     }
@@ -286,6 +288,8 @@ impl GhostdagIndexV3 {
             best: 0,
             tips: BTreeSet::new(),
             depth: Depth::new(),
+            #[cfg(test)]
+            count_blues: false,
             is_cut: true,
         };
         for block in blocks.iter().filter(|b| b.below || b.id == point) {

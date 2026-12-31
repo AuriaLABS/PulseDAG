@@ -104,6 +104,9 @@ pub struct GhostdagIndexV3 {
     /// Blocks without children.
     tips: BTreeSet<Index>,
     depth: Depth,
+    /// Trial of another difficulty rule.
+    #[cfg(test)]
+    count_blues: bool,
     /// Older history was left out.
     is_cut: bool,
 }
@@ -141,6 +144,8 @@ impl GhostdagIndexV3 {
             best: 0,
             tips: BTreeSet::from([0]),
             depth: Depth::new(),
+            #[cfg(test)]
+            count_blues: false,
             is_cut: false,
         })
     }
@@ -577,7 +582,8 @@ impl GhostdagIndexV3 {
             inherited_work =
                 inherited_work.checked_add(scaled_work(self.nodes[*blue].header.difficulty)?)?;
         }
-        let samples: Vec<_> = self
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut samples: Vec<_> = self
             .selected_chain(selected)
             .take(PRODUCTION_V3_RETARGET_WINDOW)
             .map(|index| V3RetargetSample {
@@ -585,6 +591,19 @@ impl GhostdagIndexV3 {
                 bits: self.nodes[index].header.difficulty,
             })
             .collect();
+        #[cfg(test)]
+        if self.count_blues && samples.len() > 1 {
+            // The mean time for each blue block, instead of each selected one.
+            let last = self
+                .selected_chain(selected)
+                .take(samples.len())
+                .last()
+                .unwrap_or(selected);
+            let blues = parent.blue_score - self.nodes[last].blue_score;
+            let time = samples[0].timestamp_ns - samples[samples.len() - 1].timestamp_ns;
+            samples.truncate(2);
+            samples[1].timestamp_ns = samples[0].timestamp_ns - (time / blues).max(1);
+        }
         let expected_bits = expected_difficulty_for_pulsehash_d8_window_ns(&samples)
             .map_err(|error| reject(format!("difficulty window: {error:?}")))?
             .expected_bits;
@@ -611,6 +630,9 @@ impl GhostdagIndexV3 {
     }
 }
 
+#[cfg(test)]
+#[path = "ghostdag_index_v3/cadence_tests.rs"]
+mod cadence_tests;
 #[cfg(test)]
 #[path = "ghostdag_index_v3/cut_tests.rs"]
 mod cut_tests;
