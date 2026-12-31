@@ -8,16 +8,16 @@ use pulsedag_core::{
 use serde_json::Value;
 use std::{fs, path::PathBuf};
 
-const NS: u64 = 1_800_000_000_000_000_001;
+pub(super) const NS: u64 = 1_800_000_000_000_000_001;
 
-struct Fixture {
-    path: PathBuf,
-    genesis: BlockEnvelopeV3,
-    pin: D8StartupPin,
-    profile: CpuProfile,
+pub(super) struct Fixture {
+    pub path: PathBuf,
+    pub genesis: BlockEnvelopeV3,
+    pub pin: D8StartupPin,
+    pub profile: CpuProfile,
 }
 
-fn fixture(name: &str, chain: &str, ns: u64, config: u8) -> Fixture {
+pub(super) fn fixture(name: &str, chain: &str, ns: u64, config: u8) -> Fixture {
     let digest = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
     let genesis = dormant_native_genesis_envelope_v3_ns(chain, ns).unwrap();
     let binding = ChainBindingV3::new(chain, digest(&genesis.hash)).unwrap();
@@ -38,7 +38,7 @@ fn fixture(name: &str, chain: &str, ns: u64, config: u8) -> Fixture {
     }
 }
 
-fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
+pub(super) fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
     let seed = [73; 32];
     let ed = ed25519_dalek::SigningKey::from_bytes(&seed)
         .verifying_key()
@@ -50,7 +50,7 @@ fn authenticate(pin: &D8StartupPin) -> AuthenticatedD8Startup<'_> {
 }
 
 /// Build and solve on the current state without submitting.
-fn mine(
+pub(super) fn mine(
     journal: &Gd08JournalV3<'_>,
     fixture: &Fixture,
     binding: &ChainBindingV3,
@@ -81,7 +81,7 @@ fn mine(
     block
 }
 
-fn rows(journal: &Gd08JournalV3<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(super) fn rows(journal: &Gd08JournalV3<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
     journal
         .db
         .iterator(IteratorMode::Start)
@@ -92,7 +92,7 @@ fn rows(journal: &Gd08JournalV3<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-fn chain_id() -> String {
+pub(super) fn chain_id() -> String {
     "ac".repeat(32)
 }
 

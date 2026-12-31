@@ -10,6 +10,13 @@ on:
       - docs/fixtures/offline_genesis_1049.json
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
+      - docs/fixtures/offline_genesis_1049_depth.json
+      - crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs
+      - crates/pulsedag-core/src/hybrid_authorization.rs
+      - crates/pulsedag-core/src/ml_dsa_65.rs
+      - crates/pulsedag-core/src/spend_authorization_v3.rs
+      - crates/pulsedag-core/src/reward_settlement_v3.rs
+      - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/gd08_chain_v3.rs
       - crates/pulsedag-core/src/gd08_chain_v3/tests.rs
       - crates/pulsedag-core/src/gd08_ledger_v3/tests.rs
@@ -26,6 +33,7 @@ on:
       - crates/pulsedag-core/src/genesis_v3.rs
       - crates/pulsedag-core/src/header_v3.rs
       - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3/depth.rs
       - crates/pulsedag-core/src/monetary_v3.rs
       - crates/pulsedag-core/src/protocol.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
@@ -56,6 +64,13 @@ on:
       - docs/fixtures/offline_genesis_1049.json
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
+      - docs/fixtures/offline_genesis_1049_depth.json
+      - crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs
+      - crates/pulsedag-core/src/hybrid_authorization.rs
+      - crates/pulsedag-core/src/ml_dsa_65.rs
+      - crates/pulsedag-core/src/spend_authorization_v3.rs
+      - crates/pulsedag-core/src/reward_settlement_v3.rs
+      - crates/pulsedag-core/src/block_envelope_v3.rs
       - crates/pulsedag-core/src/gd08_chain_v3.rs
       - crates/pulsedag-core/src/gd08_chain_v3/tests.rs
       - crates/pulsedag-core/src/gd08_ledger_v3/tests.rs
@@ -72,6 +87,7 @@ on:
       - crates/pulsedag-core/src/genesis_v3.rs
       - crates/pulsedag-core/src/header_v3.rs
       - crates/pulsedag-core/src/ghostdag_index_v3.rs
+      - crates/pulsedag-core/src/ghostdag_index_v3/depth.rs
       - crates/pulsedag-core/src/monetary_v3.rs
       - crates/pulsedag-core/src/protocol.rs
       - crates/pulsedag-core/src/pow_pulsehash_v1.rs
@@ -152,19 +168,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.91.0
-      - name: Reproduce the offline genesis and unsigned D8 pin with the native constructor
+      - name: Reproduce offline genesis and verify authenticated GD-08 settlement under D9
         shell: bash
         run: |
           set -euo pipefail
           cargo test --locked -p pulsedag-core --features pulsehash-study \
             --test offline_genesis_1049 2>&1 | tee "$RUNNER_TEMP/offline-genesis.log"
           grep -Fq 'test offline_genesis_and_unsigned_d8_pin_match_python ... ok' "$RUNNER_TEMP/offline-genesis.log"
-      - name: Verify the GD-08 repetition rules behind the offline identity
+          grep -Fxq 'test authenticated::gd08_settles_only_the_d9_spend_bound_to_the_signed_rehearsal ... ok' "$RUNNER_TEMP/offline-genesis.log"
+      - name: Verify the GD-08 repetition and depth rules behind the offline identity
         shell: bash
         run: |
           set -euo pipefail
           for case_name in \
             gd08_chain_v3::tests::a_spend_carried_by_a_red_block_settles_later \
+            gd08_chain_v3::tests::depth_limits_refuse_old_branches_at_no_cost_and_nothing_else \
             gd08_ledger_v3::tests::an_unsettled_spend_may_be_carried_again_until_it_settles
           do
             log="$RUNNER_TEMP/identity-gd08.log"

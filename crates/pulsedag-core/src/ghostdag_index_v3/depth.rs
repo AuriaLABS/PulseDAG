@@ -21,15 +21,16 @@ const _: () = assert!(FINALITY_DEPTH_V3 > MERGE_DEPTH_V3 + PROVISIONAL_MAX_MERGE
 
 #[derive(Debug, Clone)]
 pub(super) struct Depth {
-    merge: u64,
-    finality: u64,
-    /// The selected chain of the last settled tip, from genesis.
-    chain: Vec<Index>,
+    pub(super) merge: u64,
+    pub(super) finality: u64,
+    /// The selected chain of the last settled tip, from genesis or from the first block
+    /// that a cut kept.
+    pub(super) chain: Vec<Index>,
     /// Place of the finality point in `chain`. It never goes back.
-    point: usize,
+    pub(super) point: usize,
     /// The newest block and the place where its selected chain leaves `chain`. The next
     /// block of a long branch then needs no walk to the fork.
-    newest: Option<(Index, usize)>,
+    pub(super) newest: Option<(Index, usize)>,
 }
 
 impl Depth {
@@ -48,6 +49,11 @@ impl GhostdagIndexV3 {
     #[cfg(test)]
     pub(crate) fn limit_depth(&mut self, merge: u64, finality: u64) {
         assert!(merge < finality && self.nodes.len() == 1);
+        self.depth.merge = merge;
+        self.depth.finality = finality;
+    }
+
+    pub(crate) fn set_depth(&mut self, merge: u64, finality: u64) {
         self.depth.merge = merge;
         self.depth.finality = finality;
     }

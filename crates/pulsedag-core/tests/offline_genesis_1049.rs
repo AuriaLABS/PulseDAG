@@ -4,7 +4,7 @@
 
 use pulsedag_core::genesis_v3::dormant_native_genesis_envelope_v3_ns as genesis;
 use pulsedag_core::ghostdag_index_v3::{
-    GHOSTDAG_K_V3, MAX_DIRECT_PARENTS_V3, PROVISIONAL_MAX_MERGE_SET_V3,
+    GHOSTDAG_K_V3, MAX_DIRECT_PARENTS_V3, MERGE_DEPTH_V3, PROVISIONAL_MAX_MERGE_SET_V3,
 };
 use pulsedag_core::header_v3::canonical_block_header_bytes_v3 as encode;
 use pulsedag_core::monetary_v3::{
@@ -22,6 +22,9 @@ use pulsedag_core::tx_v3_bin::{MAX_INPUTS_V3_BIN, MAX_OUTPUTS_V3_BIN, TX_SIGNATU
 use pulsedag_core::ChainBindingV3;
 use sha2::{Digest, Sha256};
 
+#[path = "offline_genesis_1049/authenticated.rs"]
+mod authenticated;
+
 const LABEL: &str = "offline-genesis-1049";
 const NS: u64 = 1_800_000_000_123_456_789;
 const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-public-testnet/v1";
@@ -30,6 +33,7 @@ const WORK: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_work_prof
 const FLAT: &str = include_str!("../../../docs/fixtures/offline_genesis_1049.json");
 const VECTOR: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_tree.json");
 const RULES: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_rules.json");
+const DEPTH: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_depth.json");
 
 fn lp(out: &mut Vec<u8>, field: &[u8]) {
     out.extend(u32::try_from(field.len()).unwrap().to_le_bytes());
@@ -75,18 +79,32 @@ fn config(spec: [u8; 32], work: [u8; 32], settlement: Option<[u8; 32]>) -> Vec<u
 #[test]
 fn offline_genesis_and_unsigned_d8_pin_match_python() {
     check_vector(VECTOR, None);
+    check_vector(RULES, Some(rules_digest()));
+    check_vector(DEPTH, Some(depth_rules_digest()));
+}
 
+/// The same rules with the merge depth of #1873, read from the code that applies it. The
+/// finality depth is a local rule and stays out.
+fn depth_rules_digest() -> [u8; 32] {
+    let mut policy = Vec::new();
+    lp(&mut policy, b"PulseDAG/GD08/offline-rules/v2");
+    policy.extend([1, 1, 2, 2, 3, 1, 4, 1, 5, 1, 6, 1]);
+    policy.extend(7_200_u32.to_le_bytes());
+    policy.extend(MERGE_DEPTH_V3.to_le_bytes());
+    Sha256::digest(&policy).into()
+}
+
+fn rules_digest() -> [u8; 32] {
     // Ordered (rule, revision) pairs. Revision 2 of rule 2 is the settlement
     // policy in #1863. The final field counts eligible intervals to maturity.
     let mut policy = Vec::new();
     lp(&mut policy, b"PulseDAG/GD08/offline-rules/v1");
     policy.extend([1, 1, 2, 2, 3, 1, 4, 1, 5, 1, 6, 1]);
     policy.extend(7_200_u32.to_le_bytes());
-    let digest = Sha256::digest(&policy).into();
-    check_vector(RULES, Some(digest));
+    Sha256::digest(&policy).into()
 }
 
-fn check_vector(json: &str, settlement: Option<[u8; 32]>) {
+fn check_vector(json: &str, settlement: Option<[u8; 32]>) -> D8StartupPin {
     let vector: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(vector["status"], "OFFLINE TEST ONLY / NO-GO");
     let spec = Sha256::digest(SPEC.replace("\r\n", "\n").as_bytes()).into();
@@ -136,4 +154,5 @@ fn check_vector(json: &str, settlement: Option<[u8; 32]>) {
     assert!(D8StartupPin::new(local, spec, work, digest, NS + 1).is_none());
     let foreign = ChainBindingV3::new("ab".repeat(32), hash).unwrap();
     assert!(D8StartupPin::new(foreign, spec, work, digest, NS).is_none());
+    pin
 }
