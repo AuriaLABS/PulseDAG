@@ -58,6 +58,11 @@ jobs:
               path = f"{module.stem}/tests.rs"
               assert f'#[cfg(test)]\n#[path = "{path}"]\n' in module.read_text(encoding="utf-8")
               unit_tests.append(str(module.parent / path))
+          checkpoints = core / "gd08_chain_v3/checkpoint_tests.rs"
+          assert '#[cfg(test)]\n#[path = "gd08_chain_v3/checkpoint_tests.rs"]\n' in (
+              core / "gd08_chain_v3.rs"
+          ).read_text(encoding="utf-8")
+          unit_tests.append(str(checkpoints))
           # The mining-work integration tests play the local block issuer.
           rpc_tests = Path("crates/pulsedag-rpc/tests")
           for name in ("gd08_work.rs", "gd08_loopback.rs"):

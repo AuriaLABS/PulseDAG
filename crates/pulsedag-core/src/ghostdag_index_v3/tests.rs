@@ -20,17 +20,21 @@ impl Rng {
     }
 }
 
-fn chain() -> String {
+pub(super) fn chain() -> String {
     "ac".repeat(32)
 }
 
-fn genesis() -> BlockHeaderV3 {
+pub(super) fn genesis() -> BlockHeaderV3 {
     dormant_native_genesis_envelope_v3_ns(&chain(), NS)
         .unwrap()
         .header
 }
 
-fn header(index: &GhostdagIndexV3, mut parents: Vec<BlockId>, timestamp_ns: u64) -> BlockHeaderV3 {
+pub(super) fn header(
+    index: &GhostdagIndexV3,
+    mut parents: Vec<BlockId>,
+    timestamp_ns: u64,
+) -> BlockHeaderV3 {
     parents.sort_unstable();
     let template = index.template(&parents, timestamp_ns).unwrap();
     BlockHeaderV3 {
