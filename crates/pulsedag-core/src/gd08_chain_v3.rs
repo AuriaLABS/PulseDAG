@@ -82,7 +82,9 @@ pub struct Gd08ChainV3<'a> {
 }
 
 mod checkpoint;
-pub use checkpoint::{check_stored_body_v3, gd08_manifest_digest_v3, Gd08CheckpointV3, Gd08CutV3};
+pub use checkpoint::{
+    check_stored_body_v3, gd08_manifest_digest_v3, Gd08CheckpointV3, Gd08CutV3, ProvenanceStoreV3,
+};
 
 impl<'a> Gd08ChainV3<'a> {
     pub fn new(

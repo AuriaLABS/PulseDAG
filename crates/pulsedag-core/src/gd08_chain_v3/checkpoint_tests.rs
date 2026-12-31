@@ -16,7 +16,8 @@ use crate::{
 
 /// Rows in memory. It counts how often it was asked and what it knew.
 #[derive(Debug, Default)]
-struct Rows(Mutex<(BTreeMap<Vec<u8>, Vec<u8>>, usize)>);
+struct Rows(Mutex<Counted>);
+type Counted = (BTreeMap<Vec<u8>, Vec<u8>>, usize);
 
 impl Rows {
     fn add(&self, rows: StoredRowsV3) {
@@ -263,8 +264,9 @@ fn a_changed_checkpoint_has_another_digest_or_is_refused() {
 /// from a spend that names nothing.
 #[test]
 fn a_damaged_store_is_an_error_and_not_an_invalid_block() {
+    type Change = fn(Vec<u8>) -> Result<Option<Vec<u8>>, String>;
     #[derive(Debug)]
-    struct Broken(Arc<Rows>, fn(Vec<u8>) -> Result<Option<Vec<u8>>, String>);
+    struct Broken(Arc<Rows>, Change);
     impl ProvenanceStoreV3 for Broken {
         fn row(&self, key: &[u8]) -> Result<Option<Vec<u8>>, String> {
             self.0.row(key)?.map_or(Ok(None), self.1)
@@ -318,7 +320,7 @@ fn a_damaged_store_is_an_error_and_not_an_invalid_block() {
     };
     assert!(matches!(with(|row| Ok(Some(row))), (Ok(()), true)));
     for change in [
-        (|_| Err("unreadable".into())) as fn(Vec<u8>) -> _,
+        (|_| Err("unreadable".into())) as Change,
         |mut row| {
             row[0] ^= 1;
             Ok(Some(row))

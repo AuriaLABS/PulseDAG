@@ -17,9 +17,8 @@
 
 use std::collections::BTreeSet;
 
-use pulsedag_core::{
-    gd08_chain_v3::{gd08_manifest_digest_v3, Gd08CheckpointV3, Gd08CutV3},
-    spend_authorization_v3::ProvenanceStoreV3,
+use pulsedag_core::gd08_chain_v3::{
+    gd08_manifest_digest_v3, Gd08CheckpointV3, Gd08CutV3, ProvenanceStoreV3,
 };
 use serde::{Deserialize, Serialize};
 

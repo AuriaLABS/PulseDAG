@@ -29,10 +29,12 @@ use crate::{
     ghostdag_index_v3::{CutBlockV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3, MERGE_DEPTH_V3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
     pow_v3::pulsehash_cpu_study::CpuProfile,
-    spend_authorization_v3::{ProvenanceStoreV3, StoredRowsV3},
+    spend_authorization_v3::StoredRowsV3,
     tx_v3::ChainBindingV3,
     types::BlockId,
 };
+
+pub use crate::spend_authorization_v3::ProvenanceStoreV3;
 
 const DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint:v2";
 
