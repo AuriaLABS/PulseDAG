@@ -36,7 +36,7 @@ PATHS = {
     "telemetry": source(
         "accelerator_scheduler", "accelerator_telemetry", "bin/pulsedag-accelerator-telemetry-probe"
     ),
-    "opencl-discovery": source("lib", "main", "opencl_driver_launch"),
+    "opencl-discovery": source("lib", "main", "tests", "opencl_driver_launch"),
     "opencl-vectors": WORKSPACE | {MINER + "opencl/", VECTORS},
     "opencl-devices": source("lib", "opencl_backend"),
     "opencl-runtime": WORKSPACE
@@ -57,8 +57,8 @@ PATHS = {
     | {MANIFEST, MINER + "opencl/", MINER + "tests/protocol_nonce_target_boundaries.rs"},
     "opencl-recovery": source("lib", "opencl_backend", "accelerator_scheduler"),
     "cuda-wiring": {MANIFEST}
-    | source("main", "cuda_backend", "cuda_driver_launch", "protocol_backend", "protocol_pow"),
-    "cuda-devices": source("main", "cuda_backend", "accelerator_scheduler", "protocol_backend"),
+    | source("main", "tests", "cuda_backend", "cuda_driver_launch", "protocol_backend", "protocol_pow"),
+    "cuda-devices": source("main", "tests", "cuda_backend", "accelerator_scheduler", "protocol_backend"),
     "watchdog": DRIVER_TEST
     | source(
         "cuda_driver_launch",
@@ -66,6 +66,7 @@ PATHS = {
         "opencl_backend",
         "cuda_backend",
         "main",
+        "tests",
         "heterogeneous_backend",
     )
     | {"docs/task38-cuda-watchdog-phase22-scope.md"},
@@ -73,9 +74,10 @@ PATHS = {
         "cuda_backend", "cuda_driver_launch", "accelerator_scheduler", "heterogeneous_backend"
     ),
     "partition": {MINER},
-    "loopback": source("main", "accelerator_reconnect", "accelerator_scheduler") | {MANIFEST, "Cargo.lock"},
+    "loopback": source("main", "tests", "accelerator_reconnect", "accelerator_scheduler") | {MANIFEST, "Cargo.lock"},
     "mixed": source(
         "main",
+        "tests",
         "cuda_backend",
         "heterogeneous_backend",
         "lib",
@@ -136,6 +138,7 @@ PATHS = {
     | {MANIFEST}
     | source(
         "main",
+        "tests",
         "lib",
         "accelerator_reconnect",
         "accelerator_scheduler",

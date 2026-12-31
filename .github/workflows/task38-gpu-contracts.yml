@@ -809,16 +809,17 @@ jobs:
       - name: Audit Phase 17 claim boundary
         run: |
           set -euo pipefail
-          grep -q 'POST /mining/template ' apps/pulsedag-miner/src/main.rs
-          grep -q 'TemplateLoopbackStep::Disconnect' apps/pulsedag-miner/src/main.rs
-          grep -q 'TemplateLoopbackStep::HttpStatus(503)' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::Reconnect' apps/pulsedag-miner/src/main.rs
-          grep -q 'AcceleratorControlTransition::JobRefresh' apps/pulsedag-miner/src/main.rs
-          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/main.rs; then
+          # Unit tests live in tests.rs (moved out of main.rs).
+          grep -q 'POST /mining/template ' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs
+          grep -q 'TemplateLoopbackStep::Disconnect' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs
+          grep -q 'TemplateLoopbackStep::HttpStatus(503)' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs
+          grep -q 'AcceleratorControlTransition::Reconnect' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs
+          grep -q 'AcceleratorControlTransition::JobRefresh' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs
+          if grep -q 'GPU_MINING_NVIDIA_PASS=true' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs; then
             echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
             exit 1
           fi
-          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/main.rs; then
+          if grep -q 'GPU_MINING_AMD_PASS=true' apps/pulsedag-miner/src/main.rs apps/pulsedag-miner/src/tests.rs; then
             echo "::error::Task38 forbidden implementation or unverified GPU success marker detected" >&2
             exit 1
           fi

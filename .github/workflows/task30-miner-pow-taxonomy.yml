@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - apps/pulsedag-miner/src/main.rs
+      - apps/pulsedag-miner/src/tests.rs
       - scripts/lib/patch_task30_v24_runtime_compat.py
       - scripts/lib/test_task30_miner_no_pow_taxonomy.py
       - .github/workflows/task30-miner-pow-taxonomy.yml
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - apps/pulsedag-miner/src/main.rs
+      - apps/pulsedag-miner/src/tests.rs
       - scripts/lib/patch_task30_v24_runtime_compat.py
       - scripts/lib/test_task30_miner_no_pow_taxonomy.py
       - .github/workflows/task30-miner-pow-taxonomy.yml
