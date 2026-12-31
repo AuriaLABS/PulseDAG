@@ -87,3 +87,5 @@ values are usable: a partition of up to about four hours still heals.
 ## Reproduce
 
 `cargo test --release -p pulsedag-core --lib --features pulsehash-study cadence_table -- --ignored --nocapture`
+
+It prints the three tables in the order of this document and takes about 10 minutes on two cores.
