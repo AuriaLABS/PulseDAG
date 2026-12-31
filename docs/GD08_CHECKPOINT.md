@@ -9,7 +9,7 @@ start there instead. No consensus rule changes.
 ## What a checkpoint holds
 
 - The monetary state at the finality point P: spendable outputs, pending rewards, totals
-  and the provenance that authorizes spends.
+  and a digest of the provenance that authorizes spends. Its rows are stored apart, see below.
 - The blocks beside P that a later block may still merge, with their derived values.
 - Below P: the last K+2 selected ancestors, their blues and all descendants of these below
   P, for the anticone limits of GD-05; and 20 selected ancestors for the difficulty.
@@ -25,7 +25,21 @@ same digest, also in a node that has already forgotten.
 The header of P commits to the spendable outputs only. Nothing in the chain commits to the
 pending rewards, the provenance or the derived values of old blocks. A change that swaps the owner
 of a pending reward passes every local check and shows only when that reward matures.
-The digest covers everything, so it is what has to be authenticated.
+The digest covers everything, so it is what has to be authenticated. For the provenance it
+covers a running digest of all changes in canonical order, not the stored rows.
+
+## Provenance on disk
+
+Provenance names every output and transaction there ever was, because a block that spends a
+long-gone output is valid and the spend is skipped. Only the rows above P stay in memory.
+Each checkpoint adds the rows since the last one to the journal, in the same batch.
+A row in memory replaces the stored one. No rule changes.
+
+- Each stored row has a checksum that is checked when it is read. A damaged or unreadable
+  row closes the writer. It never makes a block invalid.
+- **Opening does not check that all rows are there.** That would cost time with the age of
+  the history. A row that disappeared without an error of the database would make this node
+  refuse a valid block that spends it. `--gd08-verify` compares every row.
 
 ## In a node
 
@@ -60,30 +74,22 @@ itself if the digests agree. A new node still needs a signed one, or replays eve
   and a new node took the whole history from the two others. The node that was cut off kept
   one side block that the others refuse, as before.
 
-In memory. Release build, one selected chain, easy proofs and few spends:
+Release build, one chain without spends or merges, disk writes not synced, single runs.
+Provenance in the checkpoint, as in the first version, against provenance on disk:
 
-| Blocks | Make | Size as JSON | Resume, with 28,800 blocks checked again |
-| ---: | ---: | ---: | ---: |
-| 40,000 | 0.7 s | 6 MB | 0.9 s |
-| 70,000 | 1.6 s | 23 MB | 1.9 s |
-| 100,000 | 1.2 s | 40 MB | 1.5 s |
+| Blocks | Checkpoint | Node stops for | Open | Memory in use |
+| ---: | ---: | ---: | ---: | ---: |
+| 60,000 | 18 → 7 MB | 3.0 → 2.8 s | 1.8 → 2.0 s | 446 → 468 MB |
+| 90,000 | 36 → 14 MB | 3.2 → 3.0 s | 2.3 → 2.2 s | 585 → 490 MB |
 
-In the journal, without spends:
-
-| Blocks | Node stops for | Open from checkpoint | Full replay |
-| ---: | ---: | ---: | ---: |
-| 30,000 | 1.7 s | 1.1 s | 2.3 s |
-| 60,000 | 2.5 s | 1.5 s | 5.5 s |
-| 90,000 | 3.0 s | 2.0 s | 6.8 s |
-
-Both grow with the provenance, which is written in full each time.
+The 28,800 blocks above P dominate the times. What still grows are the spendable outputs,
+here one for each block because nobody spends, and the list of accepted IDs. A full replay of
+90,000 blocks took 6.8 s.
 
 ## Open
 
-1. **Provenance grows for ever.** It names every output and transaction there ever was,
-   because a block that spends a long-gone output is valid today and the spend is skipped.
-   On 31 December 2026 the owner declined a rule that would make such a block invalid after
-   28,800 positions. Provenance is therefore kept in full, in memory and in each checkpoint.
-   It could move to an index on disk without a change of rules.
-2. A signer for the checkpoint of a new node, and a way to serve it.
+1. The spendable outputs and the accepted IDs are still kept in memory. The outputs are
+   also written in full with each checkpoint.
+2. A signer for the checkpoint of a new node, and a way to serve it. The new node also needs
+   the provenance rows, in an order in which it can check them against the digest.
 3. Deleting old bodies. Somebody must still serve them to new nodes.

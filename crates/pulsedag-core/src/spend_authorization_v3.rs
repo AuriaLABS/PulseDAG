@@ -21,7 +21,10 @@
 //!
 //! No runtime, RPC, P2P or startup path calls this module yet.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
     block_envelope_v3::{
@@ -34,6 +37,10 @@ use crate::{
     types::{OutPoint, Transaction, Utxo},
     undo_map_v3::{UndoMap, UndoRows},
 };
+
+mod rows;
+use rows::Table;
+pub use rows::{ProvenanceStoreV3, StoredRowsV3};
 
 fn reject(reason: impl Into<String>) -> PulseError {
     PulseError::InvalidTransaction(format!("native v3 spend authorization: {}", reason.into()))
@@ -249,27 +256,20 @@ pub struct SpendPositionV3<'p> {
 #[derive(Debug, Clone)]
 pub struct SpendProvenanceV3<'a> {
     binding: &'a ChainBindingV3,
+    /// Rows that are not in memory. Without it, memory has them all.
+    store: Option<Arc<dyn ProvenanceStoreV3>>,
     records: UndoMap<OutPoint, Utxo>,
     /// Claims that earn nothing in this order. Amount zero: identity and owner only.
     unpaid_claims: UndoMap<OutPoint, Utxo>,
     opening_txids: BTreeSet<String>,
     /// Blocks carrying each spend seen so far.
     occurrences: UndoMap<String, Vec<String>>,
-    /// Spends that this order carries but has not settled. A descendant may carry them
-    /// again; every other identity of its past is used up.
-    unsettled: UndoMap<String, ()>,
-}
-
-#[cfg(any(test, feature = "pulsehash-study"))]
-/// A complete provenance as plain rows, sorted by key.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProvenanceRowsV3 {
-    records: Vec<Utxo>,
-    unpaid_claims: Vec<Utxo>,
-    opening_txids: Vec<String>,
-    occurrences: Vec<(String, Vec<String>)>,
-    unsettled: Vec<String>,
+    /// Spends that this order carried without settling them, and whether that is still
+    /// so. A descendant may carry them again until they settle; every other identity of
+    /// its past is used up.
+    unsettled: UndoMap<String, bool>,
+    /// Commits to every change of a row so far.
+    digest: [u8; 32],
 }
 
 /// What a part of an order changed in a provenance.
@@ -278,7 +278,57 @@ pub(crate) struct ProvenanceUndoV3 {
     records: UndoRows<OutPoint, Utxo>,
     unpaid_claims: UndoRows<OutPoint, Utxo>,
     occurrences: UndoRows<String, Vec<String>>,
-    unsettled: UndoRows<String, ()>,
+    unsettled: UndoRows<String, bool>,
+    digest: [u8; 32],
+}
+
+/// Input records under which a merged spend conserves value, or `None` when this
+/// order's records do, or when no reward is involved and they must. Only reward
+/// amounts are replaced; the signed message does not cover them.
+fn other_view(
+    tx: &Transaction,
+    known: &BTreeMap<OutPoint, Utxo>,
+    unpaid: &BTreeMap<OutPoint, Utxo>,
+) -> Result<Option<BTreeMap<OutPoint, Utxo>>, PulseError> {
+    let overflow = || reject("amount overflow");
+    let mut needed = tx.fee;
+    for output in &tx.outputs {
+        needed = needed.checked_add(output.amount).ok_or_else(overflow)?;
+    }
+    let (mut view, mut rewards) = (BTreeMap::new(), Vec::new());
+    let (mut here, mut ordinary) = (Some(0_u64), 0_u64);
+    for input in &tx.inputs {
+        let outpoint = &input.previous_output;
+        let paid = known.get(outpoint);
+        let coin = paid
+            .or_else(|| unpaid.get(outpoint))
+            .ok_or_else(|| reject("unknown input provenance"))?;
+        here = here
+            .filter(|_| paid.is_some())
+            .and_then(|sum| sum.checked_add(coin.amount));
+        if coin.coinbase {
+            rewards.push(outpoint);
+        } else {
+            ordinary = ordinary.checked_add(coin.amount).ok_or_else(overflow)?;
+        }
+        view.insert(outpoint.clone(), coin.clone());
+    }
+    if rewards.is_empty() || here == Some(needed) {
+        return Ok(None);
+    }
+    // Every reward was worth at least one atom where this spend was accepted.
+    let mut rest = needed
+        .checked_sub(ordinary)
+        .filter(|rest| *rest >= rewards.len() as u64)
+        .ok_or_else(|| reject("input/output/fee mismatch"))?;
+    for (left, outpoint) in rewards.into_iter().enumerate().rev() {
+        let amount = if left == 0 { rest } else { 1 };
+        rest -= amount;
+        if let Some(coin) = view.get_mut(outpoint) {
+            coin.amount = amount;
+        }
+    }
+    Ok(Some(view))
 }
 
 impl<'a> SpendProvenanceV3<'a> {
@@ -296,51 +346,143 @@ impl<'a> SpendProvenanceV3<'a> {
         }
         Ok(Self {
             binding,
+            store: None,
             records: UndoMap::new(opening),
             unpaid_claims: UndoMap::new(BTreeMap::new()),
             opening_txids,
             occurrences: UndoMap::new(BTreeMap::new()),
             unsettled: UndoMap::new(BTreeMap::new()),
+            digest: [0; 32],
         })
     }
 
+    /// Continue where a provenance with this digest gave out its last rows. The caller
+    /// must have authenticated the digest, and `store` must have every row.
     #[cfg(any(test, feature = "pulsehash-study"))]
-    /// Every row, to continue elsewhere with [`Self::from_rows`].
-    pub(crate) fn rows(&self) -> ProvenanceRowsV3 {
-        ProvenanceRowsV3 {
-            records: self.records.values().cloned().collect(),
-            unpaid_claims: self.unpaid_claims.values().cloned().collect(),
-            opening_txids: self.opening_txids.iter().cloned().collect(),
-            occurrences: (*self.occurrences).clone().into_iter().collect(),
-            unsettled: self.unsettled.keys().cloned().collect(),
-        }
+    pub(crate) fn from_store(
+        binding: &'a ChainBindingV3,
+        store: Arc<dyn ProvenanceStoreV3>,
+        digest: &str,
+    ) -> Result<Self, PulseError> {
+        let mut empty = Self::new(binding, BTreeMap::new())?;
+        empty.store = Some(store);
+        empty.digest = rows::parse_digest(digest)?;
+        Ok(empty)
     }
 
     #[cfg(any(test, feature = "pulsehash-study"))]
-    /// `rows` must already be authenticated by the caller.
-    pub(crate) fn from_rows(binding: &'a ChainBindingV3, rows: ProvenanceRowsV3) -> Self {
-        let by_outpoint = |coins: Vec<Utxo>| {
-            let rows = coins.into_iter().map(|coin| (coin.outpoint.clone(), coin));
-            UndoMap::new(rows.collect())
+    pub(crate) fn digest(&self) -> String {
+        hex::encode(self.digest)
+    }
+
+    /// Every row in memory. Added to the store they replace what it has by the same key.
+    /// There must be no opening view: a store does not know it.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn rows(&self) -> StoredRowsV3 {
+        let mut all = BTreeMap::new();
+        self.encode(self.records.keys(), Table::Record, &mut all);
+        self.encode(self.unpaid_claims.keys(), Table::UnpaidClaim, &mut all);
+        self.encode_ids(self.occurrences.keys(), Table::Carriers, &mut all);
+        self.encode_ids(self.unsettled.keys(), Table::Unsettled, &mut all);
+        all.into_iter().collect()
+    }
+
+    fn encode<'k>(
+        &self,
+        outpoints: impl Iterator<Item = &'k OutPoint>,
+        table: Table,
+        out: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+    ) {
+        let map = match table {
+            Table::UnpaidClaim => &self.unpaid_claims,
+            _ => &self.records,
         };
-        Self {
-            binding,
-            records: by_outpoint(rows.records),
-            unpaid_claims: by_outpoint(rows.unpaid_claims),
-            opening_txids: rows.opening_txids.into_iter().collect(),
-            occurrences: UndoMap::new(rows.occurrences.into_iter().collect()),
-            unsettled: UndoMap::new(rows.unsettled.into_iter().map(|txid| (txid, ())).collect()),
+        for outpoint in outpoints {
+            if let Some(coin) = map.get(outpoint) {
+                let key = rows::coin_key(table, outpoint);
+                let value = rows::encode(&key, coin);
+                out.insert(key, value);
+            }
         }
     }
 
-    /// The changes since the last call.
+    fn encode_ids<'k>(
+        &self,
+        ids: impl Iterator<Item = &'k String>,
+        table: Table,
+        out: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+    ) {
+        for id in ids {
+            let key = rows::id_key(table, id);
+            let value = match table {
+                Table::Unsettled => self.unsettled.get(id).map(|row| rows::encode(&key, row)),
+                _ => self.occurrences.get(id).map(|row| rows::encode(&key, row)),
+            };
+            if let Some(value) = value {
+                out.insert(key, value);
+            }
+        }
+    }
+
+    fn coin(&self, table: Table, outpoint: &OutPoint) -> Result<Option<Utxo>, PulseError> {
+        let map = match table {
+            Table::UnpaidClaim => &self.unpaid_claims,
+            _ => &self.records,
+        };
+        match (map.get(outpoint), &self.store) {
+            (Some(coin), _) => Ok(Some(coin.clone())),
+            (None, None) => Ok(None),
+            (None, Some(store)) => rows::load(
+                store.as_ref(),
+                &rows::coin_key(table, outpoint),
+                Some(outpoint),
+            ),
+        }
+    }
+
+    /// The blocks that carry a spend or claim.
+    fn carriers(&self, txid: &str) -> Result<Vec<String>, PulseError> {
+        match (self.occurrences.get(txid), &self.store) {
+            (Some(blocks), _) => Ok(blocks.clone()),
+            (None, None) => Ok(Vec::new()),
+            (None, Some(store)) => {
+                let key = rows::id_key(Table::Carriers, txid);
+                Ok(rows::load(store.as_ref(), &key, None)?.unwrap_or_default())
+            }
+        }
+    }
+
+    fn is_unsettled(&self, txid: &str) -> Result<bool, PulseError> {
+        match (self.unsettled.get(txid), &self.store) {
+            (Some(unsettled), _) => Ok(*unsettled),
+            (None, None) => Ok(false),
+            (None, Some(store)) => {
+                let key = rows::id_key(Table::Unsettled, txid);
+                Ok(rows::load(store.as_ref(), &key, None)?.unwrap_or(false))
+            }
+        }
+    }
+
+    /// The changes since the last call. They go into the digest.
     pub(crate) fn take_undo(&mut self) -> ProvenanceUndoV3 {
-        ProvenanceUndoV3 {
+        let undo = ProvenanceUndoV3 {
             records: self.records.take(),
             unpaid_claims: self.unpaid_claims.take(),
             occurrences: self.occurrences.take(),
             unsettled: self.unsettled.take(),
-        }
+            digest: self.digest,
+        };
+        let mut all = BTreeMap::new();
+        let coins = undo.records.iter().map(|(coin, _)| coin);
+        self.encode(coins, Table::Record, &mut all);
+        let coins = undo.unpaid_claims.iter().map(|(coin, _)| coin);
+        self.encode(coins, Table::UnpaidClaim, &mut all);
+        let ids = undo.occurrences.iter().map(|(id, _)| id);
+        self.encode_ids(ids, Table::Carriers, &mut all);
+        let ids = undo.unsettled.iter().map(|(id, _)| id);
+        self.encode_ids(ids, Table::Unsettled, &mut all);
+        self.digest = rows::extend_digest(self.digest, &all.into_iter().collect());
+        undo
     }
 
     /// Undo the newest changes. The result does them again in the same way.
@@ -350,48 +492,48 @@ impl<'a> SpendProvenanceV3<'a> {
             unpaid_claims: self.unpaid_claims.swap(undo.unpaid_claims),
             occurrences: self.occurrences.swap(undo.occurrences),
             unsettled: self.unsettled.swap(undo.unsettled),
+            digest: std::mem::replace(&mut self.digest, undo.digest),
         }
     }
 
     /// Whether `txid` is in the opening view, the past of `at`, or earlier in its body.
-    fn visible(&self, txid: &str, at: SpendPositionV3<'_>) -> bool {
-        self.opening_txids.contains(txid)
-            || self.occurrences.get(txid).is_some_and(|blocks| {
-                blocks
-                    .iter()
-                    .any(|block| block == at.block || (at.in_past)(block))
-            })
+    fn visible(&self, txid: &str, at: SpendPositionV3<'_>) -> Result<bool, PulseError> {
+        Ok(self.opening_txids.contains(txid)
+            || self
+                .carriers(txid)?
+                .iter()
+                .any(|block| block == at.block || (at.in_past)(block)))
     }
 
     /// Whether a block at `at` may not carry `txid` because its past already settled it.
     /// A merged block answered that in its own view, where other spends may have settled.
-    fn used_up(&self, txid: &str, at: SpendPositionV3<'_>, merged: bool) -> bool {
-        let in_body = || {
-            self.occurrences
-                .get(txid)
-                .is_some_and(|blocks| blocks.iter().any(|block| block == at.block))
-        };
-        self.opening_txids.contains(txid)
-            || in_body()
-            || !merged && !self.unsettled.contains_key(txid) && self.visible(txid, at)
+    fn used_up(
+        &self,
+        txid: &str,
+        at: SpendPositionV3<'_>,
+        merged: bool,
+    ) -> Result<bool, PulseError> {
+        Ok(self.opening_txids.contains(txid)
+            || self.carriers(txid)?.iter().any(|block| block == at.block)
+            || !merged && self.visible(txid, at)? && !self.is_unsettled(txid)?)
     }
 
     /// The accounting of this order settled an authorized spend.
-    pub(crate) fn record_settled(&mut self, txid: &str) {
-        self.unsettled.remove(&txid.to_owned());
+    pub(crate) fn record_settled(&mut self, txid: &str) -> Result<(), PulseError> {
+        if self.is_unsettled(txid)? {
+            self.unsettled.insert(txid.to_owned(), false);
+        }
+        Ok(())
     }
 
     /// The accounting of this order skipped an authorized spend. Without this call it
     /// counts as settled, which refuses every later repetition.
-    pub(crate) fn record_skipped(&mut self, txid: &str) {
+    pub(crate) fn record_skipped(&mut self, txid: &str) -> Result<(), PulseError> {
         // A skipped repetition says nothing about the occurrences before it.
-        if self
-            .occurrences
-            .get(txid)
-            .is_some_and(|blocks| blocks.len() == 1)
-        {
-            self.unsettled.insert(txid.to_owned(), ());
+        if self.carriers(txid)?.len() == 1 {
+            self.unsettled.insert(txid.to_owned(), true);
         }
+        Ok(())
     }
 
     /// Authorize the next spend of the order and record its outputs. On error the
@@ -416,81 +558,46 @@ impl<'a> SpendProvenanceV3<'a> {
     where
         'a: 't,
     {
-        if self.used_up(&tx.txid, at, merged) {
+        if self.used_up(&tx.txid, at, merged)? {
             return Err(reject("duplicate transaction identity"));
         }
-        if tx.inputs.iter().any(|input| {
+        // The inputs as this order knows them. A claim that earns nothing here is known
+        // to merged blocks only.
+        let (mut known, mut unpaid) = (BTreeMap::new(), BTreeMap::new());
+        for input in &tx.inputs {
             let outpoint = &input.previous_output;
-            !(self.records.contains_key(outpoint)
-                || merged && self.unpaid_claims.contains_key(outpoint))
-                || !self.visible(&input.previous_output.txid, at)
-        }) {
-            return Err(reject("unknown input provenance"));
+            if !self.visible(&outpoint.txid, at)? {
+                return Err(reject("unknown input provenance"));
+            }
+            if let Some(coin) = self.coin(Table::Record, outpoint)? {
+                known.insert(outpoint.clone(), coin);
+                continue;
+            }
+            match self.coin(Table::UnpaidClaim, outpoint)? {
+                Some(claim) if merged => unpaid.insert(outpoint.clone(), claim),
+                _ => return Err(reject("unknown input provenance")),
+            };
         }
         // A repeated txid is verified again: its witness may differ.
-        let other_view = if merged { self.other_view(tx)? } else { None };
-        let mut authorized = authorize_spend_v3(
-            tx,
-            self.binding,
-            other_view.as_ref().unwrap_or(&self.records),
-        )?;
+        let other_view = if merged {
+            other_view(tx, &known, &unpaid)?
+        } else {
+            None
+        };
+        let mut authorized =
+            authorize_spend_v3(tx, self.binding, other_view.as_ref().unwrap_or(&known))?;
         authorized.other_view = other_view.is_some();
         // The txid was recomputed above and commits to every output, so a repeated
         // occurrence can only describe the records that are already here.
-        for coin in authorized.created(at.height)? {
-            if !self.records.contains_key(&coin.outpoint) {
+        let mut blocks = self.carriers(&tx.txid)?;
+        if blocks.is_empty() {
+            for coin in authorized.created(at.height)? {
                 self.records.insert(coin.outpoint.clone(), coin);
             }
         }
-        let mut blocks = self.occurrences.get(&tx.txid).cloned().unwrap_or_default();
         blocks.push(at.block.to_owned());
         self.occurrences.insert(tx.txid.clone(), blocks);
         Ok(authorized)
-    }
-
-    /// Input records under which a merged spend conserves value, or `None` when this
-    /// order's records do, or when no reward is involved and they must. Only reward
-    /// amounts are replaced; the signed message does not cover them.
-    fn other_view(&self, tx: &Transaction) -> Result<Option<BTreeMap<OutPoint, Utxo>>, PulseError> {
-        let overflow = || reject("amount overflow");
-        let mut needed = tx.fee;
-        for output in &tx.outputs {
-            needed = needed.checked_add(output.amount).ok_or_else(overflow)?;
-        }
-        let (mut view, mut rewards) = (BTreeMap::new(), Vec::new());
-        let (mut here, mut ordinary) = (Some(0_u64), 0_u64);
-        for input in &tx.inputs {
-            let outpoint = &input.previous_output;
-            let paid = self.records.get(outpoint);
-            let coin = paid
-                .or_else(|| self.unpaid_claims.get(outpoint))
-                .ok_or_else(|| reject("unknown input provenance"))?;
-            here = here
-                .filter(|_| paid.is_some())
-                .and_then(|sum| sum.checked_add(coin.amount));
-            if coin.coinbase {
-                rewards.push(outpoint);
-            } else {
-                ordinary = ordinary.checked_add(coin.amount).ok_or_else(overflow)?;
-            }
-            view.insert(outpoint.clone(), coin.clone());
-        }
-        if rewards.is_empty() || here == Some(needed) {
-            return Ok(None);
-        }
-        // Every reward was worth at least one atom where this spend was accepted.
-        let mut rest = needed
-            .checked_sub(ordinary)
-            .filter(|rest| *rest >= rewards.len() as u64)
-            .ok_or_else(|| reject("input/output/fee mismatch"))?;
-        for (left, outpoint) in rewards.into_iter().enumerate().rev() {
-            let amount = if left == 0 { rest } else { 1 };
-            rest -= amount;
-            if let Some(coin) = view.get_mut(outpoint) {
-                coin.amount = amount;
-            }
-        }
-        Ok(Some(view))
     }
 
     /// Authorize a complete body. Structure, budgets and the witness commitment are
@@ -574,7 +681,7 @@ impl<'a> SpendProvenanceV3<'a> {
     /// into the live set, spending it is an unavailable input.
     pub(crate) fn record_reward(&mut self, coin: &Utxo, block: &str) -> Result<(), PulseError> {
         let txid = &coin.outpoint.txid;
-        if self.opening_txids.contains(txid) || self.occurrences.contains_key(txid) {
+        if self.opening_txids.contains(txid) || !self.carriers(txid)?.is_empty() {
             return Err(reject("reward identity reused"));
         }
         let known = if coin.amount == 0 {

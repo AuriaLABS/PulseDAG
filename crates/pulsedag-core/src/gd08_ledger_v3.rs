@@ -19,15 +19,19 @@
 //! - [`Gd08LedgerV3::require_state_root`] on each block evaluated as a tip;
 //! - persistence, generations and the writer lock (rule 6).
 //!
-//! Authorization provenance keeps every output ever created. That is correct but not
-//! bounded, so an authenticated index or pruning rule is required before long runs.
+//! Authorization provenance keeps every output ever created. A checkpoint moves its older
+//! rows out of memory.
 //!
 //! No storage, runtime, RPC, P2P or startup path calls this module yet.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "pulsehash-study"))]
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(test, feature = "pulsehash-study"))]
+use crate::spend_authorization_v3::{ProvenanceStoreV3, StoredRowsV3};
 use crate::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
     errors::PulseError,
@@ -150,7 +154,8 @@ pub(crate) struct Gd08LedgerRowsV3 {
     pending: Vec<(u64, Utxo)>,
     placed: Vec<BlockId>,
     totals: Gd08TotalsV3,
-    provenance: crate::spend_authorization_v3::ProvenanceRowsV3,
+    /// Digest of the provenance. Its rows are given out apart.
+    provenance: String,
 }
 
 impl<'a> Gd08LedgerV3<'a> {
@@ -203,8 +208,26 @@ impl<'a> Gd08LedgerV3<'a> {
                 .cloned()
                 .collect(),
             totals: self.totals,
-            provenance: self.provenance.rows(),
+            provenance: self.provenance.digest(),
         }
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// The provenance rows that no store has yet.
+    pub(crate) fn provenance_rows(&self) -> StoredRowsV3 {
+        self.provenance.rows()
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// Read the present rows of the provenance from `store` from now on, which must have
+    /// all of them.
+    pub(crate) fn store_provenance(
+        &mut self,
+        store: Arc<dyn ProvenanceStoreV3>,
+    ) -> Result<(), PulseError> {
+        let digest = self.provenance.digest();
+        self.provenance = SpendProvenanceV3::from_store(self.binding, store, &digest)?;
+        Ok(())
     }
 
     #[cfg(any(test, feature = "pulsehash-study"))]
@@ -215,6 +238,7 @@ impl<'a> Gd08LedgerV3<'a> {
         cadence: &'a [MonetaryCadenceSegment],
         rows: Gd08LedgerRowsV3,
         tip: &BlockHeaderV3,
+        store: Arc<dyn ProvenanceStoreV3>,
     ) -> Result<Self, PulseError> {
         let reserved = rows
             .pending
@@ -226,7 +250,7 @@ impl<'a> Gd08LedgerV3<'a> {
         let ledger = Self {
             binding,
             cadence,
-            provenance: SpendProvenanceV3::from_rows(binding, rows.provenance),
+            provenance: SpendProvenanceV3::from_store(binding, store, &rows.provenance)?,
             tree: rows.live.iter().collect(),
             live: UndoMap::new(
                 rows.live
@@ -397,7 +421,7 @@ impl<'a> Gd08LedgerV3<'a> {
         for spend in body.spends() {
             let txid = spend.transaction().txid.clone();
             if !eligible {
-                self.provenance.record_skipped(&txid);
+                self.provenance.record_skipped(&txid)?;
                 position.skipped.push((txid, Gd08SkipV3::RedPolicy));
                 continue;
             }
@@ -410,12 +434,12 @@ impl<'a> Gd08LedgerV3<'a> {
             let live = self.live.changing(inputs.chain(outputs));
             match spend.apply(live, envelope.header.height)? {
                 SpendApplicationV3::UnavailableInput => {
-                    self.provenance.record_skipped(&txid);
+                    self.provenance.record_skipped(&txid)?;
                     position.skipped.push((txid, Gd08SkipV3::UnavailableInput));
                 }
                 SpendApplicationV3::Applied { fee } => {
                     position.fees = add(position.fees, fee)?;
-                    self.provenance.record_settled(&txid);
+                    self.provenance.record_settled(&txid)?;
                     position.accepted.push(txid);
                 }
             }

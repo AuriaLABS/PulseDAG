@@ -61,7 +61,7 @@ jobs:
           # Its pending spends have one consumer too: the feature-gated mining work.
           test "$(git grep -l gd08_mempool_v3 -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-core/')" = "crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs"
           # No runtime consumer of the authority until the GD-08 writer is approved.
-          test "$(git grep -l spend_authorization_v3 -- '*.rs' ':!crates/pulsedag-core/src/spend_authorization_v3*' | paste -sd' ')" = "crates/pulsedag-core/src/gd08_chain_v3/checkpoint_tests.rs crates/pulsedag-core/src/gd08_chain_v3/tests.rs crates/pulsedag-core/src/gd08_ledger_v3.rs crates/pulsedag-core/src/gd08_ledger_v3/tests.rs crates/pulsedag-core/src/gd08_mempool_v3/tests.rs crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/lib.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-wallet/tests/gd08_wallet.rs"
+          test "$(git grep -l spend_authorization_v3 -- '*.rs' ':!crates/pulsedag-core/src/spend_authorization_v3*' | paste -sd' ')" = "crates/pulsedag-core/src/gd08_chain_v3/checkpoint.rs crates/pulsedag-core/src/gd08_chain_v3/checkpoint_tests.rs crates/pulsedag-core/src/gd08_chain_v3/tests.rs crates/pulsedag-core/src/gd08_ledger_v3.rs crates/pulsedag-core/src/gd08_ledger_v3/tests.rs crates/pulsedag-core/src/gd08_mempool_v3/tests.rs crates/pulsedag-core/src/hybrid_mempool_v3.rs crates/pulsedag-core/src/lib.rs crates/pulsedag-core/src/native_gd08_hybrid_ordinary_trial_v3.rs crates/pulsedag-wallet/tests/gd08_wallet.rs"
       - name: Exact candidate regression
         run: |
           set -euo pipefail
@@ -89,7 +89,7 @@ jobs:
           cargo test --locked -p pulsedag-core --lib ghostdag_index_v3::cut_tests:: | tee /tmp/ghostdag-cut.log
           grep -Eq '^test result: ok\. 1 passed; 0 failed' /tmp/ghostdag-cut.log
           cargo test --locked -p pulsedag-core --lib gd08_chain_v3::checkpoint_tests:: | tee /tmp/gd08-checkpoint.log
-          grep -Eq '^test result: ok\. 2 passed; 0 failed' /tmp/gd08-checkpoint.log
+          grep -Eq '^test result: ok\. 3 passed; 0 failed' /tmp/gd08-checkpoint.log
           cargo test --locked -p pulsedag-core --lib gd08_mempool_v3::tests:: | tee /tmp/gd08-mempool.log
           grep -Fq 'test result: ok. 2 passed; 0 failed' /tmp/gd08-mempool.log
           cargo clippy --locked -p pulsedag-core --lib -- -D warnings
