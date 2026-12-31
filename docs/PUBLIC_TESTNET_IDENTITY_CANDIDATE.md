@@ -16,7 +16,7 @@
 | Effective chain ID | Derived lowercase 64-character SHA-256 value | Derive only after the algorithm digest, canonical consensus/config digest and dormant genesis recipe are final. Use the acyclic procedure in [POW_PULSEHASH_IDENTITY_STUDY.md](POW_PULSEHASH_IDENTITY_STUDY.md); never feed the final genesis hash into its own derivation. |
 | Signing domain | `pulsedag:v3:public-testnet:2027-candidate-01` | Proposed signature-separation label; matches the current draft gate's namespace. Freeze together with the effective chain ID and nonzero genesis hash; never reuse on mainnet. |
 | PulseHash spec digest | `70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783` | Exact matrix v1.1 digest recorded by #1809; bytes remain to be independently checked in the final build/manifest. |
-| D=8 work-rule digest | `bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c` | Rules that count blue blocks, adopted on 31 December 2026 in place of `aefa0aba…` from #1809 ([GD08_BLOCK_RATE.md](GD08_BLOCK_RATE.md)). The offline vectors below still use the former digest; bytes remain to be independently checked in the final build/manifest. |
+| D=8 work-rule digest | `bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c` | Rules that count blue blocks, adopted on 31 December 2026 in place of `aefa0aba…` from #1809 ([GD08_BLOCK_RATE.md](GD08_BLOCK_RATE.md)). Only the last offline vector below uses it; bytes remain to be independently checked in the final build/manifest. |
 | Block / proof | Native header v3; PulseHash matrix v1.1; Q64 work; D=8 | Profile approved for activation; exact runtime and per-identity binding are still pending. No KHeavyHash fallback. |
 | GHOSTDAG candidate | K=32; 1–8 distinct ascending direct parents; 128 headers in the bounded comparison, provisional merge set of 256 in the incremental index | Experimental candidate from the 18 December decision. K, graph/merge-set resource bounds and adversarial operating envelope still require final measurement and versioned freeze. |
 | Cadence / retarget | 500,000,000 ns target interval; D=8 selected-parent history, counting blue blocks | PulseHash retarget rules are pinned; final genesis timestamp and complete branch history rules must be included in the frozen config digest. |
@@ -104,6 +104,10 @@ The [integration test](../crates/pulsedag-core/tests/offline_genesis_1049/authen
 The test builds a single in-memory branch at the production cadence. The first reward must remain unavailable at score 7,200 and mature at 7,201. At 7,202 a spend must settle exactly once, with its fee and output accounted for. The test keeps the local transaction ID fixed while changing the signing chain, genesis or one signature component. Each such draft must fail without changing the selected state. Repeating the settled transaction must also fail.
 
 These deterministic test keys are public and have no authority. The rehearsal grants no startup permission and supplies no public network parameters, trusted key distribution, durable recovery or release approval.
+
+## Offline difficulty rule (31 December 2026)
+
+The [fifth vector](fixtures/offline_genesis_1049_blue.json) replaces the work-rule digest of the fourth by that of the [rules that count blue blocks](fixtures/pulsehash_v1_1_work_profile_d8_blue.txt), in the configuration, the chain preimage and the unsigned pin. Nothing else changes. The signed rehearsal still uses the third vector.
 
 ## CPU miner integration boundary
 

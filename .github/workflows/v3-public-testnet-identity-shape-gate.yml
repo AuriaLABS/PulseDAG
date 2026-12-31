@@ -11,6 +11,8 @@ on:
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
       - docs/fixtures/offline_genesis_1049_depth.json
+      - docs/fixtures/offline_genesis_1049_blue.json
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt
       - crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs
       - crates/pulsedag-core/src/hybrid_authorization.rs
       - crates/pulsedag-core/src/ml_dsa_65.rs
@@ -65,6 +67,8 @@ on:
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
       - docs/fixtures/offline_genesis_1049_depth.json
+      - docs/fixtures/offline_genesis_1049_blue.json
+      - docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt
       - crates/pulsedag-core/tests/offline_genesis_1049/authenticated.rs
       - crates/pulsedag-core/src/hybrid_authorization.rs
       - crates/pulsedag-core/src/ml_dsa_65.rs

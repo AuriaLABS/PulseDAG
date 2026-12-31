@@ -102,7 +102,8 @@ again an error that the window still remembers. Keep 20, or change the correctio
   `2f37698e…`. **Histories, keystores and pins of the study made before cannot be used.**
 - The older bounded studies (K=3 and the K=32 header boundary) keep the former rule, to which
   their identities commit. Without merges both rules agree.
-- The offline identity vectors of #1049 still commit to the former digest and need a new one.
+- The fifth offline identity vector of #1049, `offline_genesis_1049_blue.json`, commits to the
+  new digest. The four before it keep the former one.
 
 Not covered: sudden changes of hash rate, delays that differ between miners, several
 attackers, attacks on the network itself, and work spent on red blocks, which neither rule
