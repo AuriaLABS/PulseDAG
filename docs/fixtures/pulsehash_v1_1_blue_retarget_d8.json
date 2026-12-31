@@ -1,5 +1,5 @@
 {
- "kind": "proposed D=8 retarget over blue score, not in use",
+ "kind": "D=8 retarget over blue score",
  "generator": "scripts/pulsehash_d8_blue.py --generate",
  "work_rules_sha256": "bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c",
  "rows": [

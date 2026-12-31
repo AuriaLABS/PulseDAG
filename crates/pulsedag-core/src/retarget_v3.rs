@@ -498,7 +498,7 @@ mod tests {
             assert_eq!(decision.average_interval_ns, row["mean_ns"], "{row}");
             assert_eq!(decision.work_multiplier_bps, row["multiplier_bps"], "{row}");
             assert_eq!(decision.expected_bits, bits(&row["next_bits"]), "{row}");
-            // Without merges it is the rule in use.
+            // Without merges it is the former rule.
             let plain: Vec<_> = window.iter().map(|blue| blue.sample).collect();
             let old = expected_difficulty_for_pulsehash_d8_window_ns(&plain).unwrap();
             if window[0].blue_score - window[window.len() - 1].blue_score == window.len() as u64 - 1

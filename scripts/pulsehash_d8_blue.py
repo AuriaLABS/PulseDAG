@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Independent vectors of the proposed D=8 rule that counts blue blocks.
+"""Independent vectors of the D=8 rule that counts blue blocks.
 
 Written from docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt, without the Rust code.
-The rule is a proposal: no identity uses it. See docs/GD08_BLOCK_RATE.md.
+GD-08 uses this rule since 31 December 2026. See docs/GD08_BLOCK_RATE.md.
 
   pulsehash_d8_blue.py --generate OUT.json
   pulsehash_d8_blue.py --self-test docs/fixtures/pulsehash_v1_1_blue_retarget_d8.json
@@ -82,7 +82,7 @@ def rows():
 def build():
     text = RULES.read_bytes().replace(b"\r\n", b"\n")
     return dict(
-        kind="proposed D=8 retarget over blue score, not in use",
+        kind="D=8 retarget over blue score",
         generator="scripts/pulsehash_d8_blue.py --generate",
         work_rules_sha256=hashlib.sha256(text).hexdigest(),
         rows=rows(),
@@ -99,7 +99,7 @@ def main():
         args.generate.write_text(json.dumps(build(), indent=1) + "\n", encoding="utf-8")
     elif json.loads(args.self_test.read_text(encoding="utf-8")) != build():
         raise SystemExit("vectors differ")
-    print("PASS proposed D=8 blue retarget: 52 windows")
+    print("PASS D=8 blue retarget: 52 windows")
 
 
 if __name__ == "__main__":
