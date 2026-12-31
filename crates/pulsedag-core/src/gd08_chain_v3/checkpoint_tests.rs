@@ -24,7 +24,7 @@ fn resume<'a>(
         serde_json::from_slice(written).unwrap(),
         later,
         (K, &FAST),
-        |index| index.set_depth(MERGE, FINALITY),
+        (MERGE, FINALITY),
     )
 }
 

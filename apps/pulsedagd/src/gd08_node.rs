@@ -18,7 +18,9 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
+    ghostdag_index_v3::FINALITY_DEPTH_V3,
     pow_v3::{pulsehash_cpu_study::CpuProfile, K32_SETTLEMENT_CHAIN},
+    pulsehash_startup_study::AuthenticatedD8Startup,
     reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
     types::Transaction,
     ChainBindingV3,
@@ -37,9 +39,12 @@ pub const USAGE: &str = concat!(
     "GD-08 study node: pulsedagd --gd08-study LOCAL_PIN_JSON SIGNED_PROFILE_JSON ",
     "HISTORY_DIR LOOPBACK_IP:PORT REWARD_ADDRESS ",
     "[P2P_KEY_FILE P2P_LOOPBACK_IP:PORT PEER_ID@LOOPBACK_IP:PORT...]\n",
+    "Replay a stopped node's whole history: pulsedagd --gd08-verify LOCAL_PIN_JSON ",
+    "SIGNED_PROFILE_JSON HISTORY_DIR\n",
     "Create the P2P key and print its peer ID: pulsedagd --gd08-peer-id P2P_KEY_FILE"
 );
 const FLAG: &str = "--gd08-study";
+const VERIFY_FLAG: &str = "--gd08-verify";
 const PEER_ID_FLAG: &str = "--gd08-peer-id";
 // Independent pins from docs/fixtures/pulsehash_v1_1_k32_settlement.json.
 const GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
@@ -49,6 +54,8 @@ const GENESIS_TIME: u64 = 1_800_000_000_000_000_001;
 const STUDY_EPOCH: u64 = 1_798_502_400_000_000_000;
 /// Bounds the wait for requests whose connection is already gone.
 const DRAIN: Duration = Duration::from_secs(30);
+/// How often the node looks whether its history needs a new checkpoint.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The study genesis lies in the future, and difficulty only makes sense if time advances
 /// between blocks. All study nodes therefore run ahead of the wall clock by the same
@@ -129,7 +136,64 @@ impl Gd08WorkHost for Host {
     }
 }
 
+/// One identity per process: the router needs state that lives as long as it does.
+fn authenticate(local: &str, signed: &str) -> Result<&'static AuthenticatedD8Startup<'static>> {
+    let documents: &'static StartupDocuments = Box::leak(Box::new(StartupDocuments::read(
+        Path::new(local),
+        Path::new(signed),
+    )?));
+    let pin = &documents.local;
+    ensure!(
+        pin.chain_id == K32_SETTLEMENT_CHAIN
+            && pin.genesis == GENESIS
+            && pin.config_digest == CONFIG
+            && pin.genesis_timestamp_ns == GENESIS_TIME,
+        "GD-08 is restricted to the K=32 settlement study"
+    );
+    Ok(Box::leak(Box::new(documents.authenticate()?)))
+}
+
+/// Trust nothing that the node stored: every block from genesis, and the checkpoint.
+fn verify(local: &str, signed: &str, history: &str) -> Result<()> {
+    let startup = authenticate(local, signed)?;
+    let chain = startup.binding().chain_id();
+    let genesis = dormant_native_genesis_envelope_v3_ns(chain, GENESIS_TIME)?;
+    let profile = CpuProfile::new(chain)?;
+    let base = Gd08JournalV3::open_replayed(Path::new(history), startup, &profile, &genesis)
+        .map_err(|error| anyhow!("GD-08 history {history}: {error}"))?
+        .base()
+        .map_err(|error| anyhow!("GD-08 history: {error:?}"))?;
+    println!(
+        "GD08_STUDY_VERIFIED generation={} tip={} state={}",
+        base.generation, base.tip, base.state_root
+    );
+    Ok(())
+}
+
+/// Once per finality depth, so that a restart checks two of them at most.
+async fn keep_checkpoints(rpc: Arc<Gd08WorkRpc<'static>>, mut stopped: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = stopped.wait_for(|stop| *stop) => return,
+            () = tokio::time::sleep(CHECKPOINT_INTERVAL) => {}
+        }
+        let rpc = rpc.clone();
+        let made =
+            tokio::task::spawn_blocking(move || rpc.journal().checkpoint(FINALITY_DEPTH_V3)).await;
+        match made {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(generation))) => println!("GD08_STUDY_CHECKPOINT generation={generation}"),
+            // The writer is closed now, and every request says so.
+            error => eprintln!("GD-08 checkpoint: {error:?}"),
+        }
+    }
+}
+
 pub async fn run(args: &[String]) -> Result<()> {
+    if let [flag, local, signed, history] = args {
+        ensure!(flag == VERIFY_FLAG, "usage: {USAGE}");
+        return verify(local, signed, history);
+    }
     if let [flag, key] = args {
         ensure!(flag == PEER_ID_FLAG, "usage: {USAGE}");
         println!("{}", peers::key(Path::new(key))?.public().to_peer_id());
@@ -146,20 +210,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         "the GD-08 study node only listens on a loopback address"
     );
 
-    // One identity per process: the router needs state that lives as long as it does.
-    let documents: &'static StartupDocuments = Box::leak(Box::new(StartupDocuments::read(
-        Path::new(local),
-        Path::new(signed),
-    )?));
-    let pin = &documents.local;
-    ensure!(
-        pin.chain_id == K32_SETTLEMENT_CHAIN
-            && pin.genesis == GENESIS
-            && pin.config_digest == CONFIG
-            && pin.genesis_timestamp_ns == GENESIS_TIME,
-        "GD-08 is restricted to the K=32 settlement study"
-    );
-    let startup: &'static _ = Box::leak(Box::new(documents.authenticate()?));
+    let startup = authenticate(local, signed)?;
     let binding = startup.binding();
     build_dormant_hybrid_reward_claim_v3(reward_address, 1, binding)
         .context("invalid reward address")?;
@@ -230,9 +281,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         stop_requested().await;
         stop.send_replace(true);
     });
+    let checkpoints = tokio::spawn(keep_checkpoints(rpc.clone(), stopped.clone()));
     axum::serve(listener, gd08_node_router(rpc.clone(), host))
         .with_graceful_shutdown(wait(stopped))
         .await?;
+    checkpoints.await?;
     if let Some(exchange) = exchange {
         exchange.await?.map_err(|error| anyhow!("P2P: {error}"))?;
     }

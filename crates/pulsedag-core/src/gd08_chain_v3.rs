@@ -82,7 +82,7 @@ pub struct Gd08ChainV3<'a> {
 }
 
 mod checkpoint;
-pub use checkpoint::Gd08CheckpointV3;
+pub use checkpoint::{gd08_manifest_digest_v3, Gd08CheckpointV3};
 
 impl<'a> Gd08ChainV3<'a> {
     pub fn new(
@@ -97,6 +97,19 @@ impl<'a> Gd08ChainV3<'a> {
             GHOSTDAG_K_V3,
             &PRODUCTION_CADENCE_V3,
         )
+    }
+
+    /// Merge and finality depth of a trial. A node always uses [`Self::new`].
+    #[doc(hidden)]
+    pub fn new_with_depths(
+        binding: &'a ChainBindingV3,
+        profile: &'a CpuProfile,
+        genesis: &BlockEnvelopeV3,
+        depths: (u64, u64),
+    ) -> Result<Self, PulseError> {
+        let mut chain = Self::new(binding, profile, genesis)?;
+        chain.index.set_depth(depths.0, depths.1);
+        Ok(chain)
     }
 
     fn with_parameters(

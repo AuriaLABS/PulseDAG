@@ -23,7 +23,7 @@ use crate::{
     },
     errors::PulseError,
     gd08_ledger_v3::Gd08LedgerRowsV3,
-    ghostdag_index_v3::{CutBlockV3, GHOSTDAG_K_V3},
+    ghostdag_index_v3::{CutBlockV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3, MERGE_DEPTH_V3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
     pow_v3::pulsehash_cpu_study::CpuProfile,
     tx_v3::ChainBindingV3,
@@ -31,6 +31,16 @@ use crate::{
 };
 
 const DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint:v1";
+
+const MANIFEST_DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint-manifest:v1";
+
+/// Digest of the record under which a writer stores a checkpoint.
+pub fn gd08_manifest_digest_v3(record: &[u8]) -> [u8; 32] {
+    Sha256::new_with_prefix(MANIFEST_DOMAIN)
+        .chain_update(record)
+        .finalize()
+        .into()
+}
 
 /// Plain data. Every list has one canonical order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,14 +139,21 @@ impl<'a> Gd08ChainV3<'a> {
         checkpoint: Gd08CheckpointV3,
         later: impl IntoIterator<Item = BlockEnvelopeV3>,
     ) -> Result<Self, PulseError> {
-        Self::resume_with(
-            binding,
-            profile,
-            checkpoint,
-            later,
-            (GHOSTDAG_K_V3, &PRODUCTION_CADENCE_V3),
-            |_| {},
-        )
+        let depths = (MERGE_DEPTH_V3, FINALITY_DEPTH_V3);
+        Self::resume_with_depths(binding, profile, checkpoint, later, depths)
+    }
+
+    /// See [`Self::new_with_depths`].
+    #[doc(hidden)]
+    pub fn resume_with_depths(
+        binding: &'a ChainBindingV3,
+        profile: &'a CpuProfile,
+        checkpoint: Gd08CheckpointV3,
+        later: impl IntoIterator<Item = BlockEnvelopeV3>,
+        depths: (u64, u64),
+    ) -> Result<Self, PulseError> {
+        let rules = (GHOSTDAG_K_V3, &PRODUCTION_CADENCE_V3[..]);
+        Self::resume_with(binding, profile, checkpoint, later, rules, depths)
     }
 
     pub(super) fn resume_with(
@@ -145,7 +162,7 @@ impl<'a> Gd08ChainV3<'a> {
         checkpoint: Gd08CheckpointV3,
         later: impl IntoIterator<Item = BlockEnvelopeV3>,
         (k, cadence): (usize, &'a [MonetaryCadenceSegment]),
-        limits: impl FnOnce(&mut GhostdagIndexV3),
+        depths: (u64, u64),
     ) -> Result<Self, PulseError> {
         if checkpoint.chain_id != binding.chain_id()
             || checkpoint.genesis_hash != hex::encode(binding.genesis_hash())
@@ -156,7 +173,7 @@ impl<'a> Gd08ChainV3<'a> {
         }
         let point = checkpoint.point;
         let mut index = GhostdagIndexV3::resume(binding.chain_id(), k, &checkpoint.blocks, &point)?;
-        limits(&mut index);
+        index.set_depth(depths.0, depths.1);
         let header = index
             .header(&point)
             .ok_or_else(|| reject("missing finality point"))?;

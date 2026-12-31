@@ -53,7 +53,6 @@ impl GhostdagIndexV3 {
         self.depth.finality = finality;
     }
 
-    #[cfg(test)]
     pub(crate) fn set_depth(&mut self, merge: u64, finality: u64) {
         self.depth.merge = merge;
         self.depth.finality = finality;
