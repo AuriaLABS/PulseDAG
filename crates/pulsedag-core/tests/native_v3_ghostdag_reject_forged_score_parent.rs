@@ -1,4 +1,4 @@
-//! Isolated test-only native-v3 KHeavyHash and ancestry rejection boundaries.
+//! Isolated test-only native-v3 PulseHash and ancestry rejection boundaries.
 //! Extracted from archived mixed-scope PR #1341; no activation or K freeze.
 //! K=0..2 are experimental values and not production policy.
 

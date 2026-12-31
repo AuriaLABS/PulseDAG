@@ -41,7 +41,7 @@ fn reference_digest(
         std::slice::from_ref(tip),
         headers,
     )
-    .expect("full-genesis KHeavyHash DAG, not pruned history");
+    .expect("full-genesis PulseHash DAG, not pruned history");
     assert_eq!(topo.verified_dag.authenticated_non_genesis_headers, 3);
     let mut buf = Vec::new();
     frame(&mut buf, DOMAIN);

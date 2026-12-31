@@ -30,7 +30,7 @@ impl CandidateStaging {
                     Error::Invalid("native-v3 reward/body/header commitment invalid")
                 })?;
                 verify_v3_header_pow(&block.header, chain)
-                    .map_err(|_| Error::Invalid("native-v3 KHeavyHash PoW invalid"))?;
+                    .map_err(|_| Error::Invalid("native-v3 PulseHash PoW invalid"))?;
             }
             #[cfg(feature = "pulsehash-study")]
             Self::D8(binding) => {

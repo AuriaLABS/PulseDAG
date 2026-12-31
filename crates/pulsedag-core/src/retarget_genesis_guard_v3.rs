@@ -33,7 +33,7 @@ fn invalid(message: impl Into<String>) -> PulseError {
 ///
 /// `frozen_genesis_hash` and timestamp MUST be read from a distinct trusted
 /// network config, never from `headers`, `selected_parents` or P2P traffic.
-/// Existing bounded retarget validation authenticates header hashes, KHeavyHash
+/// Existing bounded retarget validation authenticates header hashes, PulseHash
 /// for every non-genesis sample, selected-parent linkage, and nanosecond order.
 /// This extra guard then requires the exact canonical, unmined genesis header
 /// among those samples. The window cannot prove selection or blue-work.

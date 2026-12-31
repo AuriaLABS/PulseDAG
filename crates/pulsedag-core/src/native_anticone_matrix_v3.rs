@@ -1,6 +1,6 @@
 //! DORMANT native-v3 all-vertex anticone diagnostic, with no consensus K.
 //! Graph-theoretic incomparability is not a GHOSTDAG blue/red decision.
-//! Only complete, genesis-bound KHeavyHash-authenticated ancestor closures
+//! Only complete, genesis-bound PulseHash-authenticated ancestor closures
 //! are accepted. No mining/P2P/replay/contract activation hooks exist here.
 
 use std::collections::{BTreeMap, BTreeSet};

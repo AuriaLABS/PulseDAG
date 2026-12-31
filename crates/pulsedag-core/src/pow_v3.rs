@@ -1,17 +1,20 @@
 //! Dormant v3 PoW adapter using chain-bound, nanosecond header material.
 //!
-//! This uses the existing deterministic KHeavyHash engine, but NEVER routes a
-//! v3 header through the legacy/v2 seconds-based PoW preimage. The module is
+//! PulseHash v1.1 is the only proof of a native v3 header. KHeavyHash remains
+//! the proof of v1/v2 headers and can never satisfy a v3 check. The module is
 //! deliberately not connected to network/mined block acceptance, mining RPC,
 //! persistence, or daemon startup. No v3 protocol is activated by this module.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use crate::{
     errors::PulseError,
     header_v3::{canonical_mining_preimage_bytes_v3, compute_block_hash_v3, BlockHeaderV3},
-    pow::{
-        bits_from_target, canonical_pow_engine, compare_pow_hash_to_target, target_from_bits,
-        PowEngine, PowEvaluation,
-    },
+    pow::{bits_from_target, compare_pow_hash_to_target, target_from_bits},
+    pow_pulsehash_v1::PulseHashV1Chain,
     retarget::{consensus_min_target, consensus_pow_limit_target},
     types::BlockId,
 };
@@ -22,9 +25,10 @@ use crate::{
 pub const K32_SETTLEMENT_CHAIN: &str =
     "7f1b1a6057b58135ca8d9e74f3d6f7bd30dc82053b8faaf265cd80ad304b93c9";
 
-// Dedicated D=8 identities, in fixture order. The historical adapter must
-// fail closed for these even when the study feature is absent. This list
-// grants no authority to activate a chain or select a replacement engine.
+// Dedicated D=8 identities, in fixture order. The generic check below trusts
+// the bits that a header claims, so it must fail closed for these even when
+// the study feature is absent: their target comes from the D=8 rule only.
+// This list grants no authority to activate a chain.
 pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
     // K=3 zero-issuance writer and first maturity, respectively.
     "b060fc7c2ad4341a6e082c0a1255d4b262b277ab95e47326069b89f77a1e5c83",
@@ -35,12 +39,48 @@ pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
 ];
 
 /// A single chain-bound v3 PoW evaluation. Block hash (SHA-256 of the header)
-/// and PoW digest (KHeavyHash of nonce-free v3 preimage + nonce) are distinct
+/// and PoW digest (PulseHash of nonce-free v3 preimage + nonce) are distinct
 /// commitments. Neither should be substituted for the other.
 #[derive(Debug, Clone)]
 pub struct V3HeaderPowEvaluation {
     pub block_hash: BlockId,
-    pub pow: PowEvaluation,
+    pub pow: V3PowDigest,
+}
+
+/// PulseHash digest of a v3 header, compared in full 256-bit width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3PowDigest {
+    pub hash: [u8; 32],
+    pub hash_hex: String,
+    pub accepted: bool,
+}
+
+/// Matrices kept for the generic check. A node follows one chain, so this only
+/// needs to cover tests and tools that compare a few identities.
+const MAX_CACHED_CHAINS: usize = 8;
+
+/// Matrix of a chain. `chain_id` is the caller's own configured identity: the
+/// v3 header does not carry one, so a peer cannot make this rebuild a matrix.
+fn chain_matrix(chain_id: &str) -> Result<Arc<PulseHashV1Chain>, PulseError> {
+    type Cache = Mutex<VecDeque<(String, Arc<PulseHashV1Chain>)>>;
+    static CACHE: Cache = Mutex::new(VecDeque::new());
+
+    let lock = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, matrix)) = lock().iter().find(|(id, _)| id == chain_id) {
+        return Ok(Arc::clone(matrix));
+    }
+    // Built without the lock, so a new chain never delays the others.
+    let matrix = Arc::new(PulseHashV1Chain::new(chain_id).map_err(|error| {
+        PulseError::InvalidBlock(format!("PulseHash v3 chain identity: {error:?}"))
+    })?);
+    let mut cache = lock();
+    if !cache.iter().any(|(id, _)| id == chain_id) {
+        if cache.len() == MAX_CACHED_CHAINS {
+            cache.pop_front();
+        }
+        cache.push_back((chain_id.to_owned(), Arc::clone(&matrix)));
+    }
+    Ok(matrix)
 }
 
 /// Reject noncanonical or out-of-bounds target encoding before hashing so
@@ -68,29 +108,26 @@ pub fn v3_pow_preimage_bytes(
     canonical_mining_preimage_bytes_v3(header, chain_id)
 }
 
-/// Evaluate one v3 header using the exact canonical KHeavyHash implementation
-/// from legacy/v2, but on the **v3** nanosecond preimage/domain. This helper
-/// only evaluates the header; it does not authorize a mined/P2P block.
+/// Evaluate the PulseHash proof of one v3 header against the bits it claims.
+/// This helper only evaluates the header; it does not authorize a mined/P2P
+/// block.
 pub fn evaluate_v3_header_pow(
     header: &BlockHeaderV3,
     chain_id: &str,
 ) -> Result<V3HeaderPowEvaluation, PulseError> {
     if PULSEHASH_ONLY_STUDIES.contains(&chain_id) {
         return Err(PulseError::InvalidBlock(
-            "legacy v3 proof forbidden for a dedicated PulseHash D=8 study".into(),
+            "generic v3 proof check forbidden for a dedicated PulseHash D=8 study".into(),
         ));
     }
     let preimage = v3_pow_preimage_bytes(header, chain_id)?;
     let block_hash = compute_block_hash_v3(header, chain_id)?;
-    let pow = canonical_pow_engine().evaluate_pre_pow_bytes_with_nonce(
-        &preimage,
-        header.nonce,
-        header.difficulty,
-    );
-    debug_assert_eq!(
-        pow.accepted,
-        compare_pow_hash_to_target(&pow.hash, &target_from_bits(header.difficulty))
-    );
+    let hash = chain_matrix(chain_id)?.digest(&preimage, header.nonce);
+    let pow = V3PowDigest {
+        hash,
+        hash_hex: hex::encode(hash),
+        accepted: compare_pow_hash_to_target(&hash, &target_from_bits(header.difficulty)),
+    };
     Ok(V3HeaderPowEvaluation { block_hash, pow })
 }
 
@@ -115,7 +152,7 @@ pub fn verify_v3_header_pow(
 #[cfg(any(test, feature = "pulsehash-study"))]
 pub mod pulsehash_cpu_study {
     use super::*;
-    use crate::pow_pulsehash_v1::{PulseHashV1Chain, PulseHashV1Template};
+    use crate::pow_pulsehash_v1::PulseHashV1Template;
 
     /// Header proof result only; not monetary or DAG acceptance.
     #[derive(Debug, Clone)]
@@ -143,7 +180,7 @@ pub mod pulsehash_cpu_study {
         }
 
         /// Evaluate the selected proof with a locally derived expected target.
-        /// This never falls back to the historical canonical engine.
+        /// This never falls back to KHeavyHash.
         pub fn evaluate_header(
             &self,
             header: &BlockHeaderV3,
@@ -261,6 +298,7 @@ pub mod pulsehash_cpu_study {
 mod tests {
     use super::*;
     use crate::{
+        pow::{canonical_pow_engine, PowEngine},
         protocol::{BLOCK_HEADER_VERSION_V2, BLOCK_HEADER_VERSION_V3},
         types::{canonical_mining_preimage_bytes, BlockHeader},
     };
@@ -283,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_d8_studies_reject_legacy_work_even_when_both_digests_pass() {
+    fn dedicated_d8_studies_reject_the_generic_check_even_with_valid_work() {
         let fixtures = [
             include_str!("../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"),
             include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
@@ -296,18 +334,10 @@ mod tests {
             assert_eq!(fixture["chain"], chain);
             assert!(!PULSEHASH_ONLY_STUDIES[..index].contains(&chain));
             let mut h = header(BASE_NS);
-            let seed = v3_pow_preimage_bytes(&h, chain).unwrap();
             let profile = pulsehash_cpu_study::CpuProfile::new(chain).unwrap();
-            // Exercise a valid historical digest with both possible PulseHash
-            // outcomes. The identity forbids the old adapter in either case.
+            // The identity forbids the generic check whatever the work is.
             let mut seen = [false; 2];
             for nonce in 0..256 {
-                if !canonical_pow_engine()
-                    .evaluate_pre_pow_bytes_with_nonce(&seed, nonce, h.difficulty)
-                    .accepted
-                {
-                    continue;
-                }
                 h.nonce = nonce;
                 let accepted = profile.evaluate_header(&h, h.difficulty).unwrap().accepted;
                 assert_eq!(profile.verify_header(&h, h.difficulty).is_ok(), accepted);
@@ -456,11 +486,11 @@ mod tests {
         }
     }
 
-    /// Independently derived full KHeavyHash round outputs from Python/stdlib
-    /// Keccak-f1600, SP800-185 cSHAKE256 and xoshiro matrix arithmetic.
-    /// This is DORMANT diagnostic evidence, not GHOSTDAG/monetary authorization.
+    /// The independently derived KHeavyHash vectors freeze the v3 header and
+    /// preimage bytes. Their work itself is only a negative control now: no
+    /// KHeavyHash digest may decide a v3 header.
     #[test]
-    fn native_v3_matches_independent_kheavyhash_goldens() {
+    fn independent_kheavyhash_work_never_decides_a_v3_header() {
         use sha2::{Digest, Sha256};
 
         let cases: serde_json::Value = serde_json::from_str(include_str!(
@@ -473,7 +503,7 @@ mod tests {
         );
         let vectors = cases["vectors"].as_array().unwrap();
         assert_eq!(vectors.len(), 7);
-        let mut invalid_pow_cases = 0;
+        let mut old_work_only = 0;
         for vector in vectors {
             let name = vector["name"].as_str().unwrap();
             let chain_id = vector["chain_id"].as_str().unwrap();
@@ -525,29 +555,25 @@ mod tests {
                 vector["expected_header_sha256"].as_str().unwrap(),
                 "{name}: header hash / work digest must differ"
             );
+            let old = canonical_pow_engine().evaluate_pre_pow_bytes_with_nonce(
+                &seed,
+                header.nonce,
+                header.difficulty,
+            );
             assert_eq!(
-                evaluated.pow.hash_hex,
+                old.hash_hex,
                 vector["stages"]["kheavyhash"].as_str().unwrap(),
                 "{name}: independent KHeavyHash final digest"
             );
+            assert_ne!(evaluated.pow.hash, old.hash, "{name}");
             assert_eq!(
-                hex::encode(evaluated.pow.hash),
-                vector["stages"]["kheavyhash"].as_str().unwrap(),
-                "{name}: exact 32-byte PoW digest order"
+                verify_v3_header_pow(&header, chain_id).is_ok(),
+                evaluated.pow.accepted,
+                "{name}"
             );
-            let accepted = vector["expected_meets_target"].as_bool().unwrap();
-            assert_eq!(evaluated.pow.accepted, accepted, "{name}: PoW outcome");
-            if accepted {
-                assert!(verify_v3_header_pow(&header, chain_id).is_ok(), "{name}");
-            } else {
-                invalid_pow_cases += 1;
-                assert!(
-                    verify_v3_header_pow(&header, chain_id).is_err(),
-                    "{name}: header SHA identity cannot excuse bad PoW"
-                );
-            }
+            old_work_only += usize::from(old.accepted && !evaluated.pow.accepted);
         }
-        assert!(invalid_pow_cases >= 2);
+        assert!(old_work_only >= 1, "needs old-valid, selected-invalid work");
     }
     #[test]
     fn pulsehash_selected_verifier_matches_independent_header_digests() {
@@ -588,9 +614,36 @@ mod tests {
                 expected
             );
             assert!(profile.evaluate_header(&header, 0x1f7f_ffff).is_err());
+            // The check used by every ordinary build gives the same answer.
+            let default = evaluate_v3_header_pow(&header, chain).unwrap();
+            assert_eq!(default.pow.hash, evaluated.digest);
+            assert_eq!(default.pow.hash_hex, digest);
+            assert_eq!(default.block_hash, evaluated.block_hash);
+            assert_eq!(default.pow.accepted, expected);
+            assert_eq!(verify_v3_header_pow(&header, chain).is_ok(), expected);
             checked += 1;
         }
         assert!(checked >= 4);
+    }
+
+    /// More chains than the cache keeps, twice, so every identity is built,
+    /// evicted and built again without mixing matrices.
+    #[test]
+    fn matrix_cache_keeps_every_chain_apart() {
+        let candidate = header(BASE_NS);
+        for _ in 0..2 {
+            for index in 0..MAX_CACHED_CHAINS + 2 {
+                let chain = format!("matrix-cache-{index}");
+                let expected = PulseHashV1Chain::new(&chain).unwrap().digest(
+                    &v3_pow_preimage_bytes(&candidate, &chain).unwrap(),
+                    candidate.nonce,
+                );
+                let evaluated = evaluate_v3_header_pow(&candidate, &chain).unwrap();
+                assert_eq!(evaluated.pow.hash, expected);
+            }
+        }
+        // A label outside the PulseHash profile fails instead of falling back.
+        assert!(evaluate_v3_header_pow(&candidate, &"x".repeat(65)).is_err());
     }
 
     #[test]
@@ -602,14 +655,19 @@ mod tests {
         let mut found = false;
         for nonce in 0..4096 {
             candidate.nonce = nonce;
-            let old = evaluate_v3_header_pow(&candidate, CHAIN).unwrap();
+            let old = canonical_pow_engine().evaluate_pre_pow_bytes_with_nonce(
+                &v3_pow_preimage_bytes(&candidate, CHAIN).unwrap(),
+                nonce,
+                candidate.difficulty,
+            );
             let selected = profile
                 .evaluate_header(&candidate, candidate.difficulty)
                 .unwrap();
-            if old.pow.accepted && !selected.accepted {
+            if old.accepted && !selected.accepted {
                 assert!(profile
                     .verify_header(&candidate, candidate.difficulty)
                     .is_err());
+                assert!(verify_v3_header_pow(&candidate, CHAIN).is_err());
                 found = true;
                 break;
             }

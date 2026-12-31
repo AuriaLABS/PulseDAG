@@ -26,7 +26,7 @@ run_exact() {
 run_exact pow_v3::tests::native_v3_compact_target_matches_independent_full_256_bit_vectors compact-target
 run_exact header_v3::tests::matches_independent_native_v3_sha256_header_and_preimage_vectors header-sha
 run_exact header_v3::tests::maximum_parent_window_has_a_bounded_canonical_envelope parent-boundary
-run_exact pow_v3::tests::native_v3_matches_independent_kheavyhash_goldens legacy-work
+run_exact pow_v3::tests::independent_kheavyhash_work_never_decides_a_v3_header legacy-work
 
 if (( failures > 0 )); then
   echo "::error::$failures PoW oracle scopes failed"

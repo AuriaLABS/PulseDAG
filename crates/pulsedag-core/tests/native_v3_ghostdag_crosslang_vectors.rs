@@ -1,5 +1,5 @@
 //! Cross-language *frozen full-byte* native-v3 fork/merge vectors, DORMANT ONLY.
-//! This checks Python-stdlib SHA256/KHeavyHash reference against native Rust
+//! This checks Python-stdlib SHA256/PulseHash reference against native Rust
 //! header/PoW/complete-DAG verifiers. It is NOT a consensus implementation,
 //! production genesis freeze, approved GHOSTDAG K or monetary authorization.
 
@@ -27,7 +27,7 @@ fn frozen_python_fork_headers_and_pow_match_native_rust_exactly() {
     let frozen: Value = serde_json::from_str(FROZEN).unwrap();
     assert_eq!(
         text_field(&frozen, "schema"),
-        "pulsedag.dormant-v3-crosslang-fork-pow-work-v1"
+        "pulsedag.dormant-v3-crosslang-fork-pow-work-v2"
     );
     assert_eq!(
         text_field(&frozen, "status"),
@@ -55,13 +55,13 @@ fn frozen_python_fork_headers_and_pow_match_native_rust_exactly() {
         assert_eq!(
             hex::encode(v3_pow_preimage_bytes(&header, chain).unwrap()),
             text_field(vec, "pre_pow_bytes_hex"),
-            "{name}: nonce-free KHeavyHash preimage"
+            "{name}: nonce-free PulseHash preimage"
         );
         let evaluation = evaluate_v3_header_pow(&header, chain).unwrap();
         assert_eq!(
             evaluation.pow.hash_hex,
             text_field(vec, "pow_hash"),
-            "{name}: independent Python vs native Rust KHeavyHash digest"
+            "{name}: independent Python vs native Rust PulseHash digest"
         );
         assert_eq!(
             evaluation.pow.accepted,

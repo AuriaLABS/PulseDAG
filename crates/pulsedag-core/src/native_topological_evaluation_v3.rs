@@ -36,7 +36,7 @@ fn invalid(message: impl Into<String>) -> PulseError {
 
 /// Validate every reachable ancestor before deriving a fixed topological walk.
 ///
-/// Authentication includes KHeavyHash PoW on ALL reachable non-genesis headers,
+/// Authentication includes PulseHash PoW on ALL reachable non-genesis headers,
 /// including unselected side branches; missing/pruned ancestry fails closed.
 /// Extra map entries not reachable from the requested roots are ignored.
 ///

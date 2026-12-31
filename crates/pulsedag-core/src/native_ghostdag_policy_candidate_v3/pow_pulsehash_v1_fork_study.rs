@@ -291,15 +291,26 @@ fn mixed_target_forks_and_header_replay() {
             .unwrap();
         assert_eq!(study.replay(&bad, p), Err("proof"));
 
-        // Supplying these study headers cannot change the legacy trial entry point.
+        // The generic trial knows PulseHash only: it refuses the other hash and
+        // any header without work. It rounds work differently from this study,
+        // so a PulseHash branch may still be refused for its committed score.
         let mut map = BTreeMap::from([(study.root.clone(), study.initial.clone())]);
         for h in &rows {
             map.insert(compute_block_hash_v3(h, &study.chain).unwrap(), h.clone());
         }
         let tips = std::slice::from_ref(&probe.tip);
         let run = derive_dormant_native_v3_ghostdag_trial;
-        let legacy = run(&study.chain, START, &study.root, tips, &map, K);
-        assert!(legacy.is_err());
+        let generic = run(&study.chain, START, &study.root, tips, &map, K);
+        let reason = generic.err().map(|error| error.to_string());
+        let reason = reason.as_deref().unwrap_or("committed blue score");
+        let expected = ["committed blue score", "invalid PoW"][usize::from(probe.control)];
+        assert!(reason.contains(expected), "{reason}");
+        let unworked = &bad[side_start + 1];
+        let hash = compute_block_hash_v3(unworked, &study.chain).unwrap();
+        map.insert(hash.clone(), unworked.clone());
+        let forged = std::slice::from_ref(&hash);
+        let error = run(&study.chain, START, &study.root, forged, &map, K).unwrap_err();
+        assert!(error.to_string().contains("invalid PoW"), "{error}");
 
         let other = probes().into_iter().find(|r| r.control != probe.control);
         let foreign = Study::new(&other.unwrap());

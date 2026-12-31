@@ -63,7 +63,7 @@ fn inclusive_past(
 /// The inputs must describe all immediate candidate parents and complete
 /// native v3 ancestry back to the *externally trusted* exact unmined genesis.
 /// We first validate the entire reachable parent DAG, including side-branch
-/// KHeavyHash/target, before trusting any graph relation or doing set algebra.
+/// PulseHash/target, before trusting any graph relation or doing set algebra.
 ///
 /// The caller-specified selected parent is only a comparison parameter.
 /// THIS DOES NOT authenticate that choice, any blue/red assignment, blue score

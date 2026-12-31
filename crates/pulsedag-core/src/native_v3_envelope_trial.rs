@@ -32,7 +32,7 @@ fn reject(reason: impl Into<String>) -> PulseError {
 ///
 /// Every supplied envelope must belong to the exact authenticated ancestor
 /// closure of the tips. The untrusted map key, header hash, Merkle commitment,
-/// v2 txids, reward-claim wire shape, hidden inputless mints and KHeavyHash
+/// v2 txids, reward-claim wire shape, hidden inputless mints and PulseHash
 /// checked blue scores are all verified. Fails closed on missing bodies,
 /// unrelated extra blocks, malformed side ancestry or future schema fields.
 ///

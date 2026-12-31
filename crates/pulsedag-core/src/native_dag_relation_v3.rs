@@ -1,7 +1,7 @@
 //! DORMANT, policy-neutral native-v3 pairwise DAG ancestry/anticone diagnostic.
 //!
 //! This module verifies every header on a small complete parent closure using
-//! the externally trusted frozen unmined genesis and canonical KHeavyHash
+//! the externally trusted frozen unmined genesis and canonical PulseHash
 //! before determining a *graph relation* between two reachable blocks.
 //! Anticone here means incomparable by ancestry; it is NOT a GHOSTDAG
 //! blue/red decision, K-bound classification, selected-parent/blue-work

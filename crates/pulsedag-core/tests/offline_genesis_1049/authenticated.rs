@@ -76,7 +76,9 @@ fn payment(
 fn gd08_settles_only_the_d9_spend_bound_to_the_signed_rehearsal() {
     let pin = check_vector(RULES, Some(rules_digest()));
     let authority = [73; 32];
-    let ed = SigningKey::from_bytes(&authority).verifying_key().to_bytes();
+    let ed = SigningKey::from_bytes(&authority)
+        .verifying_key()
+        .to_bytes();
     let (pq, secret) = ml_dsa_65::keygen_from_seed(&[89; 32]);
     let signature = sign_hybrid(&authority, &secret, pin.payload()).unwrap();
     let mut changed = pin.payload().to_vec();

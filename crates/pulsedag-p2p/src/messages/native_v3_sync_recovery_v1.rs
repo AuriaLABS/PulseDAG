@@ -800,7 +800,7 @@ mod tests {
                 return build_block_envelope_v3(CHAIN, header, txs).unwrap();
             }
         }
-        panic!("easy-target KHeavyHash test fixture must find PoW");
+        panic!("easy-target PulseHash test fixture must find PoW");
     }
 
     // Simulated trusted store ONLY in tests. The production daemon must
@@ -853,7 +853,7 @@ mod tests {
             sync.enqueue_pow_verified_header_dag(&spine, &headers, now, &|hash| accepted
                 .contains(hash)),
             Ok(32),
-            "native KHeavyHash/ancestor preflight should schedule all 32 bodies"
+            "native PulseHash/ancestor preflight should schedule all 32 bodies"
         );
         let providers = vec![peer(), peer(), peer(), peer(), peer()];
         let mut ticks = 0u64;
