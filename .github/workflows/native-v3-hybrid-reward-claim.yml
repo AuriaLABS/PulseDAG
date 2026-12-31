@@ -65,6 +65,10 @@ jobs:
               assert source.startswith('#![cfg(feature = "pulsehash-study")]\n')
               assert "\nmod gd08_support;\n" in source
           unit_tests.append(str(rpc_tests / "gd08_support/mod.rs"))
+          # So does the signed spend of the offline identity vector (#1049).
+          offline = Path("crates/pulsedag-core/tests/offline_genesis_1049.rs")
+          assert "\nmod authenticated;\n" in offline.read_text(encoding="utf-8")
+          unit_tests.append(str(offline.with_suffix("") / "authenticated.rs"))
           for symbol, alias in (
               ("validate_dormant_hybrid_reward_claim_v3", None),
               ("build_dormant_hybrid_reward_claim_v3", "reward"),
