@@ -24,11 +24,8 @@ use std::{
 };
 
 use pulsedag_core::{
-    block_envelope_v3::{
-        validate_dormant_native_hybrid_witness_envelope_v3, BlockEnvelopeV3,
-        DormantNativeHybridBodyBudgetV3,
-    },
-    gd08_chain_v3::{Gd08AcceptanceV3, Gd08ChainV3},
+    block_envelope_v3::BlockEnvelopeV3,
+    gd08_chain_v3::{check_stored_body_v3, Gd08AcceptanceV3, Gd08ChainV3},
     gd08_ledger_v3::{Gd08LedgerV3, Gd08TotalsV3},
     ghostdag_index_v3::{MiningParentsV3, FINALITY_DEPTH_V3, MERGE_DEPTH_V3},
     pow_v3::pulsehash_cpu_study::CpuProfile,
@@ -483,12 +480,7 @@ impl<'a> Gd08JournalV3<'a> {
             .map_err(message)?
             .ok_or("missing GD-08 journal body")?;
         let block = decode_body(&bytes)?;
-        validate_dormant_native_hybrid_witness_envelope_v3(
-            &block,
-            self.binding,
-            DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
-        )
-        .map_err(message)?;
+        check_stored_body_v3(&block, self.binding).map_err(message)?;
         if block.hash != id {
             return Err("GD-08 journal body under another ID".into());
         }

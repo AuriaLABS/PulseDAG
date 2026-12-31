@@ -42,6 +42,18 @@ pub fn gd08_manifest_digest_v3(record: &[u8]) -> [u8; 32] {
         .into()
 }
 
+/// Whether a stored body belongs to its ID. For blocks that are not accepted again.
+pub fn check_stored_body_v3(
+    block: &BlockEnvelopeV3,
+    binding: &ChainBindingV3,
+) -> Result<(), PulseError> {
+    validate_dormant_native_hybrid_witness_envelope_v3(
+        block,
+        binding,
+        DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
+    )
+}
+
 /// Plain data. Every list has one canonical order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -203,11 +215,7 @@ impl<'a> Gd08ChainV3<'a> {
             let known = beside.remove(&block.hash);
             if known.is_some() || block.hash == point {
                 // Not accepted again, so check here that the body belongs to its ID.
-                validate_dormant_native_hybrid_witness_envelope_v3(
-                    &block,
-                    binding,
-                    DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS,
-                )?;
+                check_stored_body_v3(&block, binding)?;
             }
             if block.hash == point {
                 chain.bodies.insert(point.clone(), block);

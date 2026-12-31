@@ -195,6 +195,9 @@ impl<'a> State<'a> {
 }
 
 impl Gd08JournalV3<'_> {
+    /// One finality depth, so that a restart checks at most two of them again.
+    pub const CHECKPOINT_EVERY: u64 = FINALITY_DEPTH_V3;
+
     /// Write a new checkpoint once at least `every` blocks were accepted since the last
     /// one and the finality point has moved. Returns the generation it was made at.
     ///

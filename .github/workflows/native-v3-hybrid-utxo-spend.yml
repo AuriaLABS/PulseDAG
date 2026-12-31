@@ -56,7 +56,7 @@ jobs:
           fi
           test "$(cut -d: -f1 <<< "$refs" | sort -u)" = "crates/pulsedag-core/src/tx_v3.rs"
           # The GD-08 ledger, chain and index have one consumer: the feature-gated journal.
-          test "$(git grep -lE 'gd08_ledger_v3|gd08_chain_v3|ghostdag_index_v3' -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-core/')" = "crates/pulsedag-storage/src/gd08_journal_v3.rs"
+          test "$(git grep -lE 'gd08_ledger_v3|gd08_chain_v3|ghostdag_index_v3' -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-core/' | paste -sd' ')" = "crates/pulsedag-storage/src/gd08_journal_v3.rs crates/pulsedag-storage/src/gd08_journal_v3/checkpoint.rs"
           test "$(git grep -l gd08_journal_v3 -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-storage/src/gd08_journal_v3*')" = "crates/pulsedag-storage/src/root.rs"
           # Its pending spends have one consumer too: the feature-gated mining work.
           test "$(git grep -l gd08_mempool_v3 -- 'crates/*.rs' 'apps/*.rs' ':!crates/pulsedag-core/')" = "crates/pulsedag-rpc/src/pulsehash_d8_study/gd08_work.rs"

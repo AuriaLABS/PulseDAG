@@ -18,7 +18,6 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
-    ghostdag_index_v3::FINALITY_DEPTH_V3,
     pow_v3::{pulsehash_cpu_study::CpuProfile, K32_SETTLEMENT_CHAIN},
     pulsehash_startup_study::AuthenticatedD8Startup,
     reward_settlement_v3::build_dormant_hybrid_reward_claim_v3,
@@ -178,8 +177,10 @@ async fn keep_checkpoints(rpc: Arc<Gd08WorkRpc<'static>>, mut stopped: watch::Re
             () = tokio::time::sleep(CHECKPOINT_INTERVAL) => {}
         }
         let rpc = rpc.clone();
-        let made =
-            tokio::task::spawn_blocking(move || rpc.journal().checkpoint(FINALITY_DEPTH_V3)).await;
+        let made = tokio::task::spawn_blocking(move || {
+            rpc.journal().checkpoint(Gd08JournalV3::CHECKPOINT_EVERY)
+        })
+        .await;
         match made {
             Ok(Ok(None)) => {}
             Ok(Ok(Some(generation))) => println!("GD08_STUDY_CHECKPOINT generation={generation}"),

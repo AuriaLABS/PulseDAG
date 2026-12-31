@@ -301,6 +301,15 @@ fn a_node_mines_answers_wallets_and_survives_a_crash() {
     assert!(node.ready.contains("generation=5"), "{}", node.ready);
     assert_eq!(node.get("/status"), before);
     node.mine(&profile);
+    let verify = || {
+        Command::new(env!("CARGO_BIN_EXE_pulsedagd"))
+            .current_dir(dir)
+            .args(["--gd08-verify", "pin.json", "signed.json", "history"])
+            .output()
+            .unwrap()
+    };
+    // Not while a node uses it.
+    refused(verify(), "GD-08 history");
 
     #[cfg(unix)]
     {
@@ -309,5 +318,9 @@ fn a_node_mines_answers_wallets_and_survives_a_crash() {
         assert!(node.child.wait().unwrap().success());
         let last = std::iter::from_fn(|| node.lines.recv_timeout(PATIENCE).ok()).last();
         assert_eq!(last.as_deref(), Some("GD08_STUDY_STOPPED"));
+        let verified = verify();
+        assert!(verified.status.success());
+        assert!(String::from_utf8_lossy(&verified.stdout)
+            .starts_with("GD08_STUDY_VERIFIED generation=6 "));
     }
 }
