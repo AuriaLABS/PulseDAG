@@ -3,7 +3,7 @@
 //! No production storage key, RocksDB reader/writer, live P2P/RPC route,
 //! monetary settlement, or block admission uses this module. Verifying a
 //! decoded frame proves only its strict schema, externally frozen genesis
-//! identity, chain-bound v3 header and v2 tx commitments, and header KHeavyHash.
+//! identity, chain-bound v3 header and v2 tx commitments, and header PulseHash.
 //! It does NOT authenticate ancestors, blue-work/selected-parent, height,
 //! retarget, future time, transaction signatures, UTXOs, state-root validity,
 //! contract execution or canonical monetary ordering.
@@ -187,7 +187,7 @@ impl NativeV3EnvelopeRestoreRecordV1 {
         validate_block_envelope_v3(&self.envelope, trusted_chain_id)
             .map_err(|error| invalid(format!("invalid v3 envelope or tx commitment: {error}")))?;
         verify_v3_header_pow(&self.envelope.header, trusted_chain_id)
-            .map_err(|error| invalid(format!("invalid canonical v3 KHeavyHash: {error}")))?;
+            .map_err(|error| invalid(format!("invalid canonical v3 PulseHash: {error}")))?;
         Ok(())
     }
 
@@ -254,7 +254,7 @@ impl NativeV3EnvelopeRestoreRecordV1 {
         let strict: StrictRecord = serde_json::from_slice(bytes)
             .map_err(|error| invalid(format!("strict JSON decode failed: {error}")))?;
         // Reject unsupported schemas BEFORE converting transactions or
-        // performing expensive KHeavyHash and frozen-genesis checks.
+        // performing expensive PulseHash and frozen-genesis checks.
         if strict.schema_version != NATIVE_V3_ENVELOPE_RESTORE_RECORD_VERSION {
             return Err(invalid("unsupported native-v3 envelope schema version"));
         }

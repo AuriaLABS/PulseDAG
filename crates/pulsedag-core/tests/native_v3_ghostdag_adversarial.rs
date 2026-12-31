@@ -1,5 +1,5 @@
 //! Additional adversarial native-v3 GHOSTDAG trial tests; never authoritative.
-//! Mine REAL KHeavyHash-valid headers with heterogeneous PoW targets, then
+//! Mine REAL PulseHash-valid headers with heterogeneous PoW targets, then
 //! derive blue-work / selected-parent / K-clusters from authenticated ancestry.
 //! Trial K=0..2, no production GHOSTDAG freeze, mining or contracts activation.
 
@@ -650,7 +650,7 @@ fn k32_k33_blue_anticone_pressure_on_34_actual_pow_valid_siblings() {
     // Diagnostic boundary stress, NOT approval of K=32 or a 34-parent
     // network policy. The native header currently permits more parents than
     // the unapproved 8-parent production proposal. All 34 siblings carry
-    // independently mined KHeavyHash-valid compact-target PoW.
+    // independently mined PulseHash-valid compact-target PoW.
     //
     // With exactly 33 incomparable merge-side siblings, the proposed
     // K-cluster must admit 32 and reject the 33rd at K=32. At K=33 the
@@ -746,7 +746,7 @@ fn k32_k33_blue_anticone_pressure_on_34_actual_pow_valid_siblings() {
                 trial_k
             )
             .is_err(),
-            "valid KHeavyHash cannot excuse an incorrect committed score"
+            "valid PulseHash cannot excuse an incorrect committed score"
         );
     }
 }

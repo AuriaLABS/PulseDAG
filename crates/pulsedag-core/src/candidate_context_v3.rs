@@ -1,7 +1,7 @@
 //! Dormant v3 nanosecond candidate context preflight.
 //!
 //! This composes existing v3 block-envelope, selected-parent retarget,
-//! nanosecond timestamp and KHeavyHash primitives. It does NOT independently
+//! nanosecond timestamp and PulseHash primitives. It does NOT independently
 //! derive or authenticate selected-parent/blue-work authority, transaction
 //! signatures, UTXO/reward state or protocol activation. Therefore passing
 //! this function is never authorization for mined/P2P admission, persistence,
@@ -140,7 +140,7 @@ pub fn preflight_v3_candidate_context(
 /// existing bounded GHOSTDAG replay, including every branch's exact target,
 /// proof and committed score. No caller-supplied selection or target is trusted.
 ///
-/// Unlike the historical KHeavyHash envelope diagnostic above, this does not
+/// Unlike the generic envelope diagnostic above, this does not
 /// assume a v2 transaction body. The caller must still check hybrid witness
 /// commitments, authorization, GD-08 state, accepted membership and activation.
 /// This is intentionally not an admission capability.
@@ -668,7 +668,8 @@ mod authenticated_d8_candidate_tests {
         genesis_v3::dormant_native_genesis_envelope_v3_ns,
         hybrid_authorization::sign_hybrid,
         ml_dsa_65,
-        pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuProfile},
+        pow::{canonical_pow_engine, PowEngine},
+        pow_v3::{pulsehash_cpu_study::CpuProfile, v3_pow_preimage_bytes},
         pulsehash_startup_study::{AuthenticatedD8Startup, D8StartupPin},
         ChainBindingV3,
     };
@@ -1021,7 +1022,13 @@ mod authenticated_d8_candidate_tests {
         let nonce = (0..512)
             .find(|nonce| {
                 old.nonce = *nonce;
-                evaluate_v3_header_pow(&old, chain).unwrap().pow.accepted
+                canonical_pow_engine()
+                    .evaluate_pre_pow_bytes_with_nonce(
+                        &v3_pow_preimage_bytes(&old, chain).unwrap(),
+                        *nonce,
+                        old.difficulty,
+                    )
+                    .accepted
                     && !profile.evaluate_header(&old, D8).unwrap().accepted
             })
             .unwrap();

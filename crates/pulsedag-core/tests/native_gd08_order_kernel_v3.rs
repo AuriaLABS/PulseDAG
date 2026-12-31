@@ -40,7 +40,7 @@ fn add(
             header.nonce = *nonce;
             evaluate_v3_header_pow(&header, CHAIN).unwrap().pow.accepted == valid_pow
         })
-        .expect("easy target must find valid KHeavyHash PoW");
+        .expect("easy target must find valid PulseHash PoW");
     let hash = compute_block_hash_v3(&header, CHAIN).unwrap();
     headers.insert(hash.clone(), header);
     hash

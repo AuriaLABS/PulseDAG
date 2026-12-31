@@ -9,8 +9,20 @@
 
 use pulsedag_core::{
     header_v3::BlockHeaderV3,
-    pow_v3::{evaluate_v3_header_pow, v3_pow_preimage_bytes},
+    pow::{canonical_pow_engine, PowEngine, PowEvaluation},
+    pow_v3::v3_pow_preimage_bytes,
 };
+
+/// KHeavyHash proves v1/v2 headers only. The v3 preimages below are inputs for
+/// comparing implementations and never a v3 proof, which is PulseHash.
+fn engine_over_v3_bytes(header: &BlockHeaderV3, chain: &str) -> PowEvaluation {
+    canonical_pow_engine().evaluate_pre_pow_bytes_with_nonce(
+        &v3_pow_preimage_bytes(header, chain).unwrap(),
+        header.nonce,
+        header.difficulty,
+    )
+}
+
 // Compile the experimental candidate ONLY inside this integration-test crate.
 // Never export it via pulsedag-core::lib or make it reachable from daemon/miner.
 #[path = "../src/pow_kaspa_free_candidate.rs"]
@@ -205,18 +217,18 @@ fn pure_rust_non_kaspa_oracle_matches_seven_frozen_v3_vectors_and_current_engine
             expected["kheavyhash"].as_str().unwrap(),
             "{label}: final cSHAKE"
         );
-        let native = evaluate_v3_header_pow(&header, chain).unwrap();
+        let native = engine_over_v3_bytes(&header, chain);
         assert_eq!(
             hex::encode(candidate.heavy_hash),
-            native.pow.hash_hex,
+            native.hash_hex,
             "{label}: existing canonical backend"
         );
         assert_eq!(
-            native.pow.accepted,
+            native.accepted,
             case["expected_meets_target"].as_bool().unwrap(),
             "{label}: canonical full 256-bit PoW verdict"
         );
-        if !native.pow.accepted {
+        if !native.accepted {
             invalid_count += 1;
         }
     }
@@ -268,13 +280,13 @@ fn independent_backend_matches_nonce_boundaries_and_foreign_chain_for_all_frozen
                 reusable, independent.heavy_hash,
                 "{label}: standalone Kaspa-free candidate differs at nonce {nonce}"
             );
-            let production = evaluate_v3_header_pow(&header, chain).unwrap();
+            let production = engine_over_v3_bytes(&header, chain);
             assert_eq!(
-                independent.heavy_hash, production.pow.hash,
+                independent.heavy_hash, production.hash,
                 "{label}: KHeavyHash backend mismatch at nonce {nonce}"
             );
             assert_eq!(
-                production.pow.accepted,
+                production.accepted,
                 independent.heavy_hash <= target,
                 "{label}: full-256-bit target disagreement at nonce {nonce}"
             );
@@ -289,9 +301,9 @@ fn independent_backend_matches_nonce_boundaries_and_foreign_chain_for_all_frozen
             Some(independent.heavy_hash),
             "{label}: foreign-chain candidate parity"
         );
-        let production = evaluate_v3_header_pow(&header, &foreign_chain).unwrap();
+        let production = engine_over_v3_bytes(&header, &foreign_chain);
         assert_eq!(
-            independent.heavy_hash, production.pow.hash,
+            independent.heavy_hash, production.hash,
             "{label}: foreign-chain backend mismatch"
         );
     }

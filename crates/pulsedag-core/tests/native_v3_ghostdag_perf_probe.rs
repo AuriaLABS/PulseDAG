@@ -1,6 +1,6 @@
 //! Non-normative native-v3 GHOSTDAG *local computation* profiling.
 //!
-//! Real PoW-valid KHeavyHash headers; 500ms intervals are GENERATED, not
+//! Real PoW-valid PulseHash headers; 500ms intervals are GENERATED, not
 //! peer-to-peer propagation measurements. Prints wall-clock microseconds and
 //! Linux-process high-water RSS, WITHOUT enforcing noisy CI speed thresholds.
 //! Diagnostic ancestry is capped at 128 headers. This suite never connects to

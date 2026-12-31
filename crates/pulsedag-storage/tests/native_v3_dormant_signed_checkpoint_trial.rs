@@ -1,6 +1,6 @@
 //! TEST ONLY: transaction-bearing native-v3 checkpoint rehearsal after RocksDB
 //! pruning. Uses real v2 chain-bound Ed25519 signatures, canonical v2 txids,
-//! v3 Merkle commitment/KHeavyHash and the existing v2 economic validator.
+//! v3 Merkle commitment/PulseHash and the existing v2 economic validator.
 //! This is NOT native-v3 monetary acceptance or finality: a test-only external
 //! non-coinbase funding UTXO is seeded, v3 header roots are placeholders,
 //! K/ordering remain unapproved and snapshots rely on an in-process oracle.

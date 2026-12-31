@@ -6,6 +6,28 @@ The [PulseHash selection review](POW_PULSEHASH_SELECTION_REVIEW.md) ties the two
 
 The owner [approved activation of that profile](POW_PULSEHASH_SELECTION_REVIEW.md#activation-decision) on 2026-12-19. This supersedes earlier implementation-only wording for PulseHash. The runtime switch, technical review and network launch remain separate milestones. Keep the four study IDs reserved and reject legacy fallback.
 
+## Native v3 default — 2026-12-30
+
+`evaluate_v3_header_pow` and `verify_v3_header_pow` now check PulseHash v1.1 in
+every build, with no study feature and no fallback. Parent-DAG verification,
+retarget windows, candidate preflight, pre-nonce templates, P2P staging and both
+restore records follow. KHeavyHash work is refused at all nine of those checks,
+on any chain (`only_pulsehash_work_passes_and_dedicated_d8_identities_never_do`).
+
+- The chain matrix is built once per locally configured chain ID and kept. A v3
+  header carries no chain ID, so a peer cannot cause a rebuild. IDs outside the
+  PulseHash profile (over 64 bytes or other characters) fail.
+- The generic check compares against the bits that the header claims. The four
+  reserved D=8 identities therefore still refuse it; they need the target that
+  the D=8 rule derives.
+- The fork fixture and the two derived from it were mined again by the
+  independent Python oracle. The KHeavyHash vectors now only freeze v3 header
+  bytes and serve as a negative control.
+
+This starts no network and enables no mining. KHeavyHash remains the proof of
+the v1/v2 node until the GD-08 node replaces it. Links below to older commits
+describe the code before this change.
+
 ## Migration checkpoint — 2026-12-18
 
 [#1752](https://github.com/AuriaLABS/PulseDAG/pull/1752) integrated explicit selected-proof header evaluation and verification, sharing the CPU-job digest path under the existing test/pulsehash-study gate. All 44 candidate workflows passed at `7279c0b88a98d59d36814eeec6574287b1d70dfb`; merged as `529873b66d8ceba85a91eb96ff2f8f5e1dfebd8d`. All 32 post-merge workflows subsequently passed. This does not switch legacy consensus callers or authorize monetary acceptance.

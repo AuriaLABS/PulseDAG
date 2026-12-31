@@ -676,7 +676,10 @@ fn d8_profile_rebinds_signed_restart_and_conflicting_spends() {
 
 #[test]
 fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
-    use crate::pow_v3::{evaluate_v3_header_pow, pulsehash_cpu_study::CpuProfile};
+    use crate::pow::{canonical_pow_engine, PowEngine};
+    use crate::pow_v3::{
+        pulsehash_cpu_study::CpuProfile, v3_pow_preimage_bytes, verify_v3_header_pow,
+    };
 
     let [case, _] = d8_cases();
     let (local, blocks) = build_with_divisor(&case, 8);
@@ -718,11 +721,15 @@ fn d8_cpu_job_matches_validated_header_and_rejects_stale_submissions() {
     // on this exact v3 header and target.
     candidate.nonce = 3;
     assert!(
-        evaluate_v3_header_pow(&candidate, chain)
-            .unwrap()
-            .pow
+        canonical_pow_engine()
+            .evaluate_pre_pow_bytes_with_nonce(
+                &v3_pow_preimage_bytes(&candidate, chain).unwrap(),
+                candidate.nonce,
+                candidate.difficulty,
+            )
             .accepted
     );
+    assert!(verify_v3_header_pow(&candidate, chain).is_err());
     assert!(!job.accepts_submission(chain, &candidate));
 }
 

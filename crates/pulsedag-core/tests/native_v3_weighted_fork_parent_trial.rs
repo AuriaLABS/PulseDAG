@@ -1,4 +1,4 @@
-//! TEST ONLY. Real KHeavyHash native-v3 siblings with deliberately unequal
+//! TEST ONLY. Real PulseHash native-v3 siblings with deliberately unequal
 //! compact targets (candidate work 2 versus 512) and a rejoin. This verifies
 //! the *unapproved* #1309 weighted-parent and inclusive blue-work proposal,
 //! not a frozen selected-parent rule, monetary consensus or live mining.
@@ -160,7 +160,7 @@ fn real_pow_unequal_siblings_select_heavier_parent_and_charge_merge_once() {
         .is_err());
 
         // A new PoW-valid header with an invented committed blue_score must
-        // NOT become authority just by recomputing SHA256/KHeavyHash.
+        // NOT become authority just by recomputing SHA256/PulseHash.
         let (forged, wrong_score_header) = mine(
             vec![a.clone(), b.clone()],
             2,

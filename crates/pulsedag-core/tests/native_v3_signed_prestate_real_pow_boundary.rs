@@ -1,4 +1,4 @@
-//! Dormant native-v3 bridge: genuine KHeavyHash PoW does NOT authorize
+//! Dormant native-v3 bridge: genuine PulseHash PoW does NOT authorize
 //! signed-v2 monetary settlement, native DAG ordering, or contract execution.
 //! Both existing inspectors are used independently; no production call sites.
 
@@ -130,10 +130,10 @@ fn mine_full_native_envelope(
             return build_block_envelope_v3(CHAIN, header, transactions).unwrap();
         }
     }
-    panic!("test-only easy-target KHeavyHash nonce search exhausted");
+    panic!("test-only easy-target PulseHash nonce search exhausted");
 }
 
-/// An authentic KHeavyHash multiparent merge, still NOT an approved DAG order
+/// An authentic PulseHash multiparent merge, still NOT an approved DAG order
 /// or monetary block. The value-zero claim cannot credit rewards.
 fn mine_amountless_join(parents: Vec<String>, trial_k: usize) -> BlockEnvelopeV3 {
     let mut parents = parents;
@@ -157,7 +157,7 @@ fn mine_amountless_join(parents: Vec<String>, trial_k: usize) -> BlockEnvelopeV3
             return build_block_envelope_v3(CHAIN, header, txs).unwrap();
         }
     }
-    panic!("test-only KHeavyHash merge nonce search exhausted");
+    panic!("test-only PulseHash merge nonce search exhausted");
 }
 
 #[test]

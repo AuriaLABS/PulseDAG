@@ -228,7 +228,7 @@ fn persisted_corruption_or_missing_frame_is_rejected_after_actual_db_reopen() {
                 &genesis,
             )
             .is_err(),
-            "valid KHeavyHash for an orphan frame does NOT authorize missing ancestry"
+            "valid PulseHash for an orphan frame does NOT authorize missing ancestry"
         );
     }
 }

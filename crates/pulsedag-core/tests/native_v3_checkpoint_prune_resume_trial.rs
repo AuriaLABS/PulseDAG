@@ -222,7 +222,7 @@ fn continue_from_test_checkpoint(
         if compute_block_hash_v3(header, CHAIN).map_err(|e| e.to_string())? != *id
             || verify_v3_header_pow(header, CHAIN).is_err()
         {
-            return Err("missing or invalid genuine KHeavyHash suffix".into());
+            return Err("missing or invalid genuine PulseHash suffix".into());
         }
     }
 
@@ -628,7 +628,7 @@ fn pruned_boundary_with_preserved_competing_side_frontier_matches_full_dag_for_k
                 if compute_block_hash_v3(header, CHAIN).map_err(|e| e.to_string())? != *hash
                     || verify_v3_header_pow(header, CHAIN).is_err()
                 {
-                    return Err("invalid retained authentic KHeavyHash context".into());
+                    return Err("invalid retained authentic PulseHash context".into());
                 }
             }
             Ok(())

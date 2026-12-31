@@ -6,7 +6,7 @@
   "genesis_hash": "cf5e2aae8c98f46a61d616788677b0d8ca84f8dbe3db3e257a856abdb29abb4f",
   "domain": "PulseDAG:dormant-v3-full-history-reference:v1",
   "expected": {
-    "X0": "82c2ea9d080f2c40b46a31c237b76b57ffdfec6bbfd7662043ac3c202c4710a2",
-    "X1": "aa669341eb1db8503dff8ccb1c13817bf0ebd202302209f6f68e0e349a26dcd3"
+    "X0": "6a10a44d4140911308cb29721b8db5409270bc20d9804615466b4dcbf377a188",
+    "X1": "df0ff334f19702cbaf44850f5f1b42bf86cb369b0605f061aa3fd098221adb20"
   }
 }

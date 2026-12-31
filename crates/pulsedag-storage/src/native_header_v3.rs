@@ -3,7 +3,7 @@
 //! This module does NOT write/read RocksDB, decode transactions, restore a DAG
 //! or allow mining/P2P/startup. It is NOT a full persisted block format.
 //! It proves only: an independently trusted network genesis identity,
-//! strict JSON shape, native nanosecond header hash and non-genesis KHeavyHash.
+//! strict JSON shape, native nanosecond header hash and non-genesis PulseHash.
 //! Parent existence, selected-parent/blue-work authority, height progression,
 //! retarget, UTXO state roots, money, future drift and contracts-disabled
 //! policy must be checked by a separate authoritative v3 consensus pipeline.
@@ -188,7 +188,7 @@ impl NativeV3HeaderRestoreRecordV2 {
             return Err(invalid_record("native-v3 committed header hash mismatch"));
         }
         verify_v3_header_pow(&self.header, trusted_chain_id)
-            .map_err(|error| invalid_record(format!("invalid canonical v3 KHeavyHash: {error}")))?;
+            .map_err(|error| invalid_record(format!("invalid canonical v3 PulseHash: {error}")))?;
         Ok(())
     }
 

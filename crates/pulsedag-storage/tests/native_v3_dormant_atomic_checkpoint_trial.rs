@@ -143,7 +143,7 @@ fn reconstructed_state(coins: &[Utxo]) -> Result<(String, u128), String> {
 struct FullHistoryOracle {
     genesis: BlockId,
     records: Vec<NativeV3EnvelopeRestoreRecordV1>,
-    /// Independently generated after complete native-v3 KHeavyHash/GHOSTDAG
+    /// Independently generated after complete native-v3 PulseHash/GHOSTDAG
     /// verification, held OUTSIDE RocksDB and never learned from the manifest.
     manifest: Vec<u8>,
     coins: Vec<u8>,
@@ -442,7 +442,7 @@ fn frontier_key(id: &str) -> Vec<u8> {
     format!("__TEST_ONLY_V3_MULTIPARENT_FRONTIER_{id}").into_bytes()
 }
 
-/// Real disposable RocksDB, real KHeavyHash and a real two-parent join across
+/// Real disposable RocksDB, real PulseHash and a real two-parent join across
 /// an atomic trim boundary. Comparison data was independently fully verified
 /// BEFORE prune. Does NOT claim a universal anticone proof or portable trust.
 #[test]

@@ -1,7 +1,7 @@
 //! Genuine native-v3 full-envelope GetBlock candidate roundtrip across real
 //! TCP + Noise + Yamux authenticated peers. This is an OFFLINE TEST ONLY.
 //!
-//! The source corpus contains 32 independently mined, chain-bound KHeavyHash
+//! The source corpus contains 32 independently mined, chain-bound PulseHash
 //! `BlockEnvelopeV3` candidates, including a side fork and a two-parent merge.
 //! The receiving peer checks the exact authenticated request/response binding
 //! and native-v3 body/PoW, never deserializes legacy `types::Block`.

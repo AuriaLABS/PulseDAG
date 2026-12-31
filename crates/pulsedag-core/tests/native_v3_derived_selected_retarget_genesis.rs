@@ -55,7 +55,7 @@ fn mine(
             return (evaluation.block_hash, header);
         }
     }
-    panic!("bounded test-only KHeavyHash nonce search exhausted");
+    panic!("bounded test-only PulseHash nonce search exhausted");
 }
 
 /// One strictly local proof composition, NOT an admission or policy-freeze API.

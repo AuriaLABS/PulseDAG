@@ -52,7 +52,7 @@ fn mine(
             return (candidate.block_hash, header);
         }
     }
-    panic!("real KHeavyHash test target was not found within nonce budget");
+    panic!("real PulseHash test target was not found within nonce budget");
 }
 
 fn assert_parent_before_child(

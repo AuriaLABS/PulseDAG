@@ -81,7 +81,7 @@ async fn real_noise_swarm_rejects_forged_reply_and_retries_v3_without_accepting_
                 header.nonce = *nonce;
                 evaluate_v3_header_pow(&header, CHAIN).unwrap().pow.accepted
             })
-            .expect("valid canonical KHeavyHash PoW in bounded fixture");
+            .expect("valid canonical PulseHash PoW in bounded fixture");
         header.nonce = nonce;
         let candidate = build_block_envelope_v3(CHAIN, header, txs).unwrap();
 

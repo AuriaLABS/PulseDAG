@@ -55,7 +55,7 @@ impl std::io::Write for FrameBuffer {
 }
 
 /// A verified proof/body frame, not an accepted block or monetary transition.
-/// No generic Deserialize or conversion to the historical KHeavyHash wrapper.
+/// No generic Deserialize or conversion to the generic wrapper.
 #[derive(Debug)]
 pub struct PulseHashHybridEnvelopeFrame {
     envelope: BlockEnvelopeV3,
@@ -165,7 +165,8 @@ mod tests {
     use pulsedag_core::{
         block_envelope_v3::inspect_dormant_native_hybrid_witness_root_v3,
         header_v3::{compute_block_hash_v3, BlockHeaderV3},
-        pow_v3::evaluate_v3_header_pow,
+        pow::{canonical_pow_engine, PowEngine},
+        pow_v3::v3_pow_preimage_bytes,
         tx_v3::TRANSACTION_VERSION_V3,
         tx_v3_bin::compute_reward_claim_id_v3_bin,
         types::TxOutput,
@@ -329,9 +330,12 @@ mod tests {
         envelope.header.nonce = (0..4096)
             .find(|nonce| {
                 envelope.header.nonce = *nonce;
-                evaluate_v3_header_pow(&envelope.header, CHAIN)
-                    .unwrap()
-                    .pow
+                canonical_pow_engine()
+                    .evaluate_pre_pow_bytes_with_nonce(
+                        &v3_pow_preimage_bytes(&envelope.header, CHAIN).unwrap(),
+                        *nonce,
+                        envelope.header.difficulty,
+                    )
                     .accepted
                     && profile.verify_header(&envelope.header, BITS).is_err()
             })

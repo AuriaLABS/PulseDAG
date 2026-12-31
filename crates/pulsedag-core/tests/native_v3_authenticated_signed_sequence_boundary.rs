@@ -1,4 +1,4 @@
-//! Dormant native-v3 test: independently authenticated KHeavyHash ancestry
+//! Dormant native-v3 test: independently authenticated PulseHash ancestry
 //! plus caller-specified signed-v2 UTXO order. NO canonical monetary ordering.
 //!
 //! Never feed diagnostic height/hash topological order into UTXO replay.
