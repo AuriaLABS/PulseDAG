@@ -29,7 +29,7 @@ pub(super) fn fixture(name: &str, chain: &str, ns: u64, config: u8) -> Fixture {
         pin: D8StartupPin::new(
             binding,
             digest("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
-            digest("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
+            digest("bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c"),
             [config; 32],
             ns,
         )

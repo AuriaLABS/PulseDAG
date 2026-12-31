@@ -23,7 +23,7 @@ use crate::{
 /// Never allow a legacy caller to validate this chain, even in a build
 /// without the PulseHash study. This is not a public network identifier.
 pub const K32_SETTLEMENT_CHAIN: &str =
-    "7f1b1a6057b58135ca8d9e74f3d6f7bd30dc82053b8faaf265cd80ad304b93c9";
+    "cf99e35ee6e13da3e053efe9f0e97601d615f126940f7faf7074dc0d2745d6ef";
 
 // Dedicated D=8 identities, in fixture order. The generic check below trusts
 // the bits that a header claims, so it must fail closed for these even when

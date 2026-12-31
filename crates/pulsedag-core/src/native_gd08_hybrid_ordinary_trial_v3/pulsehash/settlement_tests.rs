@@ -253,7 +253,7 @@ fn k32_zero_issuance_through_signed_spend() {
 
     let mut view = start_first_maturity_study(&binding, ns, &join.hash, &bodies, ELIGIBLE).unwrap();
     // Independently validate the old-only nonces sent by the HTTP worker.
-    for (block, nonce) in blocks[7205..].iter().zip([1, 6]) {
+    for (block, nonce) in blocks[7205..].iter().zip([1, 7]) {
         let header = &block.header;
         let seed = v3_pow_preimage_bytes(header, chain).unwrap();
         assert!(

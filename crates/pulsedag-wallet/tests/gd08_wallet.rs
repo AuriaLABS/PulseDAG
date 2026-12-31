@@ -25,7 +25,7 @@ use pulsedag_wallet::{
 };
 use serde_json::{json, Value};
 
-const GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
+const GENESIS: &str = "2f37698e62394c0a894b9613825aa2a2961c2d8a54c9f1a02461c274711fb73f";
 const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const OTHER_WORDS: &str =

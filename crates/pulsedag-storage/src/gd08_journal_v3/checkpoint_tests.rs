@@ -227,6 +227,46 @@ fn a_damaged_or_interrupted_checkpoint_is_refused_and_the_blocks_remain() {
             assert!(quick.is_err(), "checkpoint {at}");
         }
     }
+    // Provenance rows are compared by a full replay, and one by one when they are read.
+    let row = find("provenance/");
+    let mut flipped = row.1.clone();
+    flipped[0] ^= 1;
+    for change in [
+        (&row.0[..], None),
+        (&row.0[..], Some(&flipped[..])),
+        (b"provenance/zzz", Some(&b"1"[..])),
+    ] {
+        restore(&[change]);
+        assert!(open(&fixture, &startup, true).is_err());
+        let journal = open(&fixture, &startup, false).unwrap();
+        assert_eq!(journal.base().unwrap().generation, blocks.len() as u64);
+    }
+    // A row that cannot be read while work is built closes the writer; bad work does not.
+    restore(&[]);
+    let journal = open(&fixture, &startup, false).unwrap();
+    let base = journal.base().unwrap();
+    let bad = |_: &mut Gd08ChainV3<'_>| Err(PulseError::InvalidBlock("bad work".into()));
+    let unread = |_: &mut Gd08ChainV3<'_>| Err(PulseError::StorageError("unread row".into()));
+    assert!(matches!(
+        journal.build(&base, bad),
+        Err(Gd08JournalError::Rejected(_))
+    ));
+    assert_eq!(journal.base().unwrap(), base);
+    assert!(matches!(
+        journal.build(&base, unread),
+        Err(Gd08JournalError::Unavailable(_))
+    ));
+    assert!(journal.base().is_err() && journal.accept(&blocks[0]).is_err());
+    drop(journal);
+    // They belong to a checkpoint.
+    let mut alone: Vec<_> = good
+        .iter()
+        .filter(|(key, _)| !key.starts_with(b"body/") && !key.starts_with(b"provenance/"))
+        .map(|(key, _)| (&key[..], None))
+        .collect();
+    alone.retain(|(key, _)| *key != HEAD_KEY);
+    restore(&alone);
+    assert!(open(&fixture, &startup, false).is_err());
     // A damaged old body is found when somebody asks for it, or by a full replay.
     let spaced = [good[0].1.as_slice(), b" "].concat();
     restore(&[(one.as_bytes(), Some(&spaced))]);

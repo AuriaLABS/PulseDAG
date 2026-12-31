@@ -126,7 +126,7 @@ async fn mine_maturity() {
         ),
         "k32" => (
             include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
-            [1, 6][index],
+            [1, 7][index],
         ),
         _ => panic!("unknown maturity fixture"),
     };

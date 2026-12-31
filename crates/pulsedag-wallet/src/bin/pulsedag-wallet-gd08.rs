@@ -37,7 +37,7 @@ const USAGE: &str = "usage: pulsedag-wallet-gd08 COMMAND [--option VALUE]...
 The password is the first line of standard input. verify-backup also reads the recovery
 words and an optional BIP-39 passphrase.";
 /// Independent pin from docs/fixtures/pulsehash_v1_1_k32_settlement.json.
-const GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
+const GENESIS: &str = "2f37698e62394c0a894b9613825aa2a2961c2d8a54c9f1a02461c274711fb73f";
 /// A node lists up to 1,000 coins.
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 /// A canonical spend has at most 64 inputs of about 11 KB in hex each.

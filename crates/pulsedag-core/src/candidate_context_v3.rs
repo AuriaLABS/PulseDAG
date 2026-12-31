@@ -162,6 +162,10 @@ pub fn preflight_authenticated_pulsehash_d8_candidate(
     let binding = startup.binding();
     let chain = binding.chain_id();
     let genesis = hex::encode(binding.genesis_hash());
+    // The bounded replay chooses the difficulty rule by chain.
+    if startup.counts_blue_blocks() != (chain == crate::pow_v3::K32_SETTLEMENT_CHAIN) {
+        return Err(invalid("PulseHash D=8 work rules of another study"));
+    }
     // Reserve room for the canonical root and the candidate before copying
     // any supplied history. The shared replay enforces tighter profile caps.
     if history.len() >= MAX_DORMANT_V3_DAG_HEADERS - 1 {
@@ -247,6 +251,10 @@ pub fn preview_authenticated_pulsehash_d8_template(
     let binding = startup.binding();
     let chain = binding.chain_id();
     let genesis = hex::encode(binding.genesis_hash());
+    // The bounded replay chooses the difficulty rule by chain.
+    if startup.counts_blue_blocks() != (chain == crate::pow_v3::K32_SETTLEMENT_CHAIN) {
+        return Err(invalid("PulseHash D=8 work rules of another study"));
+    }
     if history.len() >= MAX_DORMANT_V3_DAG_HEADERS - 1 {
         return Err(invalid(
             "PulseHash D=8 template history exceeds local budget",

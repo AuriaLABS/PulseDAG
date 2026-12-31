@@ -1,5 +1,10 @@
 //! The node's own checkpoint inside its GD-08 journal.
 //!
+//! Provenance rows below the point move to disk for good: each checkpoint adds the new
+//! ones and the node reads them from there. The checkpoint commits to all their changes,
+//! but opening does not read them again. Each has a checksum that is checked when it is
+//! used, and only the full replay notices one that is gone.
+//!
 //! Every accepted body stays on disk. A checkpoint only spares the node the replay of
 //! the blocks below its finality point, and the memory for them. The head commits to the
 //! manifest and the manifest to the checkpoint, and all are written in one synced batch.
@@ -12,14 +17,52 @@
 
 use std::collections::BTreeSet;
 
-use pulsedag_core::gd08_chain_v3::{gd08_manifest_digest_v3, Gd08CheckpointV3};
+use pulsedag_core::gd08_chain_v3::{
+    gd08_manifest_digest_v3, Gd08CheckpointV3, Gd08CutV3, ProvenanceStoreV3,
+};
 use serde::{Deserialize, Serialize};
 
 use super::*;
 
-const SCHEMA: &str = "pulsedag-native-v3-gd08-checkpoint-v1";
+const SCHEMA: &str = "pulsedag-native-v3-gd08-checkpoint-v2";
 pub(super) const MANIFEST_KEY: &[u8] = b"checkpoint/manifest";
+/// Provenance rows, under their own keys. Nothing sorts between the two.
+pub(super) const ROWS: &[u8] = b"provenance/";
+pub(super) const ROWS_END: &[u8] = b"provenance0";
 const CHUNK: usize = 1 << 20;
+
+fn row_key(key: &[u8]) -> Vec<u8> {
+    [ROWS, key].concat()
+}
+
+struct Rows(Arc<DB>);
+
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Rows")
+    }
+}
+
+impl ProvenanceStoreV3 for Rows {
+    fn row(&self, key: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        self.0.get(row_key(key)).map_err(message)
+    }
+}
+
+/// Whether the stored provenance is exactly `rows`, which are sorted.
+fn has_rows(db: &DB, rows: &[(Vec<u8>, Vec<u8>)]) -> Result<bool, String> {
+    let mut rows = rows.iter();
+    for row in db.iterator(IteratorMode::From(ROWS, rocksdb::Direction::Forward)) {
+        let (key, value) = row.map_err(message)?;
+        let Some(key) = key.strip_prefix(ROWS) else {
+            break;
+        };
+        if rows.next().map(|(k, v)| (&k[..], &v[..])) != Some((key, &value[..])) {
+            return Ok(false);
+        }
+    }
+    Ok(rows.next().is_none())
+}
 
 fn chunk_key(generation: u64, part: usize) -> String {
     format!("checkpoint/{generation:016x}/{part:08x}")
@@ -93,6 +136,9 @@ fn read_ids(db: &DB, manifest: &Manifest) -> Result<Vec<BlockId>, String> {
     let mut ids = Vec::new();
     for row in db.iterator(IteratorMode::From(b"id/", rocksdb::Direction::Forward)) {
         let (key, value) = row.map_err(message)?;
+        if !key.starts_with(b"id/") {
+            break;
+        }
         let generation = ids.len() as u64 + 1;
         if key.as_ref() != id_key(generation).as_bytes() {
             return Err("unexpected GD-08 journal row".into());
@@ -108,7 +154,7 @@ fn read_ids(db: &DB, manifest: &Manifest) -> Result<Vec<BlockId>, String> {
 impl<'a> State<'a> {
     /// Continue from the stored checkpoint. Bodies below its point are not read.
     pub(super) fn from_checkpoint(
-        db: &DB,
+        db: &Arc<DB>,
         startup: &'a AuthenticatedD8Startup<'_>,
         profile: &'a CpuProfile,
         genesis: &BlockEnvelopeV3,
@@ -132,9 +178,15 @@ impl<'a> State<'a> {
             }
             later.push(block);
         }
-        let chain =
-            Gd08ChainV3::resume_with_depths(startup.binding(), profile, checkpoint, later, depths)
-                .map_err(message)?;
+        let chain = Gd08ChainV3::resume_with_depths(
+            startup.binding(),
+            profile,
+            checkpoint,
+            Arc::new(Rows(db.clone())),
+            later,
+            depths,
+        )
+        .map_err(message)?;
         Ok(Self {
             chain,
             generation: manifest.generation,
@@ -146,51 +198,59 @@ impl<'a> State<'a> {
         })
     }
 
-    /// Make a checkpoint, unless the finality point has not moved, and forget what lies
-    /// below it. Returns the rows to write.
-    fn advance(&mut self, pin: &[u8]) -> Result<Option<(Manifest, Vec<u8>)>, String> {
-        let Some(checkpoint) = self.chain.checkpoint().map_err(message)? else {
+    /// Make a checkpoint, unless the finality point has not moved. Once its rows are
+    /// stored, `forget` drops what lies below its point.
+    fn cut(&mut self, pin: &[u8]) -> Result<Option<(Manifest, Gd08CutV3, Vec<u8>)>, String> {
+        let Some(cut) = self.chain.checkpoint().map_err(message)? else {
             return Ok(None);
         };
-        self.chain.forget_below_finality().map_err(message)?;
-        let bytes = serde_json::to_vec(&checkpoint).map_err(message)?;
+        let bytes = serde_json::to_vec(&cut.checkpoint).map_err(message)?;
         let later = (1..)
             .zip(&self.order)
-            .filter(|(_, id)| self.chain.body(id).is_some())
+            .filter(|(_, id)| cut.kept.contains(*id))
             .map(|(generation, _)| generation)
             .collect();
         let manifest = Manifest {
             schema: SCHEMA.into(),
             startup_pin: hex::encode(pin),
             generation: self.generation,
-            point: checkpoint.point().to_owned(),
-            digest: hex::encode(checkpoint.digest().map_err(message)?),
+            point: cut.checkpoint.point().to_owned(),
+            digest: hex::encode(cut.checkpoint.digest().map_err(message)?),
             chunks: bytes.len().div_ceil(CHUNK),
             later,
         };
         let commitment = commitment(&manifest.encode()?);
         self.checkpoint = Some((manifest.clone(), commitment));
-        Ok(Some((manifest, bytes)))
+        Ok(Some((manifest, cut, bytes)))
     }
 
-    /// During a full replay: the checkpoint made here must be the stored one.
+    fn forget(&mut self, db: &Arc<DB>) -> Result<(), String> {
+        let rows = Arc::new(Rows(db.clone()));
+        self.chain.forget_below_finality(rows).map_err(message)
+    }
+
+    /// During a full replay: the checkpoint made here must be the stored one, and the
+    /// provenance that this replay kept in memory must be on disk.
     pub(super) fn verify_checkpoint(
         &mut self,
-        db: &DB,
+        db: &Arc<DB>,
         pin: &[u8],
         stored: &(Manifest, String),
     ) -> Result<(), String> {
         let ids = read_ids(db, &stored.0)?;
         read_checkpoint(db, &stored.0)?;
-        self.advance(pin)?;
+        let made = self.cut(pin)?;
         let same = self
             .checkpoint
             .as_ref()
             .is_some_and(|(_, commitment)| *commitment == stored.1);
-        if !same || ids != self.order {
+        let Some((_, cut, _)) = made.filter(|_| same && ids == self.order) else {
             return Err("GD-08 checkpoint differs from replay".into());
+        };
+        if !has_rows(db, &cut.rows)? {
+            return Err("stored GD-08 provenance differs from replay".into());
         }
-        Ok(())
+        self.forget(db)
     }
 }
 
@@ -226,9 +286,9 @@ impl Gd08JournalV3<'_> {
         let mut state = guard.take().ok_or_else(unavailable)?;
         self.require_stored_head(&state)?;
         let made = state
-            .advance(&self.pin)
+            .cut(&self.pin)
             .map_err(Gd08JournalError::Unavailable)?;
-        let Some((manifest, bytes)) = made else {
+        let Some((manifest, cut, bytes)) = made else {
             *guard = Some(state);
             return Ok(None);
         };
@@ -247,10 +307,17 @@ impl Gd08JournalV3<'_> {
         for (generation, id) in (1..).zip(&state.order).skip(since as usize) {
             batch.put(id_key(generation), id);
         }
+        for (key, row) in &cut.rows {
+            batch.put(row_key(key), row);
+        }
         let encoded = manifest.encode().map_err(Gd08JournalError::Unavailable)?;
         batch.put(MANIFEST_KEY, encoded);
         batch.put(HEAD_KEY, &state.head);
         persist(&self.db, batch).map_err(Gd08JournalError::Unavailable)?;
+        drop(cut);
+        state
+            .forget(&self.db)
+            .map_err(Gd08JournalError::Unavailable)?;
         *guard = Some(state);
         Ok(Some(manifest.generation))
     }

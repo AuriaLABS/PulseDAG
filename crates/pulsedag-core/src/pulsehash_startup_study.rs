@@ -3,6 +3,7 @@
 use crate::{
     genesis_v3::dormant_native_genesis_envelope_v3_ns,
     hybrid_authorization::{verify_hybrid, HybridAuthSignature},
+    pow_v3::K32_SETTLEMENT_CHAIN,
     ChainBindingV3,
 };
 
@@ -74,11 +75,15 @@ const D8_DOMAIN: &[u8] = b"PulseDAG/PulseHash/startup-pin-d8-study/v1";
 const D8_SPEC: &str = "70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783";
 const D8_WORK: &str = "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6";
 
+/// The D=8 rules that count blue blocks, docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt.
+const D8_BLUE_WORK: &str = "bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c";
+
 /// Locally configured matrix/Q64/D=8 study pin. The effective chain ID and
 /// config digest still come from a trusted local candidate, not a peer.
 pub struct D8StartupPin {
     binding: ChainBindingV3,
     payload: Vec<u8>,
+    counts_blue: bool,
 }
 
 impl D8StartupPin {
@@ -90,12 +95,15 @@ impl D8StartupPin {
         genesis_timestamp_ns: u64,
     ) -> Option<Self> {
         let chain = binding.chain_id();
+        let counts_blue = hex::encode(work_rule_digest) == D8_BLUE_WORK;
         if chain.len() != 64
             || !chain
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
             || hex::encode(algorithm_digest) != D8_SPEC
-            || hex::encode(work_rule_digest) != D8_WORK
+            // The settlement chain has always one rule; see `counts_blue_blocks`.
+            || !(counts_blue || hex::encode(work_rule_digest) == D8_WORK)
+            || chain == K32_SETTLEMENT_CHAIN && !counts_blue
             || config_digest == [0; 32]
         {
             return None;
@@ -111,7 +119,11 @@ impl D8StartupPin {
         payload.extend(hex::decode(chain).ok()?);
         payload.extend(binding.genesis_hash());
         payload.extend(genesis_timestamp_ns.to_le_bytes());
-        Some(Self { binding, payload })
+        Some(Self {
+            binding,
+            payload,
+            counts_blue,
+        })
     }
 
     pub fn payload(&self) -> &[u8] {
@@ -131,6 +143,7 @@ impl D8StartupPin {
             .then_some(AuthenticatedD8Startup {
                 binding: &self.binding,
                 payload: self.payload(),
+                counts_blue: self.counts_blue,
             })
     }
 }
@@ -140,11 +153,18 @@ impl D8StartupPin {
 pub struct AuthenticatedD8Startup<'a> {
     binding: &'a ChainBindingV3,
     payload: &'a [u8],
+    counts_blue: bool,
 }
 
 impl AuthenticatedD8Startup<'_> {
     pub fn binding(&self) -> &ChainBindingV3 {
         self.binding
+    }
+
+    /// Whether the signed work rules count blue blocks, as GD-08 histories require, or only
+    /// the selected chain, as the older bounded studies do.
+    pub fn counts_blue_blocks(&self) -> bool {
+        self.counts_blue
     }
 
     /// The exact locally authenticated domain, algorithm, work, configuration,
@@ -190,6 +210,13 @@ mod tests {
         let work = digest(D8_WORK);
         let local = binding(TIME);
         assert!(D8StartupPin::new(local.clone(), spec, work, CONFIG, TIME).is_some());
+        let blue = D8StartupPin::new(local.clone(), spec, digest(D8_BLUE_WORK), CONFIG, TIME);
+        assert!(blue.is_some_and(|pin| pin.counts_blue && pin.payload().len() == 210));
+        // The settlement chain cannot be opened under the older rule.
+        let genesis = dormant_native_genesis_envelope_v3_ns(K32_SETTLEMENT_CHAIN, TIME).unwrap();
+        let settlement = ChainBindingV3::new(K32_SETTLEMENT_CHAIN, digest(&genesis.hash)).unwrap();
+        assert!(D8StartupPin::new(settlement.clone(), spec, work, CONFIG, TIME).is_none());
+        assert!(D8StartupPin::new(settlement, spec, digest(D8_BLUE_WORK), CONFIG, TIME).is_some());
         assert!(D8StartupPin::new(local.clone(), [4; 32], work, CONFIG, TIME).is_none());
         assert!(D8StartupPin::new(local.clone(), spec, [4; 32], CONFIG, TIME).is_none());
         assert!(D8StartupPin::new(local.clone(), spec, work, [0; 32], TIME).is_none());

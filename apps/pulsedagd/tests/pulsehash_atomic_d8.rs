@@ -219,10 +219,16 @@ impl FixtureIdentity {
         config_digest: [u8; 32],
         genesis_timestamp_ns: u64,
     ) -> Self {
+        // Only the settlement chain counts blue blocks.
+        let work = if binding.chain_id() == pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN {
+            "bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c"
+        } else {
+            "aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"
+        };
         let pin = D8StartupPin::new(
             binding,
             bytes32("70347c83b67766b02625b5d289c86b4b654600e40d6f2d925cc3f94eab150783"),
-            bytes32("aefa0aba21c331ddaa00269f771c4de68d7a646a5543f069f641a5785101eab6"),
+            bytes32(work),
             config_digest,
             genesis_timestamp_ns,
         )

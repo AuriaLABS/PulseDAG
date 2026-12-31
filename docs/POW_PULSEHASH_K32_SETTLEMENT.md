@@ -10,11 +10,15 @@ public genesis, finality, live RPC route or monetary mining is enabled.
 The [fixture](fixtures/pulsehash_v1_1_k32_settlement.json) pins the chain,
 genesis, selected parent, ordered roles, five red IDs, signed transaction,
 rolling transcript digest and three settlement boundaries. The identity
-incorporates the matrix algorithm, Q64 work, D=8 retarget rules, eligible-only
+incorporates the matrix algorithm, Q64 work, the D=8 rules that count blue blocks, eligible-only
 accounting, K=32, eight parents, 128 headers including genesis, and 7,200
 economic intervals. The Python generator derives these commitments from
 the source rules. Rust checks the exact chain and genesis and refuses the
 all-envelope hypothesis for this profile.
+
+Every block is dated by its blue score, 500 ms for each position. The join merges 30 blue
+blocks and is dated 31 positions after its parent, so the target stays constant only under a
+rule that counts them. Python checks this for each block.
 
 Eight separate five-block arms reach one join at height 6. Six selected
 positions including the join and 30 merge blues earn 13,186,688,303 atoms
@@ -57,7 +61,7 @@ python3 scripts/test_pulsehash_d8_loopback.py
 ```
 
 The expected compact JSON SHA-256 is
-`f2543d8ac056f567c98c0f77b3a129d9756f6caed398968b9e2dd6dfed3e1e09`.
+`7b29d5be0caaf20ddd902483dff8376bce406b0e658cbd6c6d32c2a7e6dfed5e`.
 The exchange consumes a fixed public test signature. Optional `--emit`
 regenerates pins using OpenSSL with ML-DSA support and public test seeds.
 Never use these keys for funds.

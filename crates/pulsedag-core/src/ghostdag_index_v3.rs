@@ -23,7 +23,7 @@ use crate::{
     native_ghostdag_policy_candidate_v3::{scaled_work, CandidateWork512},
     pow_v3::pulsehash_cpu_study::CpuProfile,
     retarget_v3::{
-        expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample,
+        expected_difficulty_for_pulsehash_d8_blue_window_ns, V3BlueRetargetSample,
         PRODUCTION_V3_RETARGET_WINDOW,
     },
     types::BlockId,
@@ -104,6 +104,9 @@ pub struct GhostdagIndexV3 {
     /// Blocks without children.
     tips: BTreeSet<Index>,
     depth: Depth,
+    /// Trial of another difficulty rule.
+    #[cfg(test)]
+    trial: Option<cadence_tests::Trial>,
     /// Older history was left out.
     is_cut: bool,
 }
@@ -141,6 +144,8 @@ impl GhostdagIndexV3 {
             best: 0,
             tips: BTreeSet::from([0]),
             depth: Depth::new(),
+            #[cfg(test)]
+            trial: None,
             is_cut: false,
         })
     }
@@ -580,14 +585,16 @@ impl GhostdagIndexV3 {
         let samples: Vec<_> = self
             .selected_chain(selected)
             .take(PRODUCTION_V3_RETARGET_WINDOW)
-            .map(|index| V3RetargetSample {
-                timestamp_ns: self.nodes[index].header.timestamp_ns,
-                bits: self.nodes[index].header.difficulty,
-            })
+            .map(|index| V3BlueRetargetSample::from(&self.nodes[index].header))
             .collect();
-        let expected_bits = expected_difficulty_for_pulsehash_d8_window_ns(&samples)
+        let expected_bits = expected_difficulty_for_pulsehash_d8_blue_window_ns(&samples)
             .map_err(|error| reject(format!("difficulty window: {error:?}")))?
             .expected_bits;
+        #[cfg(test)]
+        let expected_bits = match self.trial {
+            Some(trial) => self.trial_bits(selected, trial),
+            None => expected_bits,
+        };
         Ok(Derived {
             parents,
             selected,
@@ -611,6 +618,12 @@ impl GhostdagIndexV3 {
     }
 }
 
+#[cfg(test)]
+#[path = "ghostdag_index_v3/attack_tests.rs"]
+mod attack_tests;
+#[cfg(test)]
+#[path = "ghostdag_index_v3/cadence_tests.rs"]
+mod cadence_tests;
 #[cfg(test)]
 #[path = "ghostdag_index_v3/cut_tests.rs"]
 mod cut_tests;
