@@ -10,7 +10,10 @@
 //! nothing in the chain, so a checkpoint is only as good as its origin. The caller must
 //! authenticate [`Gd08CheckpointV3::digest`] before it resumes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,11 +29,12 @@ use crate::{
     ghostdag_index_v3::{CutBlockV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3, MERGE_DEPTH_V3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
     pow_v3::pulsehash_cpu_study::CpuProfile,
+    spend_authorization_v3::{ProvenanceStoreV3, StoredRowsV3},
     tx_v3::ChainBindingV3,
     types::BlockId,
 };
 
-const DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint:v1";
+const DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint:v2";
 
 const MANIFEST_DOMAIN: &[u8] = b"PulseDAG:gd08-checkpoint-manifest:v1";
 
@@ -66,6 +70,17 @@ pub struct Gd08CheckpointV3 {
     ledger: Gd08LedgerRowsV3,
 }
 
+/// A checkpoint and what the writer has to store with it.
+#[derive(Debug, Clone)]
+pub struct Gd08CutV3 {
+    pub checkpoint: Gd08CheckpointV3,
+    /// New provenance rows. Added to those of earlier checkpoints they are complete, and
+    /// the checkpoint commits to how they came about.
+    pub rows: StoredRowsV3,
+    /// The accepted blocks whose bodies [`Gd08ChainV3::resume`] needs.
+    pub kept: BTreeSet<BlockId>,
+}
+
 impl Gd08CheckpointV3 {
     /// The finality point that this state belongs to.
     pub fn point(&self) -> &str {
@@ -76,7 +91,7 @@ impl Gd08CheckpointV3 {
         &self.blocks
     }
 
-    /// Commits to every field.
+    /// Commits to every field, and through one of them to the provenance.
     pub fn digest(&self) -> Result<[u8; 32], PulseError> {
         struct Sink(Sha256);
         impl std::io::Write for Sink {
@@ -97,7 +112,7 @@ impl Gd08CheckpointV3 {
 impl<'a> Gd08ChainV3<'a> {
     /// The state at the finality point, or `None` while that is still where this history
     /// starts. The ledger goes there and comes back to the tip.
-    pub fn checkpoint(&mut self) -> Result<Option<Gd08CheckpointV3>, PulseError> {
+    pub fn checkpoint(&mut self) -> Result<Option<Gd08CutV3>, PulseError> {
         let point = self.index.finality_point().to_owned();
         if point == self.base.0 {
             return Ok(None);
@@ -112,14 +127,28 @@ impl<'a> Gd08ChainV3<'a> {
             ledger: self.ledger.rows(|id| index.contains(id)),
             point,
         };
+        let cut = Gd08CutV3 {
+            checkpoint,
+            rows: self.ledger.provenance_rows(),
+            kept: self
+                .bodies
+                .keys()
+                .filter(|id| index.keeps_body(id))
+                .cloned()
+                .collect(),
+        };
         let tip = self.tip.clone();
         self.move_to(&tip)?;
-        Ok(Some(checkpoint))
+        Ok(Some(cut))
     }
 
     /// Drop everything that no later block can need. The history then starts at the
     /// finality point and keeps the bodies of the blocks that do not lie below it.
-    pub fn forget_below_finality(&mut self) -> Result<(), PulseError> {
+    /// `store` must already have the rows of [`Self::checkpoint`] for the same point.
+    pub fn forget_below_finality(
+        &mut self,
+        store: Arc<dyn ProvenanceStoreV3>,
+    ) -> Result<(), PulseError> {
         let point = self.index.finality_point().to_owned();
         if point == self.base.0 {
             return Ok(());
@@ -130,7 +159,14 @@ impl<'a> Gd08ChainV3<'a> {
         let header = index
             .header(&point)
             .ok_or_else(|| reject("missing finality point"))?;
-        let ledger = Gd08LedgerV3::from_rows(self.binding, self.base.1.cadence(), rows, header)?;
+        let ledger = Gd08LedgerV3::from_rows(
+            self.binding,
+            self.base.1.cadence(),
+            rows,
+            header,
+            store.clone(),
+        )?;
+        self.ledger.store_provenance(store)?;
         // The ledger in use keeps rows that the retained changes still name.
         self.base = (point, ledger);
         self.bodies.retain(|id, _| index.keeps_body(id));
@@ -144,15 +180,17 @@ impl<'a> Gd08ChainV3<'a> {
     }
 
     /// Continue from an authenticated checkpoint. `later` are the accepted blocks that
-    /// do not lie below its point, in the order of acceptance, each parent first.
+    /// do not lie below its point, in the order of acceptance, each parent first. `store`
+    /// has the provenance rows of this checkpoint and all before it.
     pub fn resume(
         binding: &'a ChainBindingV3,
         profile: &'a CpuProfile,
         checkpoint: Gd08CheckpointV3,
+        store: Arc<dyn ProvenanceStoreV3>,
         later: impl IntoIterator<Item = BlockEnvelopeV3>,
     ) -> Result<Self, PulseError> {
         let depths = (MERGE_DEPTH_V3, FINALITY_DEPTH_V3);
-        Self::resume_with_depths(binding, profile, checkpoint, later, depths)
+        Self::resume_with_depths(binding, profile, checkpoint, store, later, depths)
     }
 
     /// See [`Self::new_with_depths`].
@@ -161,17 +199,19 @@ impl<'a> Gd08ChainV3<'a> {
         binding: &'a ChainBindingV3,
         profile: &'a CpuProfile,
         checkpoint: Gd08CheckpointV3,
+        store: Arc<dyn ProvenanceStoreV3>,
         later: impl IntoIterator<Item = BlockEnvelopeV3>,
         depths: (u64, u64),
     ) -> Result<Self, PulseError> {
         let rules = (GHOSTDAG_K_V3, &PRODUCTION_CADENCE_V3[..]);
-        Self::resume_with(binding, profile, checkpoint, later, rules, depths)
+        Self::resume_with(binding, profile, checkpoint, store, later, rules, depths)
     }
 
     pub(super) fn resume_with(
         binding: &'a ChainBindingV3,
         profile: &'a CpuProfile,
         checkpoint: Gd08CheckpointV3,
+        store: Arc<dyn ProvenanceStoreV3>,
         later: impl IntoIterator<Item = BlockEnvelopeV3>,
         (k, cadence): (usize, &'a [MonetaryCadenceSegment]),
         depths: (u64, u64),
@@ -189,7 +229,7 @@ impl<'a> Gd08ChainV3<'a> {
         let header = index
             .header(&point)
             .ok_or_else(|| reject("missing finality point"))?;
-        let ledger = Gd08LedgerV3::from_rows(binding, cadence, checkpoint.ledger, header)?;
+        let ledger = Gd08LedgerV3::from_rows(binding, cadence, checkpoint.ledger, header, store)?;
         let mut beside: BTreeMap<BlockId, CutBlockV3> = checkpoint
             .blocks
             .into_iter()

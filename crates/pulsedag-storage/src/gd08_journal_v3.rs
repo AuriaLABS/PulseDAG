@@ -20,11 +20,12 @@
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
+    errors::PulseError,
     gd08_chain_v3::{check_stored_body_v3, Gd08AcceptanceV3, Gd08ChainV3},
     gd08_ledger_v3::{Gd08LedgerV3, Gd08TotalsV3},
     ghostdag_index_v3::{MiningParentsV3, FINALITY_DEPTH_V3, MERGE_DEPTH_V3},
@@ -174,7 +175,7 @@ impl State<'_> {
 }
 
 pub struct Gd08JournalV3<'a> {
-    db: DB,
+    db: Arc<DB>,
     pin: Vec<u8>,
     binding: &'a ChainBindingV3,
     state: Mutex<Option<State<'a>>>,
@@ -206,7 +207,7 @@ impl<'a> Gd08JournalV3<'a> {
         let db = DB::open(&options, path.join(STORE)).map_err(message)?;
         write(&db, None, &state.head)?;
         Ok(Self {
-            db,
+            db: Arc::new(db),
             pin: startup.payload().to_vec(),
             binding: startup.binding(),
             state: Mutex::new(Some(state)),
@@ -249,7 +250,7 @@ impl<'a> Gd08JournalV3<'a> {
         if !store.is_dir() {
             return Err("GD-08 journal is missing".into());
         }
-        let db = DB::open(&Options::default(), store).map_err(message)?;
+        let db = Arc::new(DB::open(&Options::default(), store).map_err(message)?);
         let stored = checkpoint::read_manifest(&db, pin)?;
         let mut others = checkpoint::expected_keys(stored.as_ref().map(|(manifest, _)| manifest));
         let ids = stored
@@ -288,6 +289,11 @@ impl<'a> Gd08JournalV3<'a> {
         let mut rows = db.raw_iterator();
         rows.seek_to_first();
         while let Some(key) = rows.key() {
+            // A replay compares all of them. Otherwise each is checked when it is read.
+            if stored.is_some() && key.starts_with(checkpoint::ROWS) {
+                rows.seek(checkpoint::ROWS_END);
+                continue;
+            }
             if key == body_key(bodies + 1).as_bytes() {
                 bodies += 1;
             } else if key == checkpoint::id_key(id_rows + 1).as_bytes() {
@@ -359,7 +365,7 @@ impl<'a> Gd08JournalV3<'a> {
             .index()
             .mining_parents(now_ns)
             .map(|parents| (base, parents))
-            .map_err(|error| Gd08JournalError::Rejected(message(error)))
+            .map_err(refused)
     }
 
     /// Build unsolved work on exactly the state named by `base`.
@@ -377,7 +383,7 @@ impl<'a> Gd08JournalV3<'a> {
             .ok_or_else(unavailable)?
             .chain
             .draft(parents, timestamp_ns, transactions)
-            .map_err(|error| Gd08JournalError::Rejected(message(error)))
+            .map_err(refused)
     }
 
     /// Like [`Self::draft`], with the candidates that settle in this block. Those that
@@ -397,7 +403,7 @@ impl<'a> Gd08JournalV3<'a> {
             .ok_or_else(unavailable)?
             .chain
             .compose(parents, timestamp_ns, claim, candidates)
-            .map_err(|error| Gd08JournalError::Rejected(message(error)))
+            .map_err(refused)
     }
 
     /// Read the published base and the selected tip's ledger under one writer lock.
@@ -531,15 +537,18 @@ impl<'a> Gd08JournalV3<'a> {
         // leaves the writer closed unless the state is explicitly put back.
         let mut state = guard.take().ok_or_else(unavailable)?;
         self.require_stored_head(&state)?;
-        let accepted = encode_body(block).and_then(|body| {
-            let receipt = state.chain.accept(block).map_err(message)?;
-            Ok((body, receipt))
-        });
+        let accepted = encode_body(block)
+            .map_err(Gd08JournalError::Rejected)
+            .and_then(|body| {
+                let receipt = state.chain.accept(block).map_err(refused)?;
+                Ok((body, receipt))
+            });
         let (body, receipt) = match accepted {
             Ok(accepted) => accepted,
+            Err(error @ Gd08JournalError::Unavailable(_)) => return Err(error),
             Err(error) => {
                 *guard = Some(state);
-                return Err(Gd08JournalError::Rejected(error));
+                return Err(error);
             }
         };
         state.generation = state
@@ -591,6 +600,14 @@ impl<'a> Gd08JournalV3<'a> {
             return Err(Gd08JournalError::Stale);
         }
         Ok(())
+    }
+}
+
+/// A block or draft was refused, unless this node could not read its own rows.
+fn refused(error: PulseError) -> Gd08JournalError {
+    match error {
+        PulseError::StorageError(_) => Gd08JournalError::Unavailable(message(error)),
+        _ => Gd08JournalError::Rejected(message(error)),
     }
 }
 
