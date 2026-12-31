@@ -23,7 +23,7 @@ use crate::{
     native_ghostdag_policy_candidate_v3::{scaled_work, CandidateWork512},
     pow_v3::pulsehash_cpu_study::CpuProfile,
     retarget_v3::{
-        expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample,
+        expected_difficulty_for_pulsehash_d8_blue_window_ns, V3BlueRetargetSample,
         PRODUCTION_V3_RETARGET_WINDOW,
     },
     types::BlockId,
@@ -102,9 +102,9 @@ pub struct GhostdagIndexV3 {
     /// Blocks without children.
     tips: BTreeSet<Index>,
     depth: Depth,
-    /// Trial of the difficulty rule that counts blue blocks, over so many of them.
+    /// Trial of another difficulty rule.
     #[cfg(test)]
-    blue_window: Option<usize>,
+    trial: Option<cadence_tests::Trial>,
 }
 
 mod depth;
@@ -138,7 +138,7 @@ impl GhostdagIndexV3 {
             tips: BTreeSet::from([0]),
             depth: Depth::new(),
             #[cfg(test)]
-            blue_window: None,
+            trial: None,
         })
     }
 
@@ -570,17 +570,14 @@ impl GhostdagIndexV3 {
         let samples: Vec<_> = self
             .selected_chain(selected)
             .take(PRODUCTION_V3_RETARGET_WINDOW)
-            .map(|index| V3RetargetSample {
-                timestamp_ns: self.nodes[index].header.timestamp_ns,
-                bits: self.nodes[index].header.difficulty,
-            })
+            .map(|index| V3BlueRetargetSample::from(&self.nodes[index].header))
             .collect();
-        let expected_bits = expected_difficulty_for_pulsehash_d8_window_ns(&samples)
+        let expected_bits = expected_difficulty_for_pulsehash_d8_blue_window_ns(&samples)
             .map_err(|error| reject(format!("difficulty window: {error:?}")))?
             .expected_bits;
         #[cfg(test)]
-        let expected_bits = match self.blue_window {
-            Some(window) => self.blue_bits(selected, window),
+        let expected_bits = match self.trial {
+            Some(trial) => self.trial_bits(selected, trial),
             None => expected_bits,
         };
         Ok(Derived {

@@ -11,30 +11,39 @@ use super::{
 };
 use crate::{
     pow::{target_from_bits, PowTarget},
-    retarget_v3::{expected_difficulty_for_pulsehash_d8_blue_window_ns, V3BlueRetargetSample},
+    retarget_v3::expected_difficulty_for_pulsehash_d8_window_ns,
 };
 
+/// Another rule than the one in use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Trial {
+    /// The mean between selected blocks, as before 31 December 2026.
+    Selected,
+    /// The rule in use, over another number of selected blocks.
+    Window(usize),
+}
+
 impl GhostdagIndexV3 {
-    /// The proposed rule for a block on `selected`. Another window than the usual one is
-    /// reduced to its ends, which have the same mean.
-    pub(super) fn blue_bits(&self, selected: Index, window: usize) -> u32 {
+    pub(super) fn trial_bits(&self, selected: Index, trial: Trial) -> u32 {
+        let window = match trial {
+            Trial::Selected => PRODUCTION_V3_RETARGET_WINDOW,
+            Trial::Window(window) => window,
+        };
         let mut samples: Vec<_> = self
             .selected_chain(selected)
             .take(window)
-            .map(|index| V3BlueRetargetSample {
-                sample: V3RetargetSample {
-                    timestamp_ns: self.nodes[index].header.timestamp_ns,
-                    bits: self.nodes[index].header.difficulty,
-                },
-                blue_score: self.nodes[index].blue_score,
-            })
+            .map(|index| V3BlueRetargetSample::from(&self.nodes[index].header))
             .collect();
-        if samples.len() > PRODUCTION_V3_RETARGET_WINDOW {
+        let decision = if trial == Trial::Selected {
+            let samples: Vec<_> = samples.iter().map(|blue| blue.sample).collect();
+            expected_difficulty_for_pulsehash_d8_window_ns(&samples)
+        } else {
+            // The two ends have the same mean as the whole window.
             samples = vec![samples[0], samples[samples.len() - 1]];
-        }
-        expected_difficulty_for_pulsehash_d8_blue_window_ns(&samples)
-            .unwrap()
-            .expected_bits
+            samples.dedup();
+            expected_difficulty_for_pulsehash_d8_blue_window_ns(&samples)
+        };
+        decision.unwrap().expected_bits
     }
 }
 
@@ -62,7 +71,7 @@ fn run(count_blues: bool, delay: f64, limit: f64, seconds: f64, seed: u64) -> Sp
     let start = first.timestamp_ns;
     let hashes = limit / fraction(&target_from_bits(first.difficulty));
     let mut index = GhostdagIndexV3::new(&chain(), &first, GHOSTDAG_K_V3).unwrap();
-    index.blue_window = count_blues.then_some(PRODUCTION_V3_RETARGET_WINDOW);
+    index.trial = (!count_blues).then_some(Trial::Selected);
     let mut rng = Rng(seed);
     let mut on_the_way: std::collections::VecDeque<(f64, BlockHeaderV3)> = Default::default();
     let (mut now, mut found, mut half) = (0.001, 0_u64, None);
@@ -112,7 +121,7 @@ fn cadence_table() {
     let mut cases: Vec<_> = [0.001, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0, 2.0]
         .map(|delay| (true, delay, 100.0))
         .into();
-    // The rule in use has no equilibrium here: it reaches whatever the miners can do.
+    // The former rule has no equilibrium here: it reaches whatever the miners can do.
     cases.extend([(false, 0.5, 20.0), (false, 0.5, 40.0), (false, 1.0, 20.0)]);
     std::thread::scope(|threads| {
         for (blues, delay, limit) in cases {

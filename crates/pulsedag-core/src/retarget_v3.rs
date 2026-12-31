@@ -39,6 +39,20 @@ pub struct V3BlueRetargetSample {
     pub blue_score: u64,
 }
 
+#[cfg(any(test, feature = "pulsehash-study"))]
+impl From<&crate::header_v3::BlockHeaderV3> for V3BlueRetargetSample {
+    /// The committed score must already be checked.
+    fn from(header: &crate::header_v3::BlockHeaderV3) -> Self {
+        Self {
+            sample: V3RetargetSample {
+                timestamp_ns: header.timestamp_ns,
+                bits: header.difficulty,
+            },
+            blue_score: header.blue_score,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3RetargetDecision {
     pub expected_bits: u32,
@@ -65,6 +79,20 @@ pub enum V3SubsecondConsensusError {
     TimestampOverflow,
     #[error("v3 candidate timestamp exceeds the frozen future-drift limit")]
     FutureTimestamp,
+}
+
+/// The D=8 rule of a bounded study. Only the K=32 settlement chain counts blue blocks; the
+/// older studies keep the rule that their identities commit to.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub(crate) fn expected_difficulty_for_d8_study_ns(
+    chain_id: &str,
+    newest_first: &[V3BlueRetargetSample],
+) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
+    if chain_id == crate::pow_v3::K32_SETTLEMENT_CHAIN {
+        return expected_difficulty_for_pulsehash_d8_blue_window_ns(newest_first);
+    }
+    let samples: Vec<_> = newest_first.iter().map(|blue| blue.sample).collect();
+    expected_difficulty_for_pulsehash_d8_window_ns(&samples)
 }
 
 fn retarget_work_multiplier_bps(average_interval_ns: u64, divisor: i128) -> u64 {
@@ -132,7 +160,7 @@ pub fn expected_difficulty_for_pulsehash_d8_window_ns(
     expected_difficulty_with_divisor(newest_first, 8, None)
 }
 
-/// Proposed replacement of the rule above, not in use. The mean is the time for each blue
+/// The D=8 rule of the GD-08 index and the K=32 settlement study. The mean is the time for each blue
 /// block, and not for each selected one, so that blocks found in parallel count and
 /// issuance keeps to its schedule. Without merges both rules agree.
 /// See `docs/GD08_BLOCK_RATE.md`.

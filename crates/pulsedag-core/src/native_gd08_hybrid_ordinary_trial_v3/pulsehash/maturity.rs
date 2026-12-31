@@ -8,7 +8,7 @@ use crate::header_v3::compute_block_hash_v3;
 use crate::pow_v3::pulsehash_cpu_study::CpuJob;
 use crate::protocol::BLOCK_HEADER_VERSION_V3;
 use crate::retarget_v3::{
-    expected_difficulty_for_pulsehash_d8_window_ns, V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+    expected_difficulty_for_d8_study_ns, V3BlueRetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
 };
 use std::{collections::VecDeque, sync::Arc};
 
@@ -51,7 +51,7 @@ pub struct ReplayCommitments {
 pub struct FirstMaturity<'a> {
     binding: &'a ChainBindingV3,
     profile: Arc<CpuProfile>,
-    samples: Vec<V3RetargetSample>,
+    samples: Vec<V3BlueRetargetSample>,
     blue_score: u64,
     seen: BTreeSet<String>,
     pending: VecDeque<(u64, Utxo)>,
@@ -63,11 +63,8 @@ pub struct FirstMaturity<'a> {
     spine_len: usize,
 }
 
-fn sample(header: &BlockHeaderV3) -> V3RetargetSample {
-    V3RetargetSample {
-        timestamp_ns: header.timestamp_ns,
-        bits: header.difficulty,
-    }
+fn sample(header: &BlockHeaderV3) -> V3BlueRetargetSample {
+    header.into()
 }
 
 impl<'a> FirstMaturity<'a> {
@@ -305,7 +302,7 @@ impl<'a> FirstMaturity<'a> {
         {
             return Err(reject("expected complete pairs from one opening"));
         }
-        let targets = |v: &Self| [v.samples[1].bits, v.samples[0].bits];
+        let targets = |v: &Self| [v.samples[1].sample.bits, v.samples[0].sample.bits];
         let work = compare_d8_pair_work(targets(self), targets(incumbent))?;
         Ok(work
             .then_with(|| incumbent.current.tip.cmp(&self.current.tip))
@@ -338,7 +335,7 @@ impl<'a> FirstMaturity<'a> {
         if header.parents.as_slice() != std::slice::from_ref(&prior.tip)
             || header.height != add(prior.height, 1)?
             || header.blue_score != add(self.blue_score, 1)?
-            || header.timestamp_ns <= self.samples[0].timestamp_ns
+            || header.timestamp_ns <= self.samples[0].sample.timestamp_ns
         {
             return Err(reject("expected a direct selected child"));
         }
@@ -347,7 +344,7 @@ impl<'a> FirstMaturity<'a> {
 
     fn next_bits(&self) -> Result<u32, PulseError> {
         Ok(
-            expected_difficulty_for_pulsehash_d8_window_ns(&self.samples)
+            expected_difficulty_for_d8_study_ns(self.binding.chain_id(), &self.samples)
                 .map_err(|e| reject(format!("{e:?}")))?
                 .expected_bits,
         )

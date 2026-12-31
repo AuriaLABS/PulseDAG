@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::{
-    cadence_tests::fraction,
+    cadence_tests::{fraction, Trial},
     tests::{chain, genesis, header, Rng},
     *,
 };
@@ -28,8 +28,8 @@ const AHEAD: f64 = 2.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Case {
-    /// The proposed rule over so many selected blocks, or the rule in use.
-    pub blue_window: Option<usize>,
+    /// Another rule than the one in use.
+    pub trial: Option<Trial>,
     pub delay: f64,
     pub share: f64,
     pub plan: Plan,
@@ -42,7 +42,7 @@ pub(super) fn run(case: Case, seconds: f64, seed: u64) -> (f64, f64, f64) {
     let clock = |now: f64| start + (now * 1e9) as u64;
     let hashes = 64.0 / fraction(&target_from_bits(first.difficulty));
     let mut index = GhostdagIndexV3::new(&chain(), &first, GHOSTDAG_K_V3).unwrap();
-    index.blue_window = case.blue_window;
+    index.trial = case.trial;
     let mut own = index.clone();
     let mut rng = Rng(seed);
     let mut on_the_way: VecDeque<(f64, BlockHeaderV3)> = VecDeque::new();
@@ -160,15 +160,20 @@ fn attack_table() {
         Plan::Branch(8.0),
         Plan::Branch(15.0),
     ];
-    for blue_window in [None, Some(20), Some(120), Some(600)] {
+    for trial in [
+        Some(Trial::Selected),
+        None,
+        Some(Trial::Window(120)),
+        Some(Trial::Window(600)),
+    ] {
         for (share, delay) in [(0.1, 0.2), (0.33, 0.2), (0.33, 1.0), (0.45, 0.2)] {
-            // The rule in use has no equilibrium there.
-            if blue_window.is_none() && delay > 0.4 {
+            // The former rule has no equilibrium there.
+            if trial == Some(Trial::Selected) && delay > 0.4 {
                 continue;
             }
             for plan in plans {
                 let case = Case {
-                    blue_window,
+                    trial,
                     delay,
                     share,
                     plan,
@@ -180,7 +185,7 @@ fn attack_table() {
                     runs.iter().map(of).sum::<f64>() / runs.len() as f64
                 };
                 println!(
-                    "{blue_window:?} share {share} delay {delay} {plan:?}: {:.2}/s, gain {:.2}, red {:.0}%",
+                    "{trial:?} share {share} delay {delay} {plan:?}: {:.2}/s, gain {:.2}, red {:.0}%",
                     mean(|r| r.0),
                     mean(|r| r.1) / share,
                     100.0 * mean(|r| r.2)
@@ -190,7 +195,6 @@ fn attack_table() {
     }
 }
 
-/// The proposed rule without an attacker is the one of `cadence_tests`.
 #[test]
 fn counting_blue_blocks_keeps_the_rate_under_delay_and_attack() {
     for (share, delay, plan) in [
@@ -200,7 +204,7 @@ fn counting_blue_blocks_keeps_the_rate_under_delay_and_attack() {
         (0.33, 0.3, Plan::Branch(3.0)),
     ] {
         let case = Case {
-            blue_window: Some(PRODUCTION_V3_RETARGET_WINDOW),
+            trial: None,
             delay,
             share,
             plan,

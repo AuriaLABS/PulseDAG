@@ -5,13 +5,13 @@ use crate::{
     header_v3::compute_block_hash_v3,
     pow_v3::K32_SETTLEMENT_CHAIN,
     retarget_v3::{
-        expected_difficulty_for_pulsehash_d8_window_ns, expected_difficulty_for_v3_window_ns,
-        V3RetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
+        expected_difficulty_for_d8_study_ns, expected_difficulty_for_v3_window_ns,
+        V3BlueRetargetSample, PRODUCTION_V3_RETARGET_WINDOW,
     },
 };
 
 pub(super) const PULSEHASH_STUDY_K: usize = 3;
-const SETTLEMENT_GENESIS: &str = "0e5b7a5ea2ea17dc5175b70c3880384a8f79745b1b975fff9f6a0d2185400018";
+const SETTLEMENT_GENESIS: &str = "2f37698e62394c0a894b9613825aa2a2961c2d8a54c9f1a02461c274711fb73f";
 const SETTLEMENT_K: usize = 32;
 const MAX_SETTLEMENT_PARENTS: usize = 8;
 
@@ -159,9 +159,9 @@ fn replay_inner(
         let mut current = meta.selected_parent.as_ref();
         while let Some(parent) = current {
             let h = &headers[parent];
-            samples.push(V3RetargetSample {
-                timestamp_ns: h.timestamp_ns,
-                bits: h.difficulty,
+            samples.push(V3BlueRetargetSample {
+                blue_score: trial.blocks[parent].blue_score,
+                ..h.into()
             });
             if samples.len() == PRODUCTION_V3_RETARGET_WINDOW {
                 break;
@@ -169,8 +169,11 @@ fn replay_inner(
             current = trial.blocks[parent].selected_parent.as_ref();
         }
         let decision = match divisor {
-            2 => expected_difficulty_for_v3_window_ns(&samples),
-            8 => expected_difficulty_for_pulsehash_d8_window_ns(&samples),
+            2 => {
+                let samples: Vec<_> = samples.iter().map(|blue| blue.sample).collect();
+                expected_difficulty_for_v3_window_ns(&samples)
+            }
+            8 => expected_difficulty_for_d8_study_ns(chain_id, &samples),
             _ => return Err("unsupported work divisor"),
         }
         .map_err(|_| "window")?;

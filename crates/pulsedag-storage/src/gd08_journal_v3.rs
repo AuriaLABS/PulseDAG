@@ -218,6 +218,9 @@ impl<'a> Gd08JournalV3<'a> {
         profile: &'a CpuProfile,
         genesis: &BlockEnvelopeV3,
     ) -> Result<State<'a>, String> {
+        if !startup.counts_blue_blocks() {
+            return Err("GD-08 requires the work rules that count blue blocks".into());
+        }
         let chain = Gd08ChainV3::new(startup.binding(), profile, genesis).map_err(message)?;
         let mut state = State {
             chain,
