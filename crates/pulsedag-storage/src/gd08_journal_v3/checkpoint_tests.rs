@@ -241,6 +241,23 @@ fn a_damaged_or_interrupted_checkpoint_is_refused_and_the_blocks_remain() {
         let journal = open(&fixture, &startup, false).unwrap();
         assert_eq!(journal.base().unwrap().generation, blocks.len() as u64);
     }
+    // A row that cannot be read while work is built closes the writer; bad work does not.
+    restore(&[]);
+    let journal = open(&fixture, &startup, false).unwrap();
+    let base = journal.base().unwrap();
+    let bad = |_: &mut Gd08ChainV3<'_>| Err(PulseError::InvalidBlock("bad work".into()));
+    let unread = |_: &mut Gd08ChainV3<'_>| Err(PulseError::StorageError("unread row".into()));
+    assert!(matches!(
+        journal.build(&base, bad),
+        Err(Gd08JournalError::Rejected(_))
+    ));
+    assert_eq!(journal.base().unwrap(), base);
+    assert!(matches!(
+        journal.build(&base, unread),
+        Err(Gd08JournalError::Unavailable(_))
+    ));
+    assert!(journal.base().is_err() && journal.accept(&blocks[0]).is_err());
+    drop(journal);
     // They belong to a checkpoint.
     let mut alone: Vec<_> = good
         .iter()

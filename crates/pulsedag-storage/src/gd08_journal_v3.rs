@@ -376,14 +376,26 @@ impl<'a> Gd08JournalV3<'a> {
         timestamp_ns: u64,
         transactions: Vec<Transaction>,
     ) -> Result<BlockEnvelopeV3, Gd08JournalError> {
+        self.build(base, |chain| {
+            chain.draft(parents, timestamp_ns, transactions)
+        })
+    }
+
+    /// As in `commit`: a refused draft changes nothing, but rows of this node that cannot
+    /// be read close the writer.
+    fn build(
+        &self,
+        base: &Gd08BaseV3,
+        build: impl FnOnce(&mut Gd08ChainV3<'a>) -> Result<BlockEnvelopeV3, PulseError>,
+    ) -> Result<BlockEnvelopeV3, Gd08JournalError> {
         let mut guard = self.lock()?;
         self.require_base(&guard, base)?;
-        guard
-            .as_mut()
-            .ok_or_else(unavailable)?
-            .chain
-            .draft(parents, timestamp_ns, transactions)
-            .map_err(refused)
+        let mut state = guard.take().ok_or_else(unavailable)?;
+        let built = build(&mut state.chain).map_err(refused);
+        if !matches!(built, Err(Gd08JournalError::Unavailable(_))) {
+            *guard = Some(state);
+        }
+        built
     }
 
     /// Like [`Self::draft`], with the candidates that settle in this block. Those that
@@ -396,14 +408,9 @@ impl<'a> Gd08JournalV3<'a> {
         claim: Transaction,
         candidates: &[Transaction],
     ) -> Result<BlockEnvelopeV3, Gd08JournalError> {
-        let mut guard = self.lock()?;
-        self.require_base(&guard, base)?;
-        guard
-            .as_mut()
-            .ok_or_else(unavailable)?
-            .chain
-            .compose(parents, timestamp_ns, claim, candidates)
-            .map_err(refused)
+        self.build(base, |chain| {
+            chain.compose(parents, timestamp_ns, claim, candidates)
+        })
     }
 
     /// Read the published base and the selected tip's ledger under one writer lock.
@@ -413,13 +420,16 @@ impl<'a> Gd08JournalV3<'a> {
         read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
     ) -> Result<(Gd08BaseV3, R), Gd08JournalError> {
         let mut guard = self.lock()?;
-        let state = guard.as_mut().ok_or_else(unavailable)?;
+        // Put back only once the ledger has reached the tip. If it cannot, a stored row was
+        // not readable and nothing else may rely on this state.
+        let mut state = guard.take().ok_or_else(unavailable)?;
         let base = state.base().map_err(Gd08JournalError::Unavailable)?;
         let ledger = state
             .chain
             .ledger()
             .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
         let value = read(base.generation, ledger);
+        *guard = Some(state);
         Ok((base, value))
     }
 
@@ -429,14 +439,7 @@ impl<'a> Gd08JournalV3<'a> {
         &self,
         read: impl FnOnce(u64, &Gd08LedgerV3<'a>) -> R,
     ) -> Result<R, Gd08JournalError> {
-        let mut guard = self.lock()?;
-        let state = guard.as_mut().ok_or_else(unavailable)?;
-        let generation = state.generation;
-        let ledger = state
-            .chain
-            .ledger()
-            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
-        Ok(read(generation, ledger))
+        self.read_with_base(read).map(|(_, value)| value)
     }
 
     /// The current generation and up to `limit` blocks accepted after `since`, in the
