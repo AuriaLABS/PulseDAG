@@ -5,25 +5,29 @@
 //! the head that commits to tip, totals and state root go to disk in the same synced
 //! batch. Readers can only see a state that is already on disk.
 //!
-//! Opening replays every stored body through [`Gd08ChainV3::accept`] and compares the
-//! head, so stored monetary values are evidence and never an input. There is no repair
-//! and no partial recovery.
+//! Without a checkpoint, opening replays every stored body through
+//! [`Gd08ChainV3::accept`] and compares the head, so stored monetary values are evidence
+//! and never an input. With one, see [`checkpoint`], it replays the blocks above the
+//! finality point and compares the head in the same way. There is no repair and no
+//! partial recovery.
 //!
-//! Opening is a full replay and bodies are never pruned: a signed checkpoint and a
-//! pruning rule are still required for long runs. The caller owes the local clock
+//! Bodies are never pruned from disk, so this node can serve its whole history. A new
+//! node still replays everything: that needs a signed checkpoint. The caller owes the
+//! local clock
 //! check. Only the feature-gated GD-08 study uses this writer: mining work in
 //! `pulsedag-rpc` and the study node of `pulsedagd`.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Mutex, MutexGuard},
 };
 
 use pulsedag_core::{
     block_envelope_v3::BlockEnvelopeV3,
-    gd08_chain_v3::{Gd08AcceptanceV3, Gd08ChainV3},
+    gd08_chain_v3::{check_stored_body_v3, Gd08AcceptanceV3, Gd08ChainV3},
     gd08_ledger_v3::{Gd08LedgerV3, Gd08TotalsV3},
-    ghostdag_index_v3::MiningParentsV3,
+    ghostdag_index_v3::{MiningParentsV3, FINALITY_DEPTH_V3, MERGE_DEPTH_V3},
     pow_v3::pulsehash_cpu_study::CpuProfile,
     pulsehash_startup_study::AuthenticatedD8Startup,
     tx_v3::ChainBindingV3,
@@ -37,6 +41,13 @@ use crate::MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES;
 const STORE: &str = "native-v3-gd08-journal-v1.rocksdb";
 const SCHEMA: &str = "pulsedag-native-v3-gd08-journal-v1";
 const HEAD_KEY: &[u8] = b"head";
+
+/// Merge and finality depth. Only trials use other values than the study's.
+type Depths = (u64, u64);
+const DEPTHS: Depths = (MERGE_DEPTH_V3, FINALITY_DEPTH_V3);
+
+mod checkpoint;
+use checkpoint::Manifest;
 
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -52,6 +63,17 @@ fn encode_body(block: &BlockEnvelopeV3) -> Result<Vec<u8>, String> {
         return Err("block exceeds the storage record limit".into());
     }
     Ok(bytes)
+}
+
+fn decode_body(bytes: &[u8]) -> Result<BlockEnvelopeV3, String> {
+    if bytes.len() > MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES {
+        return Err("oversized GD-08 journal body".into());
+    }
+    let block: BlockEnvelopeV3 = serde_json::from_slice(bytes).map_err(message)?;
+    if encode_body(&block)? != bytes {
+        return Err("noncanonical GD-08 journal body".into());
+    }
+    Ok(block)
 }
 
 /// Exact accepted state a proposal was built on. A side block changes the generation
@@ -78,6 +100,9 @@ struct HeadRecord<'r> {
     reserved: u64,
     balance: u64,
     fees: u64,
+    /// Digest of the checkpoint manifest, if there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<&'r str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,10 +126,24 @@ struct State<'a> {
     generation: u64,
     /// Accepted blocks by generation, without genesis. Parents always come first.
     order: Vec<BlockId>,
+    /// The generation of every block in `order`, also of those the chain forgot.
+    known: BTreeMap<BlockId, u64>,
+    genesis: BlockEnvelopeV3,
+    checkpoint: Option<(Manifest, String)>,
     head: Vec<u8>,
 }
 
 impl State<'_> {
+    fn is_accepted(&self, id: &str) -> bool {
+        id == self.genesis.hash || self.known.contains_key(id)
+    }
+
+    /// The caller has accepted the block as the next generation.
+    fn record(&mut self, id: BlockId) {
+        self.known.insert(id.clone(), self.generation);
+        self.order.push(id);
+    }
+
     fn base(&self) -> Result<Gd08BaseV3, String> {
         let (state_root, totals) = self.chain.tip_state().map_err(message)?;
         Ok(Gd08BaseV3 {
@@ -128,6 +167,7 @@ impl State<'_> {
             reserved: base.totals.reserved,
             balance: base.totals.balance,
             fees: base.totals.fees,
+            checkpoint: self.checkpoint.as_ref().map(|(_, digest)| digest.as_str()),
         })
         .map_err(message)
     }
@@ -148,7 +188,17 @@ impl<'a> Gd08JournalV3<'a> {
         profile: &'a CpuProfile,
         genesis: &BlockEnvelopeV3,
     ) -> Result<Self, String> {
-        let state = Self::opening(startup, profile, genesis)?;
+        Self::create_with(path, startup, profile, genesis, DEPTHS)
+    }
+
+    fn create_with(
+        path: &Path,
+        startup: &'a AuthenticatedD8Startup<'_>,
+        profile: &'a CpuProfile,
+        genesis: &BlockEnvelopeV3,
+        depths: Depths,
+    ) -> Result<Self, String> {
+        let state = Self::opening(startup, profile, genesis, depths)?;
         std::fs::create_dir(path).map_err(message)?;
         let mut options = Options::default();
         options.create_if_missing(true);
@@ -163,51 +213,104 @@ impl<'a> Gd08JournalV3<'a> {
         })
     }
 
-    /// Reopen by replaying every stored body and comparing the complete keyspace.
+    /// Reopen from this node's own checkpoint, or by replaying every stored body if there
+    /// is none, and compare the head.
     pub fn open(
         path: &Path,
         startup: &'a AuthenticatedD8Startup<'_>,
         profile: &'a CpuProfile,
         genesis: &BlockEnvelopeV3,
     ) -> Result<Self, String> {
-        let mut state = Self::opening(startup, profile, genesis)?;
+        Self::open_with(path, startup, profile, genesis, DEPTHS, false)
+    }
+
+    /// Reopen by replaying every stored body, also below a checkpoint, and compare the
+    /// complete keyspace. The checkpoint must be what the replay gives.
+    pub fn open_replayed(
+        path: &Path,
+        startup: &'a AuthenticatedD8Startup<'_>,
+        profile: &'a CpuProfile,
+        genesis: &BlockEnvelopeV3,
+    ) -> Result<Self, String> {
+        Self::open_with(path, startup, profile, genesis, DEPTHS, true)
+    }
+
+    fn open_with(
+        path: &Path,
+        startup: &'a AuthenticatedD8Startup<'_>,
+        profile: &'a CpuProfile,
+        genesis: &BlockEnvelopeV3,
+        depths: Depths,
+        replay: bool,
+    ) -> Result<Self, String> {
+        let pin = startup.payload();
+        let opening = Self::opening(startup, profile, genesis, depths)?;
         let store = path.join(STORE);
         if !store.is_dir() {
             return Err("GD-08 journal is missing".into());
         }
         let db = DB::open(&Options::default(), store).map_err(message)?;
-        let mut stored_head = None;
-        for row in db.iterator(IteratorMode::Start) {
-            let (key, value) = row.map_err(message)?;
-            if key.as_ref() == HEAD_KEY {
-                stored_head = Some(value);
-                continue;
+        let stored = checkpoint::read_manifest(&db, pin)?;
+        let mut others = checkpoint::expected_keys(stored.as_ref().map(|(manifest, _)| manifest));
+        let ids = stored
+            .as_ref()
+            .map_or(0, |(manifest, _)| manifest.generation);
+        let mut state = match &stored {
+            Some(stored) if !replay => {
+                State::from_checkpoint(&db, startup, profile, genesis, depths, stored.clone())?
             }
-            // Keys sort by generation, so a gap or foreign key fails here.
+            _ => opening,
+        };
+        let from = body_key(state.generation + 1);
+        for row in db.iterator(IteratorMode::From(
+            from.as_bytes(),
+            rocksdb::Direction::Forward,
+        )) {
+            let (key, value) = row.map_err(message)?;
+            // Bodies sort by generation and before everything else.
             let generation = state.generation + 1;
+            if !key.starts_with(b"body/") {
+                break;
+            }
             if key.as_ref() != body_key(generation).as_bytes() {
                 return Err("unexpected GD-08 journal row".into());
             }
-            if value.len() > MAX_NATIVE_V3_ENVELOPE_RESTORE_RECORD_BYTES {
-                return Err("oversized GD-08 journal body".into());
-            }
-            let block: BlockEnvelopeV3 = serde_json::from_slice(&value).map_err(message)?;
-            if encode_body(&block)?.as_slice() != value.as_ref() {
-                return Err("noncanonical GD-08 journal body".into());
-            }
+            let block = decode_body(&value)?;
             let receipt = state.chain.accept(&block).map_err(message)?;
-            state.order.push(receipt.block);
             state.generation = generation;
+            state.record(receipt.block);
+            if let Some(stored) = stored.as_ref().filter(|(m, _)| m.generation == generation) {
+                state.verify_checkpoint(&db, pin, stored)?;
+            }
+        }
+        // Nothing else may be there: a gap or a foreign key fails here.
+        let (mut bodies, mut id_rows) = (0, 0);
+        let mut rows = db.raw_iterator();
+        rows.seek_to_first();
+        while let Some(key) = rows.key() {
+            if key == body_key(bodies + 1).as_bytes() {
+                bodies += 1;
+            } else if key == checkpoint::id_key(id_rows + 1).as_bytes() {
+                id_rows += 1;
+            } else if key != HEAD_KEY && !others.remove(key) {
+                return Err("unexpected GD-08 journal row".into());
+            }
+            rows.next();
+        }
+        rows.status().map_err(message)?;
+        drop(rows);
+        if bodies != state.generation || id_rows != ids || !others.is_empty() {
+            return Err("missing GD-08 journal row".into());
         }
         let ledger = state.chain.ledger().map_err(message)?;
         ledger.audit().map_err(message)?;
-        state.head = state.encode_head(startup.payload())?;
-        if stored_head.as_deref() != Some(state.head.as_slice()) {
+        state.head = state.encode_head(pin)?;
+        if db.get(HEAD_KEY).map_err(message)?.as_ref() != Some(&state.head) {
             return Err("GD-08 journal head differs from replay".into());
         }
         Ok(Self {
             db,
-            pin: startup.payload().to_vec(),
+            pin: pin.to_vec(),
             binding: startup.binding(),
             state: Mutex::new(Some(state)),
         })
@@ -217,15 +320,20 @@ impl<'a> Gd08JournalV3<'a> {
         startup: &'a AuthenticatedD8Startup<'_>,
         profile: &'a CpuProfile,
         genesis: &BlockEnvelopeV3,
+        depths: Depths,
     ) -> Result<State<'a>, String> {
         if !startup.counts_blue_blocks() {
             return Err("GD-08 requires the work rules that count blue blocks".into());
         }
-        let chain = Gd08ChainV3::new(startup.binding(), profile, genesis).map_err(message)?;
+        let chain = Gd08ChainV3::new_with_depths(startup.binding(), profile, genesis, depths)
+            .map_err(message)?;
         let mut state = State {
             chain,
             generation: 0,
             order: Vec::new(),
+            known: BTreeMap::new(),
+            genesis: genesis.clone(),
+            checkpoint: None,
             head: Vec::new(),
         };
         state.head = state.encode_head(startup.payload())?;
@@ -345,14 +453,41 @@ impl<'a> Gd08JournalV3<'a> {
     /// Those of `ids` that are not accepted yet, in the given order.
     pub fn missing(&self, mut ids: Vec<BlockId>) -> Result<Vec<BlockId>, Gd08JournalError> {
         let guard = self.lock()?;
-        let index = published(&guard)?.chain.index();
-        ids.retain(|id| !index.contains(id));
+        let state = published(&guard)?;
+        ids.retain(|id| !state.is_accepted(id));
         Ok(ids)
     }
 
     pub fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, Gd08JournalError> {
         let guard = self.lock()?;
-        Ok(published(&guard)?.chain.body(id).cloned())
+        let state = published(&guard)?;
+        if let Some(block) = state.chain.body(id) {
+            return Ok(Some(block.clone()));
+        }
+        if id == state.genesis.hash {
+            return Ok(Some(state.genesis.clone()));
+        }
+        let Some(generation) = state.known.get(id) else {
+            return Ok(None);
+        };
+        self.read_forgotten(id, *generation)
+            .map(Some)
+            .map_err(Gd08JournalError::Unavailable)
+    }
+
+    /// A body below the finality point. Only the disk has it, so check it again.
+    fn read_forgotten(&self, id: &str, generation: u64) -> Result<BlockEnvelopeV3, String> {
+        let bytes = self
+            .db
+            .get(body_key(generation))
+            .map_err(message)?
+            .ok_or("missing GD-08 journal body")?;
+        let block = decode_body(&bytes)?;
+        check_stored_body_v3(&block, self.binding).map_err(message)?;
+        if block.hash != id {
+            return Err("GD-08 journal body under another ID".into());
+        }
+        Ok(block)
     }
 
     pub fn binding(&self) -> &'a ChainBindingV3 {
@@ -384,26 +519,21 @@ impl<'a> Gd08JournalV3<'a> {
         if let Some(base) = base {
             self.require_base(&guard, base)?;
         }
-        let index = published(&guard)?.chain.index();
+        let current = published(&guard)?;
+        let index = current.chain.index();
         let parents = &block.header.parents;
-        if !parents.iter().all(|parent| index.contains(parent)) {
+        if !parents.iter().all(|parent| current.is_accepted(parent)) {
             return Err(Gd08JournalError::MissingParent);
         }
-        if index.avoids_finality(parents) {
+        // A forgotten parent alone does not make the block avoid the finality point, but
+        // whatever names one is as old or invalid. Neither can be told without history.
+        if index.avoids_finality(parents) || !parents.iter().all(|p| index.contains(p)) {
             return Err(Gd08JournalError::BelowFinality);
         }
         // Taken before anything can fail: an early return or panic past this point
         // leaves the writer closed unless the state is explicitly put back.
         let mut state = guard.take().ok_or_else(unavailable)?;
-        let stored = self
-            .db
-            .get(HEAD_KEY)
-            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
-        if stored.as_ref() != Some(&state.head) {
-            return Err(Gd08JournalError::Unavailable(
-                "GD-08 journal head differs from the published state".into(),
-            ));
-        }
+        self.require_stored_head(&state)?;
         let accepted = encode_body(block).and_then(|body| {
             let receipt = state.chain.accept(block).map_err(message)?;
             Ok((body, receipt))
@@ -428,9 +558,22 @@ impl<'a> Gd08JournalV3<'a> {
             &state.head,
         )
         .map_err(Gd08JournalError::Unavailable)?;
-        state.order.push(receipt.block.clone());
+        state.record(receipt.block.clone());
         *guard = Some(state);
         Ok(receipt)
+    }
+
+    fn require_stored_head(&self, state: &State<'_>) -> Result<(), Gd08JournalError> {
+        let stored = self
+            .db
+            .get(HEAD_KEY)
+            .map_err(|error| Gd08JournalError::Unavailable(message(error)))?;
+        if stored.as_ref() != Some(&state.head) {
+            return Err(Gd08JournalError::Unavailable(
+                "GD-08 journal head differs from the published state".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Option<State<'a>>>, Gd08JournalError> {
@@ -473,6 +616,9 @@ fn write(db: &DB, body: Option<(&str, &[u8])>, head: &[u8]) -> Result<(), String
     db.write_opt(batch, &options).map_err(message)
 }
 
+#[cfg(test)]
+#[path = "gd08_journal_v3/checkpoint_tests.rs"]
+mod checkpoint_tests;
 #[cfg(test)]
 #[path = "gd08_journal_v3/tests.rs"]
 mod tests;
