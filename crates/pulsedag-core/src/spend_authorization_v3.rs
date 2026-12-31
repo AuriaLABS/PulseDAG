@@ -260,6 +260,18 @@ pub struct SpendProvenanceV3<'a> {
     unsettled: UndoMap<String, ()>,
 }
 
+#[cfg(any(test, feature = "pulsehash-study"))]
+/// A complete provenance as plain rows, sorted by key.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProvenanceRowsV3 {
+    records: Vec<Utxo>,
+    unpaid_claims: Vec<Utxo>,
+    opening_txids: Vec<String>,
+    occurrences: Vec<(String, Vec<String>)>,
+    unsettled: Vec<String>,
+}
+
 /// What a part of an order changed in a provenance.
 #[derive(Debug)]
 pub(crate) struct ProvenanceUndoV3 {
@@ -290,6 +302,35 @@ impl<'a> SpendProvenanceV3<'a> {
             occurrences: UndoMap::new(BTreeMap::new()),
             unsettled: UndoMap::new(BTreeMap::new()),
         })
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// Every row, to continue elsewhere with [`Self::from_rows`].
+    pub(crate) fn rows(&self) -> ProvenanceRowsV3 {
+        ProvenanceRowsV3 {
+            records: self.records.values().cloned().collect(),
+            unpaid_claims: self.unpaid_claims.values().cloned().collect(),
+            opening_txids: self.opening_txids.iter().cloned().collect(),
+            occurrences: (*self.occurrences).clone().into_iter().collect(),
+            unsettled: self.unsettled.keys().cloned().collect(),
+        }
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// `rows` must already be authenticated by the caller.
+    pub(crate) fn from_rows(binding: &'a ChainBindingV3, rows: ProvenanceRowsV3) -> Self {
+        let by_outpoint = |coins: Vec<Utxo>| {
+            let rows = coins.into_iter().map(|coin| (coin.outpoint.clone(), coin));
+            UndoMap::new(rows.collect())
+        };
+        Self {
+            binding,
+            records: by_outpoint(rows.records),
+            unpaid_claims: by_outpoint(rows.unpaid_claims),
+            opening_txids: rows.opening_txids.into_iter().collect(),
+            occurrences: UndoMap::new(rows.occurrences.into_iter().collect()),
+            unsettled: UndoMap::new(rows.unsettled.into_iter().map(|txid| (txid, ())).collect()),
+        }
     }
 
     /// The changes since the last call.

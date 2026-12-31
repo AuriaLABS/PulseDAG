@@ -59,6 +59,8 @@ struct Node {
     /// Blue anticone sizes that this block added or changed. The value of a blue in
     /// the view of a block is the first one found down its selected chain.
     anticone_sizes: BTreeMap<Index, usize>,
+    /// In the past of the finality point that this index starts at. See `cut`.
+    below: bool,
 }
 
 /// Everything GHOSTDAG derives for one header from its parents.
@@ -102,9 +104,13 @@ pub struct GhostdagIndexV3 {
     /// Blocks without children.
     tips: BTreeSet<Index>,
     depth: Depth,
+    /// Older history was left out.
+    is_cut: bool,
 }
 
+mod cut;
 mod depth;
+pub use cut::CutBlockV3;
 use depth::Depth;
 pub use depth::{FINALITY_DEPTH_V3, MERGE_DEPTH_V3};
 
@@ -130,10 +136,12 @@ impl GhostdagIndexV3 {
                 merge_blues: Vec::new(),
                 merge_order: Vec::new(),
                 anticone_sizes: BTreeMap::from([(0, 0)]),
+                below: false,
             }],
             best: 0,
             tips: BTreeSet::from([0]),
             depth: Depth::new(),
+            is_cut: false,
         })
     }
 
@@ -347,6 +355,7 @@ impl GhostdagIndexV3 {
             merge_blues: derived.merge_blues,
             merge_order: derived.merge_order,
             anticone_sizes,
+            below: false,
         });
         self.by_id.insert(id.clone(), index);
         if self.priority(index, self.best) == Ordering::Greater {
@@ -417,6 +426,8 @@ impl GhostdagIndexV3 {
             }
             for &parent in &self.nodes[block].parents {
                 match in_selected.get_mut(&parent) {
+                    // Its whole past is covered as well.
+                    None if self.nodes[parent].below => {}
                     None => {
                         in_selected.insert(parent, covered);
                         open += usize::from(!covered);
@@ -482,6 +493,10 @@ impl GhostdagIndexV3 {
             .copied()
             .max_by(|a, b| self.priority(*a, *b))
             .ok_or_else(|| reject("missing parent"))?;
+        // Everything below the point is in the past of whatever may be selected.
+        if parents.iter().any(|parent| self.nodes[*parent].below) {
+            return Err(reject("direct parent below the finality point"));
+        }
         // Before the walks below, which reach down to the oldest parent.
         self.check_merge_depth(&parents, selected)?;
         for (position, &a) in parents.iter().enumerate() {
@@ -596,6 +611,9 @@ impl GhostdagIndexV3 {
     }
 }
 
+#[cfg(test)]
+#[path = "ghostdag_index_v3/cut_tests.rs"]
+mod cut_tests;
 #[cfg(test)]
 #[path = "ghostdag_index_v3/tests.rs"]
 pub(crate) mod tests;

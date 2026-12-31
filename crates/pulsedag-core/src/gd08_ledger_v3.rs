@@ -26,6 +26,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
     errors::PulseError,
@@ -74,7 +76,8 @@ pub struct Gd08PlacedBlockV3<'p> {
 }
 
 /// Cumulative totals. `balance + reserved == issued` holds at every position.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Gd08TotalsV3 {
     /// Economic ordinal: number of eligible non-genesis positions.
     pub score: u64,
@@ -137,6 +140,19 @@ pub(crate) struct Gd08UndoV3 {
     totals: Gd08TotalsV3,
 }
 
+#[cfg(any(test, feature = "pulsehash-study"))]
+/// A complete ledger as plain rows, sorted by key. The state root of its block commits
+/// to `live` only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Gd08LedgerRowsV3 {
+    live: Vec<Utxo>,
+    pending: Vec<(u64, Utxo)>,
+    placed: Vec<BlockId>,
+    totals: Gd08TotalsV3,
+    provenance: crate::spend_authorization_v3::ProvenanceRowsV3,
+}
+
 impl<'a> Gd08LedgerV3<'a> {
     /// Start from the pinned zero-issuance genesis on the production cadence.
     pub fn from_genesis(
@@ -167,6 +183,65 @@ impl<'a> Gd08LedgerV3<'a> {
             placed: UndoMap::new(BTreeMap::from([(genesis.hash.clone(), ())])),
             totals: Gd08TotalsV3::default(),
         })
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn cadence(&self) -> &'a [MonetaryCadenceSegment] {
+        self.cadence
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// Every row. `needed` names the placed blocks that a later one may have as parent.
+    pub(crate) fn rows(&self, needed: impl Fn(&str) -> bool) -> Gd08LedgerRowsV3 {
+        Gd08LedgerRowsV3 {
+            live: self.live.values().cloned().collect(),
+            pending: (*self.pending).clone().into_iter().collect(),
+            placed: self
+                .placed
+                .keys()
+                .filter(|id| needed(id))
+                .cloned()
+                .collect(),
+            totals: self.totals,
+            provenance: self.provenance.rows(),
+        }
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    /// Continue from authenticated rows. This checks that they agree with each other and
+    /// with `tip`, the header of the block they were taken at.
+    pub(crate) fn from_rows(
+        binding: &'a ChainBindingV3,
+        cadence: &'a [MonetaryCadenceSegment],
+        rows: Gd08LedgerRowsV3,
+        tip: &BlockHeaderV3,
+    ) -> Result<Self, PulseError> {
+        let reserved = rows
+            .pending
+            .iter()
+            .try_fold(0, |sum, (_, coin)| add(sum, coin.amount))?;
+        if reserved != rows.totals.reserved {
+            return Err(reject("reserve differs from the pending rewards"));
+        }
+        let ledger = Self {
+            binding,
+            cadence,
+            provenance: SpendProvenanceV3::from_rows(binding, rows.provenance),
+            tree: rows.live.iter().collect(),
+            live: UndoMap::new(
+                rows.live
+                    .into_iter()
+                    .map(|coin| (coin.outpoint.clone(), coin))
+                    .collect(),
+            ),
+            pending: UndoMap::new(rows.pending.into_iter().collect()),
+            placed: UndoMap::new(rows.placed.into_iter().map(|id| (id, ())).collect()),
+            totals: rows.totals,
+        };
+        ledger.check_conservation()?;
+        ledger.audit()?;
+        ledger.require_state_root(tip)?;
+        Ok(ledger)
     }
 
     pub fn totals(&self) -> Gd08TotalsV3 {

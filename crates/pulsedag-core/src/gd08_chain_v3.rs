@@ -27,7 +27,7 @@ use crate::{
     },
     errors::PulseError,
     gd08_ledger_v3::{Gd08LedgerV3, Gd08PlacedBlockV3, Gd08TotalsV3, Gd08UndoV3},
-    ghostdag_index_v3::{GhostdagIndexV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3},
+    ghostdag_index_v3::{GhostdagIndexV3, FINALITY_DEPTH_V3, GHOSTDAG_K_V3, MERGE_DEPTH_V3},
     header_v3::{compute_block_hash_v3, BlockHeaderV3},
     monetary_v3::{MonetaryCadenceSegment, PRODUCTION_CADENCE_V3},
     native_gd08_order_kernel_v3::DormantGd08Role,
@@ -38,8 +38,10 @@ use crate::{
 };
 
 /// Accepted blocks whose changes are retained. This only bounds memory and the cost of
-/// deep moves, never a result: the ledger is replayed from genesis if a change is gone.
-const RETAINED_CHANGES: usize = FINALITY_DEPTH_V3 as usize;
+/// deep moves, never a result: the ledger is replayed from `base` if a change is gone.
+/// A checkpoint goes back to the finality point, so its distance must be covered also
+/// with some blocks beside the selected chain.
+const RETAINED_CHANGES: usize = (FINALITY_DEPTH_V3 + MERGE_DEPTH_V3) as usize;
 
 fn reject(reason: impl Into<String>) -> PulseError {
     PulseError::InvalidBlock(format!("GD-08 chain: {}", reason.into()))
@@ -69,7 +71,8 @@ pub struct Gd08ChainV3<'a> {
     /// Set if the ledger could not reach an accepted block. Then every operation is
     /// refused.
     lost: bool,
-    genesis: (BlockId, Gd08LedgerV3<'a>),
+    /// Where a replay starts: genesis or the last cut.
+    base: (BlockId, Gd08LedgerV3<'a>),
     /// How each recent block changes the ledger of its selected parent, by position.
     /// They undo the changes of `at` and its selected ancestors, and repeat the others.
     changes: BTreeMap<BlockId, Vec<Gd08UndoV3>>,
@@ -77,6 +80,9 @@ pub struct Gd08ChainV3<'a> {
     retained: VecDeque<BlockId>,
     max_retained: usize,
 }
+
+mod checkpoint;
+pub use checkpoint::{check_stored_body_v3, gd08_manifest_digest_v3, Gd08CheckpointV3};
 
 impl<'a> Gd08ChainV3<'a> {
     pub fn new(
@@ -91,6 +97,19 @@ impl<'a> Gd08ChainV3<'a> {
             GHOSTDAG_K_V3,
             &PRODUCTION_CADENCE_V3,
         )
+    }
+
+    /// Merge and finality depth of a trial. A node always uses [`Self::new`].
+    #[doc(hidden)]
+    pub fn new_with_depths(
+        binding: &'a ChainBindingV3,
+        profile: &'a CpuProfile,
+        genesis: &BlockEnvelopeV3,
+        depths: (u64, u64),
+    ) -> Result<Self, PulseError> {
+        let mut chain = Self::new(binding, profile, genesis)?;
+        chain.index.set_depth(depths.0, depths.1);
+        Ok(chain)
     }
 
     fn with_parameters(
@@ -115,7 +134,7 @@ impl<'a> Gd08ChainV3<'a> {
             ledger: ledger.clone(),
             at: genesis.hash.clone(),
             lost: false,
-            genesis: (genesis.hash.clone(), ledger),
+            base: (genesis.hash.clone(), ledger),
             changes: BTreeMap::new(),
             retained: VecDeque::new(),
             max_retained: RETAINED_CHANGES,
@@ -280,7 +299,7 @@ impl<'a> Gd08ChainV3<'a> {
             let (_, change) = ledger.place(Gd08PlacedBlockV3 {
                 envelope: &block,
                 role: own.1,
-                in_past: &|ancestor| index.is_strict_ancestor(ancestor, id),
+                in_past: &|ancestor| index.in_view(ancestor, id),
             })?;
             changes.push(change);
             block.header.state_root = ledger.state_root();
@@ -330,7 +349,7 @@ impl<'a> Gd08ChainV3<'a> {
             self.ledger.place(Gd08PlacedBlockV3 {
                 envelope: block,
                 role: own.1,
-                in_past: &|ancestor| self.index.is_strict_ancestor(ancestor, id),
+                in_past: &|ancestor| self.index.in_view(ancestor, id),
             })
         });
         match placed {
@@ -379,8 +398,8 @@ impl<'a> Gd08ChainV3<'a> {
                 *changes = undo(&mut self.ledger, std::mem::take(changes));
                 self.at = parent;
             } else {
-                self.ledger = self.genesis.1.clone();
-                self.at = self.genesis.0.clone();
+                self.ledger = self.base.1.clone();
+                self.at = self.base.0.clone();
                 self.changes.clear();
                 self.retained.clear();
             }
@@ -415,7 +434,7 @@ impl<'a> Gd08ChainV3<'a> {
         self.index
             .selected_parent(id)
             .map(str::to_owned)
-            .ok_or_else(|| reject("selected chain does not reach genesis"))
+            .ok_or_else(|| reject("selected chain does not reach its base"))
     }
 }
 
@@ -435,7 +454,7 @@ fn place(
         let (_, change) = ledger.place(Gd08PlacedBlockV3 {
             envelope,
             role: *role,
-            in_past: &|ancestor| index.is_strict_ancestor(ancestor, id),
+            in_past: &|ancestor| index.in_view(ancestor, id),
         })?;
         changes.push(change);
     }
@@ -453,6 +472,9 @@ fn undo(ledger: &mut Gd08LedgerV3<'_>, changes: Vec<Gd08UndoV3>) -> Vec<Gd08Undo
     again
 }
 
+#[cfg(test)]
+#[path = "gd08_chain_v3/checkpoint_tests.rs"]
+mod checkpoint_tests;
 #[cfg(test)]
 #[path = "gd08_chain_v3/tests.rs"]
 pub(crate) mod tests;

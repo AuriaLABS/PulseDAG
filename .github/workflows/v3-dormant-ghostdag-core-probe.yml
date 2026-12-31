@@ -247,8 +247,11 @@ jobs:
                   core / "lib.rs"
               ).read_text(encoding="utf-8")
               assert f'#[cfg(test)]\n#[path = "{module.stem}/tests.rs"]\n' in module.read_text()
+          # A private child of the gated index.
+          index_cut = index.with_suffix("") / "cut.rs"
+          assert "\nmod cut;\n" in index.read_text()
           expected = {
-              index, index_tests, chain_tests,
+              index, index_cut, index_tests, chain_tests,
               preflight,
               candidate_context,
               settlement_tests,
@@ -355,9 +358,12 @@ jobs:
           ledger = core / "gd08_ledger_v3.rs"
           ledger_tests = ledger.with_suffix("") / "tests.rs"
           assert '#[cfg(test)]\n#[path = "gd08_ledger_v3/tests.rs"]\n' in ledger.read_text()
+          # A private child of the gated chain.
+          checkpoint = chain.with_suffix("") / "checkpoint.rs"
+          assert "\nmod checkpoint;\n" in chain.read_text()
           for symbol, trial_users in (
               ("inspect_dormant_native_hybrid_witness_root_v3", {hybrid_trial_tests, frame, settlement_tests, draft_builder, staging_test, authorization_tests, ledger_tests, chain, chain_tests}),
-              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging, authorization}),
+              ("validate_dormant_native_hybrid_witness_envelope_v3", {hybrid_trial, frame, staging, authorization, checkpoint}),
           ):
               if symbol == "inspect_dormant_native_hybrid_witness_root_v3":
                   header = Path("crates/pulsedag-storage/src/native_header_v3/pulsehash.rs")
