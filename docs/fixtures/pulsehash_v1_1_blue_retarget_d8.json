@@ -1,0 +1,3768 @@
+{
+ "kind": "proposed D=8 retarget over blue score, not in use",
+ "generator": "scripts/pulsehash_d8_blue.py --generate",
+ "work_rules_sha256": "bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c",
+ "rows": [
+  {
+   "name": "single-sample",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    }
+   ],
+   "mean_ns": 500000000,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "no-merges-on-target",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999998623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999998123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999997623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999997123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999996623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999996123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999995623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999994623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999994123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999993623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999987
+    },
+    {
+     "timestamp_ns": "1799999993123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999992623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999992123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999991623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999983
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999990623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999981
+    }
+   ],
+   "mean_ns": 500000000,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "two-blue-per-tick-hardens",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999998623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999998123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999997623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999997123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999996623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999996123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999995623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999980
+    },
+    {
+     "timestamp_ns": "1799999994623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799999994123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799999993623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999974
+    },
+    {
+     "timestamp_ns": "1799999993123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799999992623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999992123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799999991623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999990623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999962
+    }
+   ],
+   "mean_ns": 250000000,
+   "multiplier_bps": 11250,
+   "next_bits": "0x1d00e38e"
+  },
+  {
+   "name": "parallel-on-target",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999998123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999997123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999996123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999994123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999993123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999992123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999990123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999980
+    },
+    {
+     "timestamp_ns": "1799999989123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799999988123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799999987123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999974
+    },
+    {
+     "timestamp_ns": "1799999986123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799999985123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999984123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799999983123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999982123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999981123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999962
+    }
+   ],
+   "mean_ns": 500000000,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "selected-chain-slow-but-dag-on-target",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999997623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999992623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999990123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999980
+    },
+    {
+     "timestamp_ns": "1799999987623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999975
+    },
+    {
+     "timestamp_ns": "1799999985123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999982623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999965
+    },
+    {
+     "timestamp_ns": "1799999980123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999960
+    },
+    {
+     "timestamp_ns": "1799999977623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999955
+    },
+    {
+     "timestamp_ns": "1799999975123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999950
+    },
+    {
+     "timestamp_ns": "1799999972623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999945
+    },
+    {
+     "timestamp_ns": "1799999970123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999940
+    },
+    {
+     "timestamp_ns": "1799999967623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999935
+    },
+    {
+     "timestamp_ns": "1799999965123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999930
+    },
+    {
+     "timestamp_ns": "1799999962623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999925
+    },
+    {
+     "timestamp_ns": "1799999960123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999920
+    },
+    {
+     "timestamp_ns": "1799999957623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999915
+    },
+    {
+     "timestamp_ns": "1799999955123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999910
+    },
+    {
+     "timestamp_ns": "1799999952623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999905
+    }
+   ],
+   "mean_ns": 500000000,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "one-wide-merge-33",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999967
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999998623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999965
+    },
+    {
+     "timestamp_ns": "1799999998123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999997623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999963
+    },
+    {
+     "timestamp_ns": "1799999997123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999962
+    },
+    {
+     "timestamp_ns": "1799999996623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999961
+    },
+    {
+     "timestamp_ns": "1799999996123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999960
+    },
+    {
+     "timestamp_ns": "1799999995623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999959
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999958
+    },
+    {
+     "timestamp_ns": "1799999994623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999957
+    },
+    {
+     "timestamp_ns": "1799999994123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999956
+    },
+    {
+     "timestamp_ns": "1799999993623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999955
+    },
+    {
+     "timestamp_ns": "1799999993123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999954
+    },
+    {
+     "timestamp_ns": "1799999992623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999953
+    },
+    {
+     "timestamp_ns": "1799999992123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999952
+    },
+    {
+     "timestamp_ns": "1799999991623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999951
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999950
+    },
+    {
+     "timestamp_ns": "1799999990623456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999949
+    }
+   ],
+   "mean_ns": 186274509,
+   "multiplier_bps": 12105,
+   "next_bits": "0x1d00d37a"
+  },
+  {
+   "name": "remainder-rounds-down",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999997123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999995623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999994123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999992623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999991123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999989623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999979
+    },
+    {
+     "timestamp_ns": "1799999988123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799999986623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999973
+    },
+    {
+     "timestamp_ns": "1799999985123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999983623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999967
+    },
+    {
+     "timestamp_ns": "1799999982123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999980623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999961
+    },
+    {
+     "timestamp_ns": "1799999979123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999958
+    },
+    {
+     "timestamp_ns": "1799999977623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999955
+    },
+    {
+     "timestamp_ns": "1799999976123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999952
+    },
+    {
+     "timestamp_ns": "1799999974623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999949
+    },
+    {
+     "timestamp_ns": "1799999973123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999946
+    },
+    {
+     "timestamp_ns": "1799999971623456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999943
+    }
+   ],
+   "mean_ns": 500000000,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "short-window",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999223456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    }
+   ],
+   "mean_ns": 200000000,
+   "multiplier_bps": 11875,
+   "next_bits": "0x1d00d793"
+  },
+  {
+   "name": "mean-below-one-ns",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1800000000123456788",
+     "bits": "0x1d00ffff",
+     "blue_score": 999743
+    },
+    {
+     "timestamp_ns": "1800000000123456787",
+     "bits": "0x1d00ffff",
+     "blue_score": 999486
+    },
+    {
+     "timestamp_ns": "1800000000123456786",
+     "bits": "0x1d00ffff",
+     "blue_score": 999229
+    },
+    {
+     "timestamp_ns": "1800000000123456785",
+     "bits": "0x1d00ffff",
+     "blue_score": 998972
+    },
+    {
+     "timestamp_ns": "1800000000123456784",
+     "bits": "0x1d00ffff",
+     "blue_score": 998715
+    },
+    {
+     "timestamp_ns": "1800000000123456783",
+     "bits": "0x1d00ffff",
+     "blue_score": 998458
+    },
+    {
+     "timestamp_ns": "1800000000123456782",
+     "bits": "0x1d00ffff",
+     "blue_score": 998201
+    },
+    {
+     "timestamp_ns": "1800000000123456781",
+     "bits": "0x1d00ffff",
+     "blue_score": 997944
+    },
+    {
+     "timestamp_ns": "1800000000123456780",
+     "bits": "0x1d00ffff",
+     "blue_score": 997687
+    },
+    {
+     "timestamp_ns": "1800000000123456779",
+     "bits": "0x1d00ffff",
+     "blue_score": 997430
+    },
+    {
+     "timestamp_ns": "1800000000123456778",
+     "bits": "0x1d00ffff",
+     "blue_score": 997173
+    },
+    {
+     "timestamp_ns": "1800000000123456777",
+     "bits": "0x1d00ffff",
+     "blue_score": 996916
+    },
+    {
+     "timestamp_ns": "1800000000123456776",
+     "bits": "0x1d00ffff",
+     "blue_score": 996659
+    },
+    {
+     "timestamp_ns": "1800000000123456775",
+     "bits": "0x1d00ffff",
+     "blue_score": 996402
+    },
+    {
+     "timestamp_ns": "1800000000123456774",
+     "bits": "0x1d00ffff",
+     "blue_score": 996145
+    },
+    {
+     "timestamp_ns": "1800000000123456773",
+     "bits": "0x1d00ffff",
+     "blue_score": 995888
+    },
+    {
+     "timestamp_ns": "1800000000123456772",
+     "bits": "0x1d00ffff",
+     "blue_score": 995631
+    },
+    {
+     "timestamp_ns": "1800000000123456771",
+     "bits": "0x1d00ffff",
+     "blue_score": 995374
+    },
+    {
+     "timestamp_ns": "1800000000123456770",
+     "bits": "0x1d00ffff",
+     "blue_score": 995117
+    }
+   ],
+   "mean_ns": 0,
+   "multiplier_bps": 12500,
+   "next_bits": "0x1d00cccc"
+  },
+  {
+   "name": "very-slow",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799990000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799980000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799970000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799960000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799950000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799940000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799930000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799920000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799910000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799900000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999980
+    },
+    {
+     "timestamp_ns": "1799890000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799880000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799870000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999974
+    },
+    {
+     "timestamp_ns": "1799860000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799850000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799840000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799830000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799820000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799810000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 999962
+    }
+   ],
+   "mean_ns": 5000000000000,
+   "multiplier_bps": 8751,
+   "next_bits": "0x1d012486"
+  },
+  {
+   "name": "easiest-target-stays",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x207fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999995623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999986623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999982123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999977623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999973123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999968623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999964123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999959623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999955123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999980
+    },
+    {
+     "timestamp_ns": "1799999950623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799999946123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799999941623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999974
+    },
+    {
+     "timestamp_ns": "1799999937123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799999932623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999928123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799999923623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999919123456789",
+     "bits": "0x207fffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999914623456789",
+     "bits": "0x207fffff",
+     "blue_score": 999962
+    }
+   ],
+   "mean_ns": 2250000000,
+   "multiplier_bps": 9028,
+   "next_bits": "0x207fffff"
+  },
+  {
+   "name": "hardest-target-stays",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x01010000",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999623456789",
+     "bits": "0x01010000",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999999123456789",
+     "bits": "0x01010000",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999998623456789",
+     "bits": "0x01010000",
+     "blue_score": 999973
+    },
+    {
+     "timestamp_ns": "1799999998123456789",
+     "bits": "0x01010000",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999997623456789",
+     "bits": "0x01010000",
+     "blue_score": 999955
+    },
+    {
+     "timestamp_ns": "1799999997123456789",
+     "bits": "0x01010000",
+     "blue_score": 999946
+    },
+    {
+     "timestamp_ns": "1799999996623456789",
+     "bits": "0x01010000",
+     "blue_score": 999937
+    },
+    {
+     "timestamp_ns": "1799999996123456789",
+     "bits": "0x01010000",
+     "blue_score": 999928
+    },
+    {
+     "timestamp_ns": "1799999995623456789",
+     "bits": "0x01010000",
+     "blue_score": 999919
+    },
+    {
+     "timestamp_ns": "1799999995123456789",
+     "bits": "0x01010000",
+     "blue_score": 999910
+    },
+    {
+     "timestamp_ns": "1799999994623456789",
+     "bits": "0x01010000",
+     "blue_score": 999901
+    },
+    {
+     "timestamp_ns": "1799999994123456789",
+     "bits": "0x01010000",
+     "blue_score": 999892
+    },
+    {
+     "timestamp_ns": "1799999993623456789",
+     "bits": "0x01010000",
+     "blue_score": 999883
+    },
+    {
+     "timestamp_ns": "1799999993123456789",
+     "bits": "0x01010000",
+     "blue_score": 999874
+    },
+    {
+     "timestamp_ns": "1799999992623456789",
+     "bits": "0x01010000",
+     "blue_score": 999865
+    },
+    {
+     "timestamp_ns": "1799999992123456789",
+     "bits": "0x01010000",
+     "blue_score": 999856
+    },
+    {
+     "timestamp_ns": "1799999991623456789",
+     "bits": "0x01010000",
+     "blue_score": 999847
+    },
+    {
+     "timestamp_ns": "1799999991123456789",
+     "bits": "0x01010000",
+     "blue_score": 999838
+    },
+    {
+     "timestamp_ns": "1799999990623456789",
+     "bits": "0x01010000",
+     "blue_score": 999829
+    }
+   ],
+   "mean_ns": 55555555,
+   "multiplier_bps": 12500,
+   "next_bits": "0x01010000"
+  },
+  {
+   "name": "random-0",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999815064758",
+     "bits": "0x200fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999999567458943",
+     "bits": "0x200fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999966116866163",
+     "bits": "0x200fffff",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999965833448129",
+     "bits": "0x200fffff",
+     "blue_score": 999965
+    },
+    {
+     "timestamp_ns": "1799999965507071584",
+     "bits": "0x200fffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999963206270412",
+     "bits": "0x200fffff",
+     "blue_score": 999962
+    },
+    {
+     "timestamp_ns": "1799999739828665320",
+     "bits": "0x200fffff",
+     "blue_score": 999776
+    },
+    {
+     "timestamp_ns": "1799999739029853059",
+     "bits": "0x200fffff",
+     "blue_score": 999774
+    },
+    {
+     "timestamp_ns": "1799999709686061959",
+     "bits": "0x200fffff",
+     "blue_score": 999712
+    }
+   ],
+   "mean_ns": 1008463176,
+   "multiplier_bps": 9370,
+   "next_bits": "0x2011133f"
+  },
+  {
+   "name": "random-1",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999149328048",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998917336362",
+     "bits": "0x1f7fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999997487674866",
+     "bits": "0x1f7fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999995251691466",
+     "bits": "0x1f7fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999994611175443",
+     "bits": "0x1f7fffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999988766710188",
+     "bits": "0x1f7fffff",
+     "blue_score": 999895
+    },
+    {
+     "timestamp_ns": "1799999987286543562",
+     "bits": "0x1f7fffff",
+     "blue_score": 999893
+    },
+    {
+     "timestamp_ns": "1799999985932958023",
+     "bits": "0x1f7fffff",
+     "blue_score": 999892
+    },
+    {
+     "timestamp_ns": "1799999947678651805",
+     "bits": "0x1f7fffff",
+     "blue_score": 999846
+    },
+    {
+     "timestamp_ns": "1799999947052551254",
+     "bits": "0x1f7fffff",
+     "blue_score": 999845
+    },
+    {
+     "timestamp_ns": "1799999945824623698",
+     "bits": "0x1f7fffff",
+     "blue_score": 999844
+    },
+    {
+     "timestamp_ns": "1799999945240265915",
+     "bits": "0x1f7fffff",
+     "blue_score": 999843
+    }
+   ],
+   "mean_ns": 349574464,
+   "multiplier_bps": 10537,
+   "next_bits": "0x1f7978d4"
+  },
+  {
+   "name": "random-2",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999543615677",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999804599041580",
+     "bits": "0x1f7fffff",
+     "blue_score": 999743
+    },
+    {
+     "timestamp_ns": "1799999804045492823",
+     "bits": "0x1f7fffff",
+     "blue_score": 999740
+    },
+    {
+     "timestamp_ns": "1799999802796012541",
+     "bits": "0x1f7fffff",
+     "blue_score": 999739
+    },
+    {
+     "timestamp_ns": "1799999802221256119",
+     "bits": "0x1f7fffff",
+     "blue_score": 999738
+    },
+    {
+     "timestamp_ns": "1799999800154797447",
+     "bits": "0x1f7fffff",
+     "blue_score": 999735
+    },
+    {
+     "timestamp_ns": "1799999797279163130",
+     "bits": "0x1f7fffff",
+     "blue_score": 999732
+    },
+    {
+     "timestamp_ns": "1799999796226353838",
+     "bits": "0x1f7fffff",
+     "blue_score": 999729
+    },
+    {
+     "timestamp_ns": "1799999793469681740",
+     "bits": "0x1f7fffff",
+     "blue_score": 999727
+    },
+    {
+     "timestamp_ns": "1799999792829692002",
+     "bits": "0x1f7fffff",
+     "blue_score": 999726
+    },
+    {
+     "timestamp_ns": "1799999790372561918",
+     "bits": "0x1f7fffff",
+     "blue_score": 999723
+    },
+    {
+     "timestamp_ns": "1799999789028575969",
+     "bits": "0x1f7fffff",
+     "blue_score": 999722
+    },
+    {
+     "timestamp_ns": "1799999664822667107",
+     "bits": "0x1f7fffff",
+     "blue_score": 999618
+    },
+    {
+     "timestamp_ns": "1799999663375478018",
+     "bits": "0x1f7fffff",
+     "blue_score": 999617
+    },
+    {
+     "timestamp_ns": "1799999663312733408",
+     "bits": "0x1f7fffff",
+     "blue_score": 999616
+    },
+    {
+     "timestamp_ns": "1799999661370454138",
+     "bits": "0x1f7fffff",
+     "blue_score": 999614
+    },
+    {
+     "timestamp_ns": "1799999659951229363",
+     "bits": "0x1f7fffff",
+     "blue_score": 999613
+    }
+   ],
+   "mean_ns": 878998003,
+   "multiplier_bps": 9461,
+   "next_bits": "0x2000874b"
+  },
+  {
+   "name": "random-3",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999997429195485",
+     "bits": "0x200fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999996508461856",
+     "bits": "0x200fffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999948795161632",
+     "bits": "0x200fffff",
+     "blue_score": 999964
+    },
+    {
+     "timestamp_ns": "1799999947278839869",
+     "bits": "0x200fffff",
+     "blue_score": 999961
+    },
+    {
+     "timestamp_ns": "1799999946189010985",
+     "bits": "0x200fffff",
+     "blue_score": 999960
+    },
+    {
+     "timestamp_ns": "1799999943763874158",
+     "bits": "0x200fffff",
+     "blue_score": 999958
+    },
+    {
+     "timestamp_ns": "1799999942265714441",
+     "bits": "0x200fffff",
+     "blue_score": 999957
+    },
+    {
+     "timestamp_ns": "1799999942130704461",
+     "bits": "0x200fffff",
+     "blue_score": 999956
+    },
+    {
+     "timestamp_ns": "1799999940260665331",
+     "bits": "0x200fffff",
+     "blue_score": 999954
+    },
+    {
+     "timestamp_ns": "1799999937317258277",
+     "bits": "0x200fffff",
+     "blue_score": 999952
+    },
+    {
+     "timestamp_ns": "1799999936341837532",
+     "bits": "0x200fffff",
+     "blue_score": 999950
+    },
+    {
+     "timestamp_ns": "1799999603527266203",
+     "bits": "0x200fffff",
+     "blue_score": 999716
+    },
+    {
+     "timestamp_ns": "1799999603366549403",
+     "bits": "0x200fffff",
+     "blue_score": 999715
+    },
+    {
+     "timestamp_ns": "1799999602285382131",
+     "bits": "0x200fffff",
+     "blue_score": 999714
+    }
+   ],
+   "mean_ns": 1391042219,
+   "multiplier_bps": 9200,
+   "next_bits": "0x20116459"
+  },
+  {
+   "name": "random-4",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999989717087855",
+     "bits": "0x1c123456",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999707629890593",
+     "bits": "0x1c123456",
+     "blue_score": 999767
+    },
+    {
+     "timestamp_ns": "1799999705954007791",
+     "bits": "0x1c123456",
+     "blue_score": 999765
+    },
+    {
+     "timestamp_ns": "1799999705060903792",
+     "bits": "0x1c123456",
+     "blue_score": 999764
+    },
+    {
+     "timestamp_ns": "1799999704154047174",
+     "bits": "0x1c123456",
+     "blue_score": 999762
+    },
+    {
+     "timestamp_ns": "1799999703004839105",
+     "bits": "0x1c123456",
+     "blue_score": 999761
+    },
+    {
+     "timestamp_ns": "1799999702048633907",
+     "bits": "0x1c123456",
+     "blue_score": 999760
+    },
+    {
+     "timestamp_ns": "1799999701320796511",
+     "bits": "0x1c123456",
+     "blue_score": 999759
+    },
+    {
+     "timestamp_ns": "1799999700234645153",
+     "bits": "0x1c123456",
+     "blue_score": 999758
+    },
+    {
+     "timestamp_ns": "1799999697788152913",
+     "bits": "0x1c123456",
+     "blue_score": 999756
+    },
+    {
+     "timestamp_ns": "1799999697355222249",
+     "bits": "0x1c123456",
+     "blue_score": 999755
+    }
+   ],
+   "mean_ns": 1235788712,
+   "multiplier_bps": 9256,
+   "next_bits": "0x1c13ab06"
+  },
+  {
+   "name": "random-5",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999067274854",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998391926756",
+     "bits": "0x1f7fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999998010338870",
+     "bits": "0x1f7fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999997645175387",
+     "bits": "0x1f7fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999972498095353",
+     "bits": "0x1f7fffff",
+     "blue_score": 999847
+    },
+    {
+     "timestamp_ns": "1799999971239193279",
+     "bits": "0x1f7fffff",
+     "blue_score": 999846
+    },
+    {
+     "timestamp_ns": "1799999971194842399",
+     "bits": "0x1f7fffff",
+     "blue_score": 999845
+    }
+   ],
+   "mean_ns": 186636221,
+   "multiplier_bps": 12098,
+   "next_bits": "0x1f69ce06"
+  },
+  {
+   "name": "random-6",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999987533614961",
+     "bits": "0x1c123456",
+     "blue_score": 999942
+    },
+    {
+     "timestamp_ns": "1799999987460969759",
+     "bits": "0x1c123456",
+     "blue_score": 999941
+    },
+    {
+     "timestamp_ns": "1799999985521936370",
+     "bits": "0x1c123456",
+     "blue_score": 999938
+    },
+    {
+     "timestamp_ns": "1799999984085027430",
+     "bits": "0x1c123456",
+     "blue_score": 999936
+    },
+    {
+     "timestamp_ns": "1799999982229140610",
+     "bits": "0x1c123456",
+     "blue_score": 999934
+    },
+    {
+     "timestamp_ns": "1799999980205369401",
+     "bits": "0x1c123456",
+     "blue_score": 999931
+    },
+    {
+     "timestamp_ns": "1799999976289243854",
+     "bits": "0x1c123456",
+     "blue_score": 999912
+    },
+    {
+     "timestamp_ns": "1799999974866236218",
+     "bits": "0x1c123456",
+     "blue_score": 999911
+    },
+    {
+     "timestamp_ns": "1799999753896222219",
+     "bits": "0x1c123456",
+     "blue_score": 999685
+    },
+    {
+     "timestamp_ns": "1799999748047757011",
+     "bits": "0x1c123456",
+     "blue_score": 999681
+    }
+   ],
+   "mean_ns": 790205955,
+   "multiplier_bps": 9541,
+   "next_bits": "0x1c13147f"
+  },
+  {
+   "name": "random-7",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998013107629",
+     "bits": "0x1f7fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999997742495323",
+     "bits": "0x1f7fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999996358143733",
+     "bits": "0x1f7fffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999995389611018",
+     "bits": "0x1f7fffff",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999993432531455",
+     "bits": "0x1f7fffff",
+     "blue_score": 999986
+    }
+   ],
+   "mean_ns": 477923238,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1f7fffff"
+  },
+  {
+   "name": "random-8",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998760417468",
+     "bits": "0x200fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999996187081286",
+     "bits": "0x200fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999996102890016",
+     "bits": "0x200fffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999995948252639",
+     "bits": "0x200fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999994156969272",
+     "bits": "0x200fffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999993509924573",
+     "bits": "0x200fffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999991952759949",
+     "bits": "0x200fffff",
+     "blue_score": 999987
+    },
+    {
+     "timestamp_ns": "1799999990612371172",
+     "bits": "0x200fffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999989546868271",
+     "bits": "0x200fffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999988637972940",
+     "bits": "0x200fffff",
+     "blue_score": 999983
+    },
+    {
+     "timestamp_ns": "1799999987820541886",
+     "bits": "0x200fffff",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999984158846504",
+     "bits": "0x200fffff",
+     "blue_score": 999979
+    },
+    {
+     "timestamp_ns": "1799999983903595741",
+     "bits": "0x200fffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799999982491630581",
+     "bits": "0x200fffff",
+     "blue_score": 999976
+    },
+    {
+     "timestamp_ns": "1799999980255188163",
+     "bits": "0x200fffff",
+     "blue_score": 999973
+    },
+    {
+     "timestamp_ns": "1799999980160514438",
+     "bits": "0x200fffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799999978809933618",
+     "bits": "0x200fffff",
+     "blue_score": 999971
+    },
+    {
+     "timestamp_ns": "1799999978148248666",
+     "bits": "0x200fffff",
+     "blue_score": 999970
+    }
+   ],
+   "mean_ns": 732506937,
+   "multiplier_bps": 9604,
+   "next_bits": "0x2010a8c0"
+  },
+  {
+   "name": "random-9",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999410675331",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998188435839",
+     "bits": "0x1f7fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999993780554679",
+     "bits": "0x1f7fffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999992900539627",
+     "bits": "0x1f7fffff",
+     "blue_score": 999993
+    }
+   ],
+   "mean_ns": 1031845308,
+   "multiplier_bps": 9356,
+   "next_bits": "0x200088ce"
+  },
+  {
+   "name": "random-10",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999594632625",
+     "bits": "0x1c123456",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999997312588926",
+     "bits": "0x1c123456",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999994521128853",
+     "bits": "0x1c123456",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999993916927106",
+     "bits": "0x1c123456",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999993818427851",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999993489848120",
+     "bits": "0x1c123456",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999991983025687",
+     "bits": "0x1c123456",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999771762953786",
+     "bits": "0x1c123456",
+     "blue_score": 999760
+    },
+    {
+     "timestamp_ns": "1799999677883219812",
+     "bits": "0x1c123456",
+     "blue_score": 999558
+    },
+    {
+     "timestamp_ns": "1799999673493195654",
+     "bits": "0x1c123456",
+     "blue_score": 999555
+    },
+    {
+     "timestamp_ns": "1799999671170008818",
+     "bits": "0x1c123456",
+     "blue_score": 999553
+    }
+   ],
+   "mean_ns": 735913753,
+   "multiplier_bps": 9600,
+   "next_bits": "0x1c12f6ac"
+  },
+  {
+   "name": "random-11",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999983546315",
+     "bits": "0x1c123456",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998095150721",
+     "bits": "0x1c123456",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999997708664006",
+     "bits": "0x1c123456",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999997467321793",
+     "bits": "0x1c123456",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999996020042646",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999938238639874",
+     "bits": "0x1c123456",
+     "blue_score": 999798
+    },
+    {
+     "timestamp_ns": "1799999907125669626",
+     "bits": "0x1c123456",
+     "blue_score": 999760
+    },
+    {
+     "timestamp_ns": "1799999776645151283",
+     "bits": "0x1c123456",
+     "blue_score": 999631
+    },
+    {
+     "timestamp_ns": "1799999776442995317",
+     "bits": "0x1c123456",
+     "blue_score": 999630
+    },
+    {
+     "timestamp_ns": "1799999775074932208",
+     "bits": "0x1c123456",
+     "blue_score": 999628
+    },
+    {
+     "timestamp_ns": "1799999773901696363",
+     "bits": "0x1c123456",
+     "blue_score": 999627
+    },
+    {
+     "timestamp_ns": "1799999772716219395",
+     "bits": "0x1c123456",
+     "blue_score": 999625
+    },
+    {
+     "timestamp_ns": "1799999772009470366",
+     "bits": "0x1c123456",
+     "blue_score": 999624
+    },
+    {
+     "timestamp_ns": "1799999770671315926",
+     "bits": "0x1c123456",
+     "blue_score": 999623
+    },
+    {
+     "timestamp_ns": "1799999770397749074",
+     "bits": "0x1c123456",
+     "blue_score": 999622
+    },
+    {
+     "timestamp_ns": "1799999769859629617",
+     "bits": "0x1c123456",
+     "blue_score": 999620
+    }
+   ],
+   "mean_ns": 605957439,
+   "multiplier_bps": 9782,
+   "next_bits": "0x1c129c42"
+  },
+  {
+   "name": "random-12",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999904777627",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999948093341613",
+     "bits": "0x1d00ffff",
+     "blue_score": 999840
+    },
+    {
+     "timestamp_ns": "1799999942907117823",
+     "bits": "0x1d00ffff",
+     "blue_score": 999784
+    },
+    {
+     "timestamp_ns": "1799999941425437592",
+     "bits": "0x1d00ffff",
+     "blue_score": 999782
+    },
+    {
+     "timestamp_ns": "1799999940076742428",
+     "bits": "0x1d00ffff",
+     "blue_score": 999781
+    },
+    {
+     "timestamp_ns": "1799999939997624904",
+     "bits": "0x1d00ffff",
+     "blue_score": 999779
+    }
+   ],
+   "mean_ns": 272062587,
+   "multiplier_bps": 11047,
+   "next_bits": "0x1d00e7ba"
+  },
+  {
+   "name": "random-13",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999097738480",
+     "bits": "0x200fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999979729575284",
+     "bits": "0x200fffff",
+     "blue_score": 999811
+    }
+   ],
+   "mean_ns": 107904134,
+   "multiplier_bps": 12500,
+   "next_bits": "0x200ccccc"
+  },
+  {
+   "name": "random-14",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999454254923",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999999081128091",
+     "bits": "0x1f7fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999996711536389",
+     "bits": "0x1f7fffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999995611327221",
+     "bits": "0x1f7fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999995516942888",
+     "bits": "0x1f7fffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999995142918728",
+     "bits": "0x1f7fffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999993855539435",
+     "bits": "0x1f7fffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999991230337631",
+     "bits": "0x1f7fffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999863208411810",
+     "bits": "0x1f7fffff",
+     "blue_score": 999880
+    },
+    {
+     "timestamp_ns": "1799999862527060334",
+     "bits": "0x1f7fffff",
+     "blue_score": 999879
+    },
+    {
+     "timestamp_ns": "1799999861612041902",
+     "bits": "0x1f7fffff",
+     "blue_score": 999878
+    }
+   ],
+   "mean_ns": 1135339466,
+   "multiplier_bps": 9301,
+   "next_bits": "0x200089a0"
+  },
+  {
+   "name": "random-15",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998892282177",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999996614736557",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999992974209564",
+     "bits": "0x1d00ffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999992377452006",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999991296605517",
+     "bits": "0x1d00ffff",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999989746393649",
+     "bits": "0x1d00ffff",
+     "blue_score": 999987
+    },
+    {
+     "timestamp_ns": "1799999987644926781",
+     "bits": "0x1d00ffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999987420272714",
+     "bits": "0x1d00ffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999987384551534",
+     "bits": "0x1d00ffff",
+     "blue_score": 999983
+    },
+    {
+     "timestamp_ns": "1799999937870715636",
+     "bits": "0x1d00ffff",
+     "blue_score": 999895
+    },
+    {
+     "timestamp_ns": "1799999805404869074",
+     "bits": "0x1d00ffff",
+     "blue_score": 999659
+    },
+    {
+     "timestamp_ns": "1799999804731529234",
+     "bits": "0x1d00ffff",
+     "blue_score": 999656
+    },
+    {
+     "timestamp_ns": "1799999732665418291",
+     "bits": "0x1d00ffff",
+     "blue_score": 999559
+    },
+    {
+     "timestamp_ns": "1799999731748554926",
+     "bits": "0x1d00ffff",
+     "blue_score": 999556
+    },
+    {
+     "timestamp_ns": "1799999730719469673",
+     "bits": "0x1d00ffff",
+     "blue_score": 999555
+    },
+    {
+     "timestamp_ns": "1799999655705290066",
+     "bits": "0x1d00ffff",
+     "blue_score": 999490
+    },
+    {
+     "timestamp_ns": "1799999651887193199",
+     "bits": "0x1d00ffff",
+     "blue_score": 999487
+    },
+    {
+     "timestamp_ns": "1799999623117359579",
+     "bits": "0x1d00ffff",
+     "blue_score": 999329
+    },
+    {
+     "timestamp_ns": "1799999592358048808",
+     "bits": "0x1d00ffff",
+     "blue_score": 999220
+    }
+   ],
+   "mean_ns": 522776164,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1d00ffff"
+  },
+  {
+   "name": "random-16",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998875976116",
+     "bits": "0x1c123456",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998264007301",
+     "bits": "0x1c123456",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999998134346873",
+     "bits": "0x1c123456",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999994587236974",
+     "bits": "0x1c123456",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999994561278771",
+     "bits": "0x1c123456",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999994009746496",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    }
+   ],
+   "mean_ns": 679301143,
+   "multiplier_bps": 9670,
+   "next_bits": "0x1c12d340"
+  },
+  {
+   "name": "random-17",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999090269297",
+     "bits": "0x1c123456",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999996515688461",
+     "bits": "0x1c123456",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999995587310976",
+     "bits": "0x1c123456",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999992958993163",
+     "bits": "0x1c123456",
+     "blue_score": 999971
+    },
+    {
+     "timestamp_ns": "1799999990907946095",
+     "bits": "0x1c123456",
+     "blue_score": 999969
+    },
+    {
+     "timestamp_ns": "1799999989482360285",
+     "bits": "0x1c123456",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799999987893658983",
+     "bits": "0x1c123456",
+     "blue_score": 999966
+    },
+    {
+     "timestamp_ns": "1799999960954560210",
+     "bits": "0x1c123456",
+     "blue_score": 999916
+    },
+    {
+     "timestamp_ns": "1799999764013034402",
+     "bits": "0x1c123456",
+     "blue_score": 999671
+    }
+   ],
+   "mean_ns": 717660858,
+   "multiplier_bps": 9621,
+   "next_bits": "0x1c12ebf4"
+  },
+  {
+   "name": "random-18",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999857772939",
+     "bits": "0x200fffff",
+     "blue_score": 999997
+    }
+   ],
+   "mean_ns": 88561283,
+   "multiplier_bps": 12500,
+   "next_bits": "0x200ccccc"
+  },
+  {
+   "name": "random-19",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998386513859",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999994062334973",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999937744694772",
+     "bits": "0x1d00ffff",
+     "blue_score": 999876
+    },
+    {
+     "timestamp_ns": "1799999934575860299",
+     "bits": "0x1d00ffff",
+     "blue_score": 999873
+    },
+    {
+     "timestamp_ns": "1799999924478513658",
+     "bits": "0x1d00ffff",
+     "blue_score": 999838
+    },
+    {
+     "timestamp_ns": "1799999922249850315",
+     "bits": "0x1d00ffff",
+     "blue_score": 999835
+    },
+    {
+     "timestamp_ns": "1799999917221779438",
+     "bits": "0x1d00ffff",
+     "blue_score": 999666
+    },
+    {
+     "timestamp_ns": "1799999914525494216",
+     "bits": "0x1d00ffff",
+     "blue_score": 999610
+    },
+    {
+     "timestamp_ns": "1799999913491848302",
+     "bits": "0x1d00ffff",
+     "blue_score": 999609
+    }
+   ],
+   "mean_ns": 221564216,
+   "multiplier_bps": 11570,
+   "next_bits": "0x1d00dd41"
+  },
+  {
+   "name": "random-20",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999184547703",
+     "bits": "0x1f7fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999995941431301",
+     "bits": "0x1f7fffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999992689610954",
+     "bits": "0x1f7fffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999992661614985",
+     "bits": "0x1f7fffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999988311496373",
+     "bits": "0x1f7fffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999987039463806",
+     "bits": "0x1f7fffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999986348596885",
+     "bits": "0x1f7fffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999982227866996",
+     "bits": "0x1f7fffff",
+     "blue_score": 999981
+    },
+    {
+     "timestamp_ns": "1799999981755960351",
+     "bits": "0x1f7fffff",
+     "blue_score": 999978
+    },
+    {
+     "timestamp_ns": "1799999980793440796",
+     "bits": "0x1f7fffff",
+     "blue_score": 999977
+    },
+    {
+     "timestamp_ns": "1799999977370113286",
+     "bits": "0x1f7fffff",
+     "blue_score": 999974
+    },
+    {
+     "timestamp_ns": "1799999976806254531",
+     "bits": "0x1f7fffff",
+     "blue_score": 999972
+    },
+    {
+     "timestamp_ns": "1799999976527460485",
+     "bits": "0x1f7fffff",
+     "blue_score": 999971
+    },
+    {
+     "timestamp_ns": "1799999975586800422",
+     "bits": "0x1f7fffff",
+     "blue_score": 999970
+    },
+    {
+     "timestamp_ns": "1799999965114871895",
+     "bits": "0x1f7fffff",
+     "blue_score": 999939
+    },
+    {
+     "timestamp_ns": "1799999964337259231",
+     "bits": "0x1f7fffff",
+     "blue_score": 999938
+    },
+    {
+     "timestamp_ns": "1799999961695420277",
+     "bits": "0x1f7fffff",
+     "blue_score": 999936
+    }
+   ],
+   "mean_ns": 600438070,
+   "multiplier_bps": 9791,
+   "next_bits": "0x200082b9"
+  },
+  {
+   "name": "random-21",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999996589708600",
+     "bits": "0x1c123456",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999994282120857",
+     "bits": "0x1c123456",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999994166842078",
+     "bits": "0x1c123456",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999993714764456",
+     "bits": "0x1c123456",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999993013726542",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999992901036409",
+     "bits": "0x1c123456",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999992117375462",
+     "bits": "0x1c123456",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999991303120785",
+     "bits": "0x1c123456",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999990044944649",
+     "bits": "0x1c123456",
+     "blue_score": 999987
+    },
+    {
+     "timestamp_ns": "1799999988206257227",
+     "bits": "0x1c123456",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999986383701730",
+     "bits": "0x1c123456",
+     "blue_score": 999982
+    },
+    {
+     "timestamp_ns": "1799999829910782762",
+     "bits": "0x1c123456",
+     "blue_score": 999838
+    },
+    {
+     "timestamp_ns": "1799999771098675110",
+     "bits": "0x1c123456",
+     "blue_score": 999604
+    },
+    {
+     "timestamp_ns": "1799999770668648674",
+     "bits": "0x1c123456",
+     "blue_score": 999603
+    },
+    {
+     "timestamp_ns": "1799999768751517412",
+     "bits": "0x1c123456",
+     "blue_score": 999522
+    }
+   ],
+   "mean_ns": 484041714,
+   "multiplier_bps": 10000,
+   "next_bits": "0x1c123456"
+  },
+  {
+   "name": "random-22",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998444642359",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999998217383617",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999996982040047",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999996163748925",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999994143546273",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999993378721124",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999991781074530",
+     "bits": "0x1d00ffff",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999976991716600",
+     "bits": "0x1d00ffff",
+     "blue_score": 999952
+    },
+    {
+     "timestamp_ns": "1799999770591403650",
+     "bits": "0x1d00ffff",
+     "blue_score": 999789
+    },
+    {
+     "timestamp_ns": "1799999626328291276",
+     "bits": "0x1d00ffff",
+     "blue_score": 999654
+    },
+    {
+     "timestamp_ns": "1799999623288547121",
+     "bits": "0x1d00ffff",
+     "blue_score": 999651
+    },
+    {
+     "timestamp_ns": "1799999621150537287",
+     "bits": "0x1d00ffff",
+     "blue_score": 999649
+    },
+    {
+     "timestamp_ns": "1799999609448951086",
+     "bits": "0x1d00ffff",
+     "blue_score": 999636
+    },
+    {
+     "timestamp_ns": "1799999605832854732",
+     "bits": "0x1d00ffff",
+     "blue_score": 999601
+    },
+    {
+     "timestamp_ns": "1799999604819898117",
+     "bits": "0x1d00ffff",
+     "blue_score": 999600
+    },
+    {
+     "timestamp_ns": "1799999603685834567",
+     "bits": "0x1d00ffff",
+     "blue_score": 999599
+    },
+    {
+     "timestamp_ns": "1799999602583143164",
+     "bits": "0x1d00ffff",
+     "blue_score": 999596
+    }
+   ],
+   "mean_ns": 984010677,
+   "multiplier_bps": 9386,
+   "next_bits": "0x1d0110bc"
+  },
+  {
+   "name": "random-23",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999996560657973",
+     "bits": "0x1c123456",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999995709433960",
+     "bits": "0x1c123456",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999994615830830",
+     "bits": "0x1c123456",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999993238134730",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999960863655980",
+     "bits": "0x1c123456",
+     "blue_score": 999910
+    },
+    {
+     "timestamp_ns": "1799999959065700745",
+     "bits": "0x1c123456",
+     "blue_score": 999907
+    },
+    {
+     "timestamp_ns": "1799999958627258276",
+     "bits": "0x1c123456",
+     "blue_score": 999904
+    },
+    {
+     "timestamp_ns": "1799999948356780595",
+     "bits": "0x1c123456",
+     "blue_score": 999704
+    },
+    {
+     "timestamp_ns": "1799999946961710996",
+     "bits": "0x1c123456",
+     "blue_score": 999702
+    },
+    {
+     "timestamp_ns": "1799999946085931385",
+     "bits": "0x1c123456",
+     "blue_score": 999701
+    },
+    {
+     "timestamp_ns": "1799999944864591659",
+     "bits": "0x1c123456",
+     "blue_score": 999700
+    },
+    {
+     "timestamp_ns": "1799999944692967056",
+     "bits": "0x1c123456",
+     "blue_score": 999699
+    },
+    {
+     "timestamp_ns": "1799999943292284214",
+     "bits": "0x1c123456",
+     "blue_score": 999698
+    },
+    {
+     "timestamp_ns": "1799999942192944456",
+     "bits": "0x1c123456",
+     "blue_score": 999697
+    },
+    {
+     "timestamp_ns": "1799999941741112229",
+     "bits": "0x1c123456",
+     "blue_score": 999696
+    },
+    {
+     "timestamp_ns": "1799999941670017113",
+     "bits": "0x1c123456",
+     "blue_score": 999695
+    }
+   ],
+   "mean_ns": 191650621,
+   "multiplier_bps": 12011,
+   "next_bits": "0x1c0f2832"
+  },
+  {
+   "name": "random-24",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998215647814",
+     "bits": "0x1c123456",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999997091011108",
+     "bits": "0x1c123456",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999996554860763",
+     "bits": "0x1c123456",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999995678562901",
+     "bits": "0x1c123456",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999992632989273",
+     "bits": "0x1c123456",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999960877813286",
+     "bits": "0x1c123456",
+     "blue_score": 999928
+    },
+    {
+     "timestamp_ns": "1799999960427355976",
+     "bits": "0x1c123456",
+     "blue_score": 999927
+    },
+    {
+     "timestamp_ns": "1799999960015553434",
+     "bits": "0x1c123456",
+     "blue_score": 999924
+    },
+    {
+     "timestamp_ns": "1799999926943495229",
+     "bits": "0x1c123456",
+     "blue_score": 999824
+    },
+    {
+     "timestamp_ns": "1799999922515348685",
+     "bits": "0x1c123456",
+     "blue_score": 999821
+    },
+    {
+     "timestamp_ns": "1799999921858090296",
+     "bits": "0x1c123456",
+     "blue_score": 999820
+    },
+    {
+     "timestamp_ns": "1799999921360597190",
+     "bits": "0x1c123456",
+     "blue_score": 999819
+    },
+    {
+     "timestamp_ns": "1799999919945596894",
+     "bits": "0x1c123456",
+     "blue_score": 999816
+    },
+    {
+     "timestamp_ns": "1799999919414502082",
+     "bits": "0x1c123456",
+     "blue_score": 999813
+    },
+    {
+     "timestamp_ns": "1799999918039433661",
+     "bits": "0x1c123456",
+     "blue_score": 999812
+    }
+   ],
+   "mean_ns": 436617144,
+   "multiplier_bps": 10181,
+   "next_bits": "0x1c11e161"
+  },
+  {
+   "name": "random-25",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999233849108",
+     "bits": "0x1c123456",
+     "blue_score": 999998
+    }
+   ],
+   "mean_ns": 444803840,
+   "multiplier_bps": 10155,
+   "next_bits": "0x1c11ed08"
+  },
+  {
+   "name": "random-26",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999997553265875",
+     "bits": "0x1c123456",
+     "blue_score": 999998
+    }
+   ],
+   "mean_ns": 1285095457,
+   "multiplier_bps": 9237,
+   "next_bits": "0x1c13b547"
+  },
+  {
+   "name": "random-27",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999967067022",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998489554662",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999995381493320",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999994152366257",
+     "bits": "0x1d00ffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999992777151523",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999992561443066",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    }
+   ],
+   "mean_ns": 840223747,
+   "multiplier_bps": 9494,
+   "next_bits": "0x1d010da4"
+  },
+  {
+   "name": "random-28",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998961175449",
+     "bits": "0x200fffff",
+     "blue_score": 999999
+    }
+   ],
+   "mean_ns": 1162281340,
+   "multiplier_bps": 9288,
+   "next_bits": "0x20113a28"
+  },
+  {
+   "name": "random-29",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999998897983320",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999997415844495",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999996623842739",
+     "bits": "0x1d00ffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999995236259504",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999994645279944",
+     "bits": "0x1d00ffff",
+     "blue_score": 999994
+    },
+    {
+     "timestamp_ns": "1799999992773492722",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999992667967018",
+     "bits": "0x1d00ffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999714517708169",
+     "bits": "0x1d00ffff",
+     "blue_score": 999737
+    },
+    {
+     "timestamp_ns": "1799999713768960738",
+     "bits": "0x1d00ffff",
+     "blue_score": 999736
+    },
+    {
+     "timestamp_ns": "1799999712242383322",
+     "bits": "0x1d00ffff",
+     "blue_score": 999733
+    },
+    {
+     "timestamp_ns": "1799999711473991253",
+     "bits": "0x1d00ffff",
+     "blue_score": 999732
+    },
+    {
+     "timestamp_ns": "1799999710837775260",
+     "bits": "0x1d00ffff",
+     "blue_score": 999730
+    },
+    {
+     "timestamp_ns": "1799999709196791913",
+     "bits": "0x1d00ffff",
+     "blue_score": 999728
+    },
+    {
+     "timestamp_ns": "1799999706516595974",
+     "bits": "0x1d00ffff",
+     "blue_score": 999726
+    },
+    {
+     "timestamp_ns": "1799999706122416227",
+     "bits": "0x1d00ffff",
+     "blue_score": 999725
+    },
+    {
+     "timestamp_ns": "1799999703322254559",
+     "bits": "0x1d00ffff",
+     "blue_score": 999722
+    },
+    {
+     "timestamp_ns": "1799999703211838339",
+     "bits": "0x1d00ffff",
+     "blue_score": 999721
+    }
+   ],
+   "mean_ns": 1064199349,
+   "multiplier_bps": 9338,
+   "next_bits": "0x1d011225"
+  },
+  {
+   "name": "random-30",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1800000000100567282",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1800000000051906556",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999999366643737",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999998736397640",
+     "bits": "0x1d00ffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999997923070872",
+     "bits": "0x1d00ffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999996736017575",
+     "bits": "0x1d00ffff",
+     "blue_score": 999991
+    },
+    {
+     "timestamp_ns": "1799999994824997155",
+     "bits": "0x1d00ffff",
+     "blue_score": 999989
+    },
+    {
+     "timestamp_ns": "1799999991887595980",
+     "bits": "0x1d00ffff",
+     "blue_score": 999986
+    },
+    {
+     "timestamp_ns": "1799999991475920816",
+     "bits": "0x1d00ffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999900048562371",
+     "bits": "0x1d00ffff",
+     "blue_score": 999922
+    },
+    {
+     "timestamp_ns": "1799999899401933235",
+     "bits": "0x1d00ffff",
+     "blue_score": 999919
+    },
+    {
+     "timestamp_ns": "1799999898023801212",
+     "bits": "0x1d00ffff",
+     "blue_score": 999918
+    },
+    {
+     "timestamp_ns": "1799999897132523844",
+     "bits": "0x1d00ffff",
+     "blue_score": 999917
+    },
+    {
+     "timestamp_ns": "1799999896538255950",
+     "bits": "0x1d00ffff",
+     "blue_score": 999916
+    },
+    {
+     "timestamp_ns": "1799999896474585746",
+     "bits": "0x1d00ffff",
+     "blue_score": 999915
+    },
+    {
+     "timestamp_ns": "1799999895777164425",
+     "bits": "0x1d00ffff",
+     "blue_score": 999914
+    },
+    {
+     "timestamp_ns": "1799999891975956472",
+     "bits": "0x1d00ffff",
+     "blue_score": 999911
+    }
+   ],
+   "mean_ns": 1215140453,
+   "multiplier_bps": 9265,
+   "next_bits": "0x1d01144b"
+  },
+  {
+   "name": "random-31",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999410758046",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999997136962318",
+     "bits": "0x1f7fffff",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999997003755329",
+     "bits": "0x1f7fffff",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999924408264456",
+     "bits": "0x1f7fffff",
+     "blue_score": 999897
+    },
+    {
+     "timestamp_ns": "1799999923835312851",
+     "bits": "0x1f7fffff",
+     "blue_score": 999896
+    },
+    {
+     "timestamp_ns": "1799999920006330123",
+     "bits": "0x1f7fffff",
+     "blue_score": 999893
+    },
+    {
+     "timestamp_ns": "1799999920004550345",
+     "bits": "0x1f7fffff",
+     "blue_score": 999892
+    },
+    {
+     "timestamp_ns": "1799999917664511556",
+     "bits": "0x1f7fffff",
+     "blue_score": 999890
+    },
+    {
+     "timestamp_ns": "1799999915207395036",
+     "bits": "0x1f7fffff",
+     "blue_score": 999888
+    },
+    {
+     "timestamp_ns": "1799999913882474552",
+     "bits": "0x1f7fffff",
+     "blue_score": 999887
+    },
+    {
+     "timestamp_ns": "1799999913160087303",
+     "bits": "0x1f7fffff",
+     "blue_score": 999886
+    },
+    {
+     "timestamp_ns": "1799999911037998463",
+     "bits": "0x1f7fffff",
+     "blue_score": 999855
+    },
+    {
+     "timestamp_ns": "1799999909654940994",
+     "bits": "0x1f7fffff",
+     "blue_score": 999854
+    },
+    {
+     "timestamp_ns": "1799999908534317713",
+     "bits": "0x1f7fffff",
+     "blue_score": 999853
+    },
+    {
+     "timestamp_ns": "1799999762091712803",
+     "bits": "0x1f7fffff",
+     "blue_score": 999718
+    },
+    {
+     "timestamp_ns": "1799999760942291434",
+     "bits": "0x1f7fffff",
+     "blue_score": 999717
+    },
+    {
+     "timestamp_ns": "1799999760454628902",
+     "bits": "0x1f7fffff",
+     "blue_score": 999716
+    },
+    {
+     "timestamp_ns": "1799999759226773718",
+     "bits": "0x1f7fffff",
+     "blue_score": 999715
+    }
+   ],
+   "mean_ns": 845251519,
+   "multiplier_bps": 9490,
+   "next_bits": "0x200086df"
+  },
+  {
+   "name": "random-32",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999952445847526",
+     "bits": "0x1d00ffff",
+     "blue_score": 999768
+    },
+    {
+     "timestamp_ns": "1799999951102690387",
+     "bits": "0x1d00ffff",
+     "blue_score": 999767
+    },
+    {
+     "timestamp_ns": "1799999947836743637",
+     "bits": "0x1d00ffff",
+     "blue_score": 999764
+    },
+    {
+     "timestamp_ns": "1799999946789008860",
+     "bits": "0x1d00ffff",
+     "blue_score": 999763
+    },
+    {
+     "timestamp_ns": "1799999945708079658",
+     "bits": "0x1d00ffff",
+     "blue_score": 999762
+    },
+    {
+     "timestamp_ns": "1799999941885119227",
+     "bits": "0x1d00ffff",
+     "blue_score": 999759
+    },
+    {
+     "timestamp_ns": "1799999939196538496",
+     "bits": "0x1d00ffff",
+     "blue_score": 999757
+    },
+    {
+     "timestamp_ns": "1799999926863167749",
+     "bits": "0x1d00ffff",
+     "blue_score": 999659
+    },
+    {
+     "timestamp_ns": "1799999926576768005",
+     "bits": "0x1d00ffff",
+     "blue_score": 999658
+    },
+    {
+     "timestamp_ns": "1799999922571516464",
+     "bits": "0x1d00ffff",
+     "blue_score": 999655
+    },
+    {
+     "timestamp_ns": "1799999921474732265",
+     "bits": "0x1d00ffff",
+     "blue_score": 999652
+    },
+    {
+     "timestamp_ns": "1799999921277267109",
+     "bits": "0x1d00ffff",
+     "blue_score": 999650
+    },
+    {
+     "timestamp_ns": "1799999918996487625",
+     "bits": "0x1d00ffff",
+     "blue_score": 999648
+    },
+    {
+     "timestamp_ns": "1799999918534779835",
+     "bits": "0x1d00ffff",
+     "blue_score": 999647
+    },
+    {
+     "timestamp_ns": "1799999917603800671",
+     "bits": "0x1d00ffff",
+     "blue_score": 999645
+    },
+    {
+     "timestamp_ns": "1799999917498833392",
+     "bits": "0x1d00ffff",
+     "blue_score": 999644
+    }
+   ],
+   "mean_ns": 232091638,
+   "multiplier_bps": 11442,
+   "next_bits": "0x1d00dfbd"
+  },
+  {
+   "name": "random-33",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x200fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999997218477045",
+     "bits": "0x200fffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999897451406467",
+     "bits": "0x200fffff",
+     "blue_score": 999920
+    },
+    {
+     "timestamp_ns": "1799999894468440242",
+     "bits": "0x200fffff",
+     "blue_score": 999918
+    },
+    {
+     "timestamp_ns": "1799999894457126157",
+     "bits": "0x200fffff",
+     "blue_score": 999916
+    },
+    {
+     "timestamp_ns": "1799999893334989255",
+     "bits": "0x200fffff",
+     "blue_score": 999915
+    }
+   ],
+   "mean_ns": 1256334912,
+   "multiplier_bps": 9248,
+   "next_bits": "0x20114d00"
+  },
+  {
+   "name": "random-34",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999950038905535",
+     "bits": "0x1f7fffff",
+     "blue_score": 999804
+    },
+    {
+     "timestamp_ns": "1799999918782815915",
+     "bits": "0x1f7fffff",
+     "blue_score": 999721
+    },
+    {
+     "timestamp_ns": "1799999917973252759",
+     "bits": "0x1f7fffff",
+     "blue_score": 999719
+    },
+    {
+     "timestamp_ns": "1799999898092999731",
+     "bits": "0x1f7fffff",
+     "blue_score": 999614
+    },
+    {
+     "timestamp_ns": "1799999897641608462",
+     "bits": "0x1f7fffff",
+     "blue_score": 999613
+    },
+    {
+     "timestamp_ns": "1799999897553157969",
+     "bits": "0x1f7fffff",
+     "blue_score": 999612
+    },
+    {
+     "timestamp_ns": "1799999894617628992",
+     "bits": "0x1f7fffff",
+     "blue_score": 999609
+    },
+    {
+     "timestamp_ns": "1799999892978013968",
+     "bits": "0x1f7fffff",
+     "blue_score": 999607
+    },
+    {
+     "timestamp_ns": "1799999892228894317",
+     "bits": "0x1f7fffff",
+     "blue_score": 999604
+    },
+    {
+     "timestamp_ns": "1799999891650379602",
+     "bits": "0x1f7fffff",
+     "blue_score": 999603
+    },
+    {
+     "timestamp_ns": "1799999890475720545",
+     "bits": "0x1f7fffff",
+     "blue_score": 999602
+    },
+    {
+     "timestamp_ns": "1799999889438681556",
+     "bits": "0x1f7fffff",
+     "blue_score": 999599
+    },
+    {
+     "timestamp_ns": "1799999888696913316",
+     "bits": "0x1f7fffff",
+     "blue_score": 999598
+    },
+    {
+     "timestamp_ns": "1799999885872033021",
+     "bits": "0x1f7fffff",
+     "blue_score": 999596
+    },
+    {
+     "timestamp_ns": "1799999881926124435",
+     "bits": "0x1f7fffff",
+     "blue_score": 999593
+    },
+    {
+     "timestamp_ns": "1799999881086160865",
+     "bits": "0x1f7fffff",
+     "blue_score": 999591
+    },
+    {
+     "timestamp_ns": "1799999880693080154",
+     "bits": "0x1f7fffff",
+     "blue_score": 999590
+    }
+   ],
+   "mean_ns": 291293601,
+   "multiplier_bps": 10895,
+   "next_bits": "0x1f757dbe"
+  },
+  {
+   "name": "random-35",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1f7fffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999282266039",
+     "bits": "0x1f7fffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998275595840",
+     "bits": "0x1f7fffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999997186181403",
+     "bits": "0x1f7fffff",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999996841122302",
+     "bits": "0x1f7fffff",
+     "blue_score": 999992
+    },
+    {
+     "timestamp_ns": "1799999996835239719",
+     "bits": "0x1f7fffff",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999996255018243",
+     "bits": "0x1f7fffff",
+     "blue_score": 999988
+    },
+    {
+     "timestamp_ns": "1799999995173948492",
+     "bits": "0x1f7fffff",
+     "blue_score": 999987
+    },
+    {
+     "timestamp_ns": "1799999995030228251",
+     "bits": "0x1f7fffff",
+     "blue_score": 999985
+    },
+    {
+     "timestamp_ns": "1799999994244761083",
+     "bits": "0x1f7fffff",
+     "blue_score": 999984
+    },
+    {
+     "timestamp_ns": "1799999993557072977",
+     "bits": "0x1f7fffff",
+     "blue_score": 999983
+    },
+    {
+     "timestamp_ns": "1799999670917419645",
+     "bits": "0x1f7fffff",
+     "blue_score": 999744
+    },
+    {
+     "timestamp_ns": "1799999670917352367",
+     "bits": "0x1f7fffff",
+     "blue_score": 999743
+    }
+   ],
+   "mean_ns": 1280957604,
+   "multiplier_bps": 9238,
+   "next_bits": "0x20008a8f"
+  },
+  {
+   "name": "random-36",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999913838674250",
+     "bits": "0x1c123456",
+     "blue_score": 999870
+    },
+    {
+     "timestamp_ns": "1799999911064546153",
+     "bits": "0x1c123456",
+     "blue_score": 999867
+    },
+    {
+     "timestamp_ns": "1799999910324007327",
+     "bits": "0x1c123456",
+     "blue_score": 999866
+    },
+    {
+     "timestamp_ns": "1799999907984286826",
+     "bits": "0x1c123456",
+     "blue_score": 999864
+    },
+    {
+     "timestamp_ns": "1799999701239960034",
+     "bits": "0x1c123456",
+     "blue_score": 999619
+    },
+    {
+     "timestamp_ns": "1799999698748538271",
+     "bits": "0x1c123456",
+     "blue_score": 999617
+    },
+    {
+     "timestamp_ns": "1799999697364012453",
+     "bits": "0x1c123456",
+     "blue_score": 999616
+    },
+    {
+     "timestamp_ns": "1799999696882429547",
+     "bits": "0x1c123456",
+     "blue_score": 999615
+    },
+    {
+     "timestamp_ns": "1799999681150053256",
+     "bits": "0x1c123456",
+     "blue_score": 999491
+    },
+    {
+     "timestamp_ns": "1799999680972005958",
+     "bits": "0x1c123456",
+     "blue_score": 999490
+    },
+    {
+     "timestamp_ns": "1799999679129388664",
+     "bits": "0x1c123456",
+     "blue_score": 999487
+    },
+    {
+     "timestamp_ns": "1799999677367735339",
+     "bits": "0x1c123456",
+     "blue_score": 999485
+    }
+   ],
+   "mean_ns": 626710138,
+   "multiplier_bps": 9748,
+   "next_bits": "0x1c12ad09"
+  },
+  {
+   "name": "random-37",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999996544666750",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    }
+   ],
+   "mean_ns": 1192930013,
+   "multiplier_bps": 9274,
+   "next_bits": "0x1d01140a"
+  },
+  {
+   "name": "random-38",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1d00ffff",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999468907227",
+     "bits": "0x1d00ffff",
+     "blue_score": 999999
+    },
+    {
+     "timestamp_ns": "1799999998568410266",
+     "bits": "0x1d00ffff",
+     "blue_score": 999998
+    },
+    {
+     "timestamp_ns": "1799999998004698582",
+     "bits": "0x1d00ffff",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999939041984674",
+     "bits": "0x1d00ffff",
+     "blue_score": 999939
+    },
+    {
+     "timestamp_ns": "1799999937563183886",
+     "bits": "0x1d00ffff",
+     "blue_score": 999938
+    },
+    {
+     "timestamp_ns": "1799999935316722799",
+     "bits": "0x1d00ffff",
+     "blue_score": 999935
+    },
+    {
+     "timestamp_ns": "1799999934109384041",
+     "bits": "0x1d00ffff",
+     "blue_score": 999934
+    },
+    {
+     "timestamp_ns": "1799999932831943736",
+     "bits": "0x1d00ffff",
+     "blue_score": 999933
+    },
+    {
+     "timestamp_ns": "1799999930308474058",
+     "bits": "0x1d00ffff",
+     "blue_score": 999930
+    },
+    {
+     "timestamp_ns": "1799999915113612878",
+     "bits": "0x1d00ffff",
+     "blue_score": 999860
+    },
+    {
+     "timestamp_ns": "1799999912323585197",
+     "bits": "0x1d00ffff",
+     "blue_score": 999857
+    },
+    {
+     "timestamp_ns": "1799999911789565570",
+     "bits": "0x1d00ffff",
+     "blue_score": 999856
+    },
+    {
+     "timestamp_ns": "1799999910005782378",
+     "bits": "0x1d00ffff",
+     "blue_score": 999854
+    },
+    {
+     "timestamp_ns": "1799999909242855794",
+     "bits": "0x1d00ffff",
+     "blue_score": 999853
+    },
+    {
+     "timestamp_ns": "1799999908840005271",
+     "bits": "0x1d00ffff",
+     "blue_score": 999850
+    },
+    {
+     "timestamp_ns": "1799999907708302175",
+     "bits": "0x1d00ffff",
+     "blue_score": 999849
+    }
+   ],
+   "mean_ns": 612020891,
+   "multiplier_bps": 9772,
+   "next_bits": "0x1d0105f5"
+  },
+  {
+   "name": "random-39",
+   "samples": [
+    {
+     "timestamp_ns": "1800000000123456789",
+     "bits": "0x1c123456",
+     "blue_score": 1000000
+    },
+    {
+     "timestamp_ns": "1799999999360365696",
+     "bits": "0x1c123456",
+     "blue_score": 999997
+    },
+    {
+     "timestamp_ns": "1799999999342276497",
+     "bits": "0x1c123456",
+     "blue_score": 999996
+    },
+    {
+     "timestamp_ns": "1799999999150154740",
+     "bits": "0x1c123456",
+     "blue_score": 999995
+    },
+    {
+     "timestamp_ns": "1799999997796479477",
+     "bits": "0x1c123456",
+     "blue_score": 999993
+    },
+    {
+     "timestamp_ns": "1799999995059957265",
+     "bits": "0x1c123456",
+     "blue_score": 999990
+    },
+    {
+     "timestamp_ns": "1799999975061694907",
+     "bits": "0x1c123456",
+     "blue_score": 999968
+    },
+    {
+     "timestamp_ns": "1799999974034487253",
+     "bits": "0x1c123456",
+     "blue_score": 999967
+    },
+    {
+     "timestamp_ns": "1799999973570196768",
+     "bits": "0x1c123456",
+     "blue_score": 999966
+    }
+   ],
+   "mean_ns": 780978235,
+   "multiplier_bps": 9551,
+   "next_bits": "0x1c130f5f"
+  }
+ ]
+}

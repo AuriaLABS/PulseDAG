@@ -64,12 +64,47 @@ each header and already checked. The same trial, 2,000 seconds, one seed:
 The rate then stays between 7% and 0% below two per second. The dead band of the retarget
 rule (no correction within 8%) is the likely cause of the rest.
 
-Not covered: miners who choose their timestamps or hold blocks back, delays that differ
-between miners, changes of hash rate, and work spent on red blocks, which this rule does not
-count. These need a trial before the rule is frozen.
+## Attacks on the proposal
 
-It needs a new text and digest of the work rules, new vectors in Rust and Python, and new
-study identities, because every header after the first merge would have other bits.
+One miner with a share of the hash rate that dates its blocks as late as nodes accept (two
+seconds ahead), as early as its parents allow, or mines a late-dated branch of its own and
+shows it after some seconds. *Gain* is its share of the paid blocks against its share of the
+hash rate. 3,000 simulated seconds, second half, mean of three seeds, delay 0.2 s:
+
+| Behavior | Share | In use: blocks/s, gain | Proposed: blocks/s, gain |
+| --- | ---: | ---: | ---: |
+| Late dates | 33% | 2.5, 1.02 | 1.84, 0.99 |
+| Early dates | 33% | 2.5, 1.02 | 1.85, 1.00 |
+| Branch shown after 3 s | 33% | 4.6, 0.96 | 1.89, 1.01 |
+| Branch shown after 8 s | 33% | 3.9, 0.48 | 1.88, 1.00 |
+| Branch shown after 15 s | 33% | 3.3, 0.01 | 1.90, 0.67 |
+| Late dates | 45% | 2.3, 1.02 | 1.83, 1.01 |
+| Branch shown after 3 s | 45% | 4.5, 0.91 | 1.89, 1.03 |
+
+With the rule in use a held-back branch more than doubles the block rate. With the proposed
+one no plan gained more than 3%, which is the noise between seeds, and none moved the rate.
+With a delay of 1 s and a share of 33% it is the same: 1.92 to 1.99 blocks per second, gain
+0.63 to 1.01.
+
+**A longer window makes it worse.** Over 120 or 600 selected blocks the same rule swings:
+the rate falls to between 0.6 and 1.3 blocks per second over 120, because each block corrects
+again an error that the window still remembers. Keep 20, or change the correction as well.
+
+## Prepared, not in use
+
+- `docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt`: complete text of the rules, SHA-256
+  `bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c`.
+- `scripts/pulsehash_d8_blue.py` writes 52 windows from that text;
+  `expected_difficulty_for_pulsehash_d8_blue_window_ns` gives the same in Rust.
+
+Without merges both rules agree, so linear histories keep their bits. With the rule switched
+in the index, one of 978 unit tests of the core fails: the one that recomputes the rule in use.
+The work left for a change is the digest in the signed study profile and the identities that
+follow from it, the vectors with forks, and the bounded replays.
+
+Not covered: sudden changes of hash rate, delays that differ between miners, several
+attackers, attacks on the network itself, and work spent on red blocks, which neither rule
+counts.
 
 ## Effect on the depth limits
 
@@ -87,3 +122,4 @@ values are usable: a partition of up to about four hours still heals.
 ## Reproduce
 
 `cargo test --release -p pulsedag-core --lib --features pulsehash-study cadence_table -- --ignored --nocapture`
+and the same with `attack_table`.
