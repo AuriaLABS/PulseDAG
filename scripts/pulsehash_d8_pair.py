@@ -11,7 +11,7 @@ from pulsehash_d8_maturity import supply
 # The two complete source transcripts have distinct chains and genesis blocks.
 INPUTS = {
     "e3247a694af83e887fb25934591bef53c98c4ad1da42bf27407adbc85c07fcd4": 6,
-    "d2b316377c57b6d400a15a717bd953b441a3368bbf3305fab004f8a3e6a56c82": 41,
+    "7b29d5be0caaf20ddd902483dff8376bce406b0e658cbd6c6d32c2a7e6dfed5e": 41,
 }
 
 

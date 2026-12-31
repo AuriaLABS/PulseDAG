@@ -156,20 +156,21 @@ fn random_dags_match_the_full_replay_and_order_kernel() {
             assert_eq!(red, wanted.merge_reds.iter().cloned().collect());
             reds += red.len();
             merged += node.merge_order.len();
-            // GD-07: the selected parent and up to 19 earlier selected ancestors, taken
-            // from the reference evaluation and not from the index.
+            // GD-07: the selected parent and up to 19 earlier selected ancestors, with
+            // their scores, taken from the reference evaluation and not from the index.
             let mut window = Vec::new();
             let mut ancestor = wanted.selected_parent.as_ref();
             while let Some(id) = ancestor.filter(|_| window.len() < 20) {
                 let header = index.header(id).unwrap();
-                window.push(V3RetargetSample {
-                    timestamp_ns: header.timestamp_ns,
-                    bits: header.difficulty,
+                window.push(V3BlueRetargetSample {
+                    blue_score: expected.blocks[id].blue_score,
+                    ..header.into()
                 });
                 ancestor = expected.blocks[id].selected_parent.as_ref();
             }
             if !window.is_empty() {
-                let decision = expected_difficulty_for_pulsehash_d8_window_ns(&window).unwrap();
+                let decision =
+                    expected_difficulty_for_pulsehash_d8_blue_window_ns(&window).unwrap();
                 assert_eq!(node.header.difficulty, decision.expected_bits);
             }
             deepest = deepest.max(node.header.height);

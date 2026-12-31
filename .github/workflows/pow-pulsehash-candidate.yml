@@ -93,6 +93,7 @@ on:
       - "crates/pulsedag-core/src/monetary_v3.rs"
       - "scripts/pulsehash_v1_1_oracle.py"
       - "scripts/pulsehash_boundary_d8_q64.py"
+      - "scripts/pulsehash_d8_blue.py"
       - "scripts/pulsehash_matrix_controls.py"
       - "scripts/pulsehash_round_study.mjs"
       - "scripts/pulsehash_identity_study.py"
@@ -241,6 +242,7 @@ jobs:
           python3 -O scripts/pulsehash_d8_k32.py | tee ci-evidence/pulsehash/k32.txt
           grep -Fq '::k32::d8_k32_matches_independent_header_and_order_vectors ... ok' ci-evidence/pulsehash/rust-tests.txt
           grep -Fq '::k32::d8_k32_checks_red_proof_score_target_ancestry_and_parent_limit ... ok' ci-evidence/pulsehash/rust-tests.txt
+          python3 -I scripts/pulsehash_d8_blue.py --self-test docs/fixtures/pulsehash_v1_1_blue_retarget_d8.json
           python3 -I scripts/pulsehash_boundary_d8_q64.py --self-test docs/fixtures/pulsehash_v1_1_boundary_d8_q64.json \
             | tee ci-evidence/pulsehash/boundary-d8-q64.txt
           for t in comparison_function_accepts_through_t_and_rejects_t_plus_one \

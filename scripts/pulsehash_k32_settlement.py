@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 import native_v3_gd08_utxo_accounting_oracle as oracle
+import pulsehash_d8_blue as blue_rule
 import pulsehash_mixed_study as s
 from pulsehash_d8_maturity import check_exchange_spend, supply
 
@@ -18,7 +19,7 @@ K, WIDTH, DEPTH = 32, 8, 5
 def identity():
     g = s.genesis(s.START)
     config = (b"PulseDAG/PulseHash/eligible-prefix/D8-D9/v1" + s.config_bytes(K)
-              + s.sha(s.D8_RULES.read_bytes().replace(b"\r\n", b"\n"))
+              + s.sha(blue_rule.RULES.read_bytes().replace(b"\r\n", b"\n"))
               + struct.pack("<BBHI", 64, WIDTH, 128, 7200))
     recipe = s.canonical_header(g, LABEL, True)
     chain = s.commitment(LABEL, s.algorithm_digest(False), s.sha(config), recipe)
@@ -33,13 +34,15 @@ def generate(owner, *, keys=None, pins=None):
     g = s.genesis(s.START)
     empty = oracle.state_root({})
     bits = g["difficulty"]
-    if s.retarget(bits, s.TICK, 8)["next_bits"] != bits or empty != g["state_root"]:
-        raise ValueError("unexpected genesis or target")
+    if empty != g["state_root"]:
+        raise ValueError("unexpected genesis")
     address = s.address(owner)
     ids, parents, past, bodies = [root], [[]], [{0}], []
     transcript = hashlib.sha256()
+    # Newest first: time, target and score of the selected chain below each block.
+    windows = [[(s.START, bits, 0)]]
 
-    def mine(group, height, score, state=empty, payment=None):
+    def mine(group, height, score, state=empty, payment=None, selected=None):
         slot = len(ids)
         record = struct.pack("<IHHB", 3, 0, 1, 1) + owner + bytes(16) + s.le(slot)
         claim = s.sha(s.lp(b"PulseDAG:reward-claim:v3:bin1") + binding + record).hex()
@@ -49,8 +52,13 @@ def generate(owner, *, keys=None, pins=None):
         if payment:
             txs.append(payment[0])
             witnesses.append(payment[1])
+        # Each block is dated by its blue score, so the join, which merges 30 blue blocks, is
+        # on target too. Only a rule that counts them keeps these bits.
+        window = windows[group[0] if selected is None else selected]
+        if blue_rule.blue(window)["next_bits"] != f"{bits:#010x}":
+            raise ValueError("unexpected target")
         header = dict(g, parents=sorted(ids[p] for p in group), height=height, blue_score=score,
-                      timestamp_ns=s.START + height * s.TICK, merkle_root=s.witness_root(witnesses),
+                      timestamp_ns=s.START + score * s.TICK, merkle_root=s.witness_root(witnesses),
                       state_root=state)
         pre = s.canonical_header(header, chain, False)
         for nonce in range(4096):
@@ -62,6 +70,7 @@ def generate(owner, *, keys=None, pins=None):
         h = s.sha(s.canonical_header(header, chain, True))
         transcript.update(h)
         ids.append(h.hex())
+        windows.append([(header["timestamp_ns"], bits, score), *window][:20])
         bodies.append(dict(chain_id=chain, hash=h.hex(), header=header, transactions=txs))
         return slot
 
@@ -82,7 +91,7 @@ def generate(owner, *, keys=None, pins=None):
     # An additional arm faces m*DEPTH incomparable blues for m accepted arms.
     blue = set(selected).union(*others[:K // DEPTH])
     tips = [a[-1] for a in arms]
-    join = mine(tips, DEPTH + 1, len(blue) + 1)
+    join = mine(tips, DEPTH + 1, len(blue) + 1, selected=selected[-1])
     parents.append(tips)
     past.append(set(range(join + 1)))
     rows = []

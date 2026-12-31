@@ -119,7 +119,9 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
         rules_id = json.loads(rules.read_text(encoding="utf-8"))["effective_id"]
         depth = fixtures / "offline_genesis_1049_depth.json"
         depth_id = json.loads(depth.read_text(encoding="utf-8"))["effective_id"]
-        ids = (rehearsal_id, tree_id, rules_id, depth_id, settlement_id)
+        blue = fixtures / "offline_genesis_1049_blue.json"
+        blue_id = json.loads(blue.read_text(encoding="utf-8"))["effective_id"]
+        ids = (rehearsal_id, tree_id, rules_id, depth_id, blue_id, settlement_id)
         self.assertEqual(len(set(ids)), len(ids))
         for chain in ids:
             self.reject("chain_id", chain)
@@ -709,7 +711,8 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
 
     # Fixed, deliberately outside the public profile and signing namespaces.
     def rehearsal(self, label=b"offline-genesis-1049", signing=b"offline:1049:d9",
-                  time_ns=1_800_000_000_123_456_789, merge_limit=256, settlement=None):
+                  time_ns=1_800_000_000_123_456_789, merge_limit=256, settlement=None, work=None):
+        work = self.work if work is None else work
         for value in (label, signing):
             if type(value) is not bytes:
                 raise ValueError("expected an ASCII study label")
@@ -726,7 +729,7 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
         config = (
             lp(schema) + lp(label) + lp(signing)
             + lp(b"PulseDAG:tx-sig:v3:bin1:sha3-512")
-            + self.spec + self.work + bytes.fromhex(POLICY_SHA256 + CADENCE_SHA256)
+            + self.spec + work + bytes.fromhex(POLICY_SHA256 + CADENCE_SHA256)
             + struct.pack("<IIIQIQIIIHHQ", 3, 0x01010000, 0x207FFFFF, 500_000_000,
                           20, 1_000_000_000, 32, 8, merge_limit, 64, 256, time_ns)
             + lp(b"GD08-eligible-only/D9-Ed25519+ML-DSA-65/bin1/contracts-off")
@@ -734,12 +737,12 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
         if settlement is not None:
             config += settlement
         digest = hashlib.sha256(config).digest()
-        frame = self.frame(self.domain, label, self.spec, self.work, digest, recipe)
+        frame = self.frame(self.domain, label, self.spec, work, digest, recipe)
         chain = hashlib.sha256(frame).hexdigest()
         final = canonical_material(header, chain, True)
         block = hashlib.sha256(final).digest()
         payload = (
-            b"PulseDAG/PulseHash/startup-pin-d8-study/v1" + self.spec + self.work
+            b"PulseDAG/PulseHash/startup-pin-d8-study/v1" + self.spec + work
             + digest + bytes.fromhex(chain) + block + struct.pack("<Q", time_ns)
         )
         return {
@@ -843,6 +846,25 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
         for bad in (0, -1, True, 2**64, 4800.0, "4800"):
             with self.subTest(merge_depth=bad), self.assertRaises(ValueError):
                 self.settlement_rules(merge_depth=bad)
+
+    def test_offline_identity_binds_the_rule_that_counts_blue_blocks(self):
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        work = self.digest_fixture(fixtures / "pulsehash_v1_1_work_profile_d8_blue.txt")
+        self.assertEqual(work.hex(),
+                         "bae71ee5ef63b7321725a516a1fbe81dc095787b2676572e2995d34fe9dae37c")
+        digest = hashlib.sha256(self.settlement_rules(merge_depth=4800)).digest()
+        blue = self.rehearsal(settlement=digest, work=work)
+        path = fixtures / "offline_genesis_1049_blue.json"
+        self.assertEqual(path.read_text(encoding="ascii"),
+                         json.dumps(blue, indent=2, sort_keys=True) + "\n")
+        # Only the work-rule digest differs from the vector before it.
+        depth = json.loads((fixtures / "offline_genesis_1049_depth.json").read_text("ascii"))
+        self.assertEqual(blue["config_hex"], depth["config_hex"].replace(self.work.hex(), work.hex()))
+        self.assertEqual(blue["recipe_hex"], depth["recipe_hex"])
+        for name in ("config_sha256", "chain_preimage_hex", "effective_id", "header_hex",
+                     "genesis_sha256", "unsigned_pin_hex"):
+            with self.subTest(field=name):
+                self.assertNotEqual(blue[name], depth[name])
 
     def test_offline_rules_reject_ambiguous_values(self):
         for bad in ((), (1,) * 5, (1,) * 7, (True,) * 6, (0,) * 6, (256,) * 6, b"123456"):

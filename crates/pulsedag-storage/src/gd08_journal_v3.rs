@@ -328,6 +328,9 @@ impl<'a> Gd08JournalV3<'a> {
         genesis: &BlockEnvelopeV3,
         depths: Depths,
     ) -> Result<State<'a>, String> {
+        if !startup.counts_blue_blocks() {
+            return Err("GD-08 requires the work rules that count blue blocks".into());
+        }
         let chain = Gd08ChainV3::new_with_depths(startup.binding(), profile, genesis, depths)
             .map_err(message)?;
         let mut state = State {

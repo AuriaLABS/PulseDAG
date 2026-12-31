@@ -9,7 +9,43 @@ use super::{
     tests::{chain, genesis, header, Rng},
     *,
 };
-use crate::pow::{target_from_bits, PowTarget};
+use crate::{
+    pow::{target_from_bits, PowTarget},
+    retarget_v3::expected_difficulty_for_pulsehash_d8_window_ns,
+};
+
+/// Another rule than the one in use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Trial {
+    /// The mean between selected blocks, as before 31 December 2026.
+    Selected,
+    /// The rule in use, over another number of selected blocks.
+    Window(usize),
+}
+
+impl GhostdagIndexV3 {
+    pub(super) fn trial_bits(&self, selected: Index, trial: Trial) -> u32 {
+        let window = match trial {
+            Trial::Selected => PRODUCTION_V3_RETARGET_WINDOW,
+            Trial::Window(window) => window,
+        };
+        let mut samples: Vec<_> = self
+            .selected_chain(selected)
+            .take(window)
+            .map(|index| V3BlueRetargetSample::from(&self.nodes[index].header))
+            .collect();
+        let decision = if trial == Trial::Selected {
+            let samples: Vec<_> = samples.iter().map(|blue| blue.sample).collect();
+            expected_difficulty_for_pulsehash_d8_window_ns(&samples)
+        } else {
+            // The two ends have the same mean as the whole window.
+            samples = vec![samples[0], samples[samples.len() - 1]];
+            samples.dedup();
+            expected_difficulty_for_pulsehash_d8_blue_window_ns(&samples)
+        };
+        decision.unwrap().expected_bits
+    }
+}
 
 #[derive(Debug)]
 struct Speed {
@@ -20,7 +56,7 @@ struct Speed {
     red_percent: f64,
 }
 
-fn fraction(target: &PowTarget) -> f64 {
+pub(super) fn fraction(target: &PowTarget) -> f64 {
     target
         .iter()
         .rev()
@@ -34,7 +70,7 @@ fn run(count_blues: bool, delay: f64, limit: f64, seconds: f64, seed: u64) -> Sp
     let start = first.timestamp_ns;
     let hashes = limit / fraction(&target_from_bits(first.difficulty));
     let mut index = GhostdagIndexV3::new(&chain(), &first, GHOSTDAG_K_V3).unwrap();
-    index.count_blues = count_blues;
+    index.trial = (!count_blues).then_some(Trial::Selected);
     let mut rng = Rng(seed);
     let mut on_the_way: std::collections::VecDeque<(f64, BlockHeaderV3)> = Default::default();
     let (mut now, mut found, mut half) = (0.001, 0_u64, None);
@@ -82,7 +118,7 @@ fn run(count_blues: bool, delay: f64, limit: f64, seconds: f64, seed: u64) -> Sp
 #[test]
 #[ignore = "table"]
 fn cadence_table() {
-    println!("rule in use, 3,000 seconds, mean of two seeds");
+    println!("former rule, 3,000 seconds, mean of two seeds");
     for delay in [0.001, 0.05, 0.1, 0.2, 0.3, 0.4] {
         let [a, b] = std::thread::scope(|threads| {
             [7, 1_234_567]
@@ -96,7 +132,7 @@ fn cadence_table() {
             (a.blue + b.blue) / 4.0,
         );
     }
-    println!("rule in use without equilibrium, 2,000 seconds, one seed");
+    println!("former rule without equilibrium, 2,000 seconds, one seed");
     // It reaches whatever the miners can do.
     for (delay, limit) in [(0.5, 20.0), (0.5, 40.0), (1.0, 20.0)] {
         let speed = run(false, delay, limit, 2_000.0, 7);

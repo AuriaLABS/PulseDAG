@@ -30,10 +30,13 @@ const NS: u64 = 1_800_000_000_123_456_789;
 const DOMAIN: &[u8] = b"PulseDAG/PulseHash/pre-genesis-public-testnet/v1";
 const SPEC: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
 const WORK: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
+const BLUE_WORK: &str =
+    include_str!("../../../docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt");
 const FLAT: &str = include_str!("../../../docs/fixtures/offline_genesis_1049.json");
 const VECTOR: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_tree.json");
 const RULES: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_rules.json");
 const DEPTH: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_depth.json");
+const BLUE: &str = include_str!("../../../docs/fixtures/offline_genesis_1049_blue.json");
 
 fn lp(out: &mut Vec<u8>, field: &[u8]) {
     out.extend(u32::try_from(field.len()).unwrap().to_le_bytes());
@@ -81,6 +84,8 @@ fn offline_genesis_and_unsigned_d8_pin_match_python() {
     check_vector(VECTOR, None);
     check_vector(RULES, Some(rules_digest()));
     check_vector(DEPTH, Some(depth_rules_digest()));
+    // The same rules with the difficulty that counts blue blocks.
+    check_vector_with_work(BLUE, Some(depth_rules_digest()), BLUE_WORK);
 }
 
 /// The same rules with the merge depth of #1873, read from the code that applies it. The
@@ -105,10 +110,14 @@ fn rules_digest() -> [u8; 32] {
 }
 
 fn check_vector(json: &str, settlement: Option<[u8; 32]>) -> D8StartupPin {
+    check_vector_with_work(json, settlement, WORK)
+}
+
+fn check_vector_with_work(json: &str, settlement: Option<[u8; 32]>, work: &str) -> D8StartupPin {
     let vector: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(vector["status"], "OFFLINE TEST ONLY / NO-GO");
     let spec = Sha256::digest(SPEC.replace("\r\n", "\n").as_bytes()).into();
-    let work = Sha256::digest(WORK.replace("\r\n", "\n").as_bytes()).into();
+    let work = Sha256::digest(work.replace("\r\n", "\n").as_bytes()).into();
     let bytes = config(spec, work, settlement);
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     assert_eq!(vector["config_hex"], hex::encode(bytes));

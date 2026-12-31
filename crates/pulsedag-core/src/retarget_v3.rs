@@ -31,6 +31,28 @@ pub struct V3RetargetSample {
     pub bits: u32,
 }
 
+/// A sample with the derived blue score of its block.
+#[cfg(any(test, feature = "pulsehash-study"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3BlueRetargetSample {
+    pub sample: V3RetargetSample,
+    pub blue_score: u64,
+}
+
+#[cfg(any(test, feature = "pulsehash-study"))]
+impl From<&crate::header_v3::BlockHeaderV3> for V3BlueRetargetSample {
+    /// The committed score must already be checked.
+    fn from(header: &crate::header_v3::BlockHeaderV3) -> Self {
+        Self {
+            sample: V3RetargetSample {
+                timestamp_ns: header.timestamp_ns,
+                bits: header.difficulty,
+            },
+            blue_score: header.blue_score,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3RetargetDecision {
     pub expected_bits: u32,
@@ -49,12 +71,28 @@ pub enum V3SubsecondConsensusError {
     ZeroTimestamp,
     #[error("v3 parent-chain timestamps must be strictly decreasing newest-first")]
     NonMonotonicWindow,
+    #[error("v3 parent-chain blue scores must be strictly decreasing newest-first")]
+    NonMonotonicScore,
     #[error("v3 candidate timestamp must be strictly newer than its newest parent")]
     StaleCandidateTimestamp,
     #[error("v3 timestamp arithmetic overflows u64 nanoseconds")]
     TimestampOverflow,
     #[error("v3 candidate timestamp exceeds the frozen future-drift limit")]
     FutureTimestamp,
+}
+
+/// The D=8 rule of a bounded study. Only the K=32 settlement chain counts blue blocks; the
+/// older studies keep the rule that their identities commit to.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub(crate) fn expected_difficulty_for_d8_study_ns(
+    chain_id: &str,
+    newest_first: &[V3BlueRetargetSample],
+) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
+    if chain_id == crate::pow_v3::K32_SETTLEMENT_CHAIN {
+        return expected_difficulty_for_pulsehash_d8_blue_window_ns(newest_first);
+    }
+    let samples: Vec<_> = newest_first.iter().map(|blue| blue.sample).collect();
+    expected_difficulty_for_pulsehash_d8_window_ns(&samples)
 }
 
 fn retarget_work_multiplier_bps(average_interval_ns: u64, divisor: i128) -> u64 {
@@ -110,7 +148,7 @@ fn scale_target_ratio_ceil_v3(
 pub fn expected_difficulty_for_v3_window_ns(
     newest_first: &[V3RetargetSample],
 ) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
-    expected_difficulty_with_divisor(newest_first, DAMPING_DIVISOR)
+    expected_difficulty_with_divisor(newest_first, DAMPING_DIVISOR, None)
 }
 
 /// Derive the PulseHash study target from an independently verified v3
@@ -119,12 +157,35 @@ pub fn expected_difficulty_for_v3_window_ns(
 pub fn expected_difficulty_for_pulsehash_d8_window_ns(
     newest_first: &[V3RetargetSample],
 ) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
-    expected_difficulty_with_divisor(newest_first, 8)
+    expected_difficulty_with_divisor(newest_first, 8, None)
+}
+
+/// The D=8 rule of the GD-08 index and the K=32 settlement study. The mean is the time for each blue
+/// block, and not for each selected one, so that blocks found in parallel count and
+/// issuance keeps to its schedule. Without merges both rules agree.
+/// See `docs/GD08_BLOCK_RATE.md`.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub fn expected_difficulty_for_pulsehash_d8_blue_window_ns(
+    newest_first: &[V3BlueRetargetSample],
+) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
+    if newest_first
+        .windows(2)
+        .any(|pair| pair[0].blue_score <= pair[1].blue_score)
+    {
+        return Err(V3SubsecondConsensusError::NonMonotonicScore);
+    }
+    let gained = match newest_first {
+        [newest, .., oldest] => Some(newest.blue_score - oldest.blue_score),
+        _ => None,
+    };
+    let samples: Vec<_> = newest_first.iter().map(|blue| blue.sample).collect();
+    expected_difficulty_with_divisor(&samples, 8, gained)
 }
 
 fn expected_difficulty_with_divisor(
     newest_first: &[V3RetargetSample],
     divisor: i128,
+    blocks: Option<u64>,
 ) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
     if newest_first.is_empty() {
         return Err(V3SubsecondConsensusError::EmptyWindow);
@@ -150,7 +211,7 @@ fn expected_difficulty_with_divisor(
     } else {
         // The average is bounded by a single u64 timestamp difference, even
         // when summing up to 19 differences in a u128 accumulator.
-        (total_interval_ns / intervals as u128) as u64
+        (total_interval_ns / u128::from(blocks.unwrap_or(intervals as u64))) as u64
     };
     let work_multiplier_bps = retarget_work_multiplier_bps(average_interval_ns, divisor);
     let current_target = target_from_bits(newest_first[0].bits);
@@ -402,5 +463,59 @@ mod tests {
             validate_candidate_timestamp_v3_ns(u64::MAX, BASE, u64::MAX),
             Err(V3SubsecondConsensusError::TimestampOverflow)
         );
+    }
+
+    /// Vectors written by `scripts/pulsehash_d8_blue.py` from the text of the rules.
+    #[test]
+    fn counting_blue_blocks_matches_the_independent_vectors() {
+        use sha2::{Digest, Sha256};
+
+        let read = include_str!("../../../docs/fixtures/pulsehash_v1_1_blue_retarget_d8.json");
+        let fixture: serde_json::Value = serde_json::from_str(read).unwrap();
+        let rules = include_str!("../../../docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt");
+        assert_eq!(
+            fixture["work_rules_sha256"],
+            hex::encode(Sha256::digest(rules.replace("\r\n", "\n")))
+        );
+        let bits = |value: &serde_json::Value| {
+            u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+        };
+        let (mut same, mut different) = (0, 0);
+        for row in fixture["rows"].as_array().unwrap() {
+            let mut window: Vec<_> = row["samples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|blue| V3BlueRetargetSample {
+                    sample: V3RetargetSample {
+                        timestamp_ns: blue["timestamp_ns"].as_str().unwrap().parse().unwrap(),
+                        bits: bits(&blue["bits"]),
+                    },
+                    blue_score: blue["blue_score"].as_u64().unwrap(),
+                })
+                .collect();
+            let decision = expected_difficulty_for_pulsehash_d8_blue_window_ns(&window).unwrap();
+            assert_eq!(decision.average_interval_ns, row["mean_ns"], "{row}");
+            assert_eq!(decision.work_multiplier_bps, row["multiplier_bps"], "{row}");
+            assert_eq!(decision.expected_bits, bits(&row["next_bits"]), "{row}");
+            // Without merges it is the former rule.
+            let plain: Vec<_> = window.iter().map(|blue| blue.sample).collect();
+            let old = expected_difficulty_for_pulsehash_d8_window_ns(&plain).unwrap();
+            if window[0].blue_score - window[window.len() - 1].blue_score == window.len() as u64 - 1
+            {
+                assert_eq!(old, decision);
+                same += 1;
+            } else {
+                different += usize::from(old != decision);
+            }
+            if window.len() > 1 {
+                window[0].blue_score = window[1].blue_score;
+                assert_eq!(
+                    expected_difficulty_for_pulsehash_d8_blue_window_ns(&window),
+                    Err(V3SubsecondConsensusError::NonMonotonicScore)
+                );
+            }
+        }
+        assert!(same >= 2 && different >= 40, "{same} {different}");
     }
 }

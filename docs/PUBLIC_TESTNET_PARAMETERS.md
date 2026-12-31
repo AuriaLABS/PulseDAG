@@ -11,6 +11,7 @@ TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.
 | Economic time of a blue block | 500 ms |
 | Reward maturity | 7,200 blue blocks |
 | Proof | PulseHash matrix v1.1, Q64 work |
+| Difficulty | D=8 over 20 selected ancestors, counting blue blocks; adopted on 31 December 2026, see `GD08_BLOCK_RATE.md` |
 | Authorization | Ed25519 and ML-DSA-65, both always |
 | Contracts | Off |
 
@@ -29,7 +30,6 @@ TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.
 
 | Decision | Proposal |
 | --- | --- |
-| Difficulty follows the selected chain, issuance follows blue blocks | Count blue blocks in both, see `GD08_BLOCK_RATE.md`. **Decide first: it changes the work-rule digest** |
 | Largest timestamp ahead of the clock | 1 s in `retarget_v3.rs`, 2 s in the study node. Use one value, and tie it to clock errors and not to the block interval |
 | Provenance of spent coins | Move to disk; about 400 bytes per block without spends, or 70 MB a day |
 | New nodes | Signed checkpoint: who signs, how it is served, and comparison of several peers |
@@ -38,8 +38,7 @@ TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.
 
 ## Order
 
-1. Difficulty rule, with its attack trial.
-2. Measured delays between real machines; then K, parents, merge set, depths and block budget.
-3. Canonical configuration that names every rule and value, in Rust and Python.
-4. Genesis, identity, signature.
-5. Launch evidence and the separate decision in #781.
+1. Measured delays between real machines; then K, parents, merge set, depths and block budget.
+2. Canonical configuration that names every rule and value, in Rust and Python.
+3. Genesis, identity, signature.
+4. Launch evidence and the separate decision in #781.

@@ -43,7 +43,11 @@ fn sealed_pin(binding: &ChainBindingV3, ns: u64, config: [u8; 32]) -> D8StartupP
     use sha2::{Digest, Sha256};
 
     let spec = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
-    let work = include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt");
+    let work = if binding.chain_id() == pulsedag_core::pow_v3::K32_SETTLEMENT_CHAIN {
+        include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile_d8_blue.txt")
+    } else {
+        include_str!("../../../../../docs/fixtures/pulsehash_v1_1_work_profile_d8.txt")
+    };
     D8StartupPin::new(
         binding.clone(),
         Sha256::digest(spec.replace("\r\n", "\n").as_bytes()).into(),
@@ -103,7 +107,7 @@ fn k32_restore_frames(blocks: &mut [BlockEnvelopeV3], binding: &ChainBindingV3, 
 
     // A rehashed old-only block still matches its body and header commitments.
     // Refuse it both on frame import and in the historical restore APIs.
-    for (block, nonce) in blocks[7205..].iter().zip([1, 6]) {
+    for (block, nonce) in blocks[7205..].iter().zip([1, 7]) {
         let bytes = Frame::encode_verified(block, &profile, binding, bits, budget).unwrap();
         let mut frame: Value = serde_json::from_slice(&bytes).unwrap();
         let mut old = block.clone();
@@ -439,9 +443,10 @@ fn k32_settlement_survives_atomic_reopen() {
         Err(PulseHashNonceError::Stale)
     );
     let spend = journal.prepare_job(&template).unwrap();
-    assert!(journal.submit_nonce(&spend, spend.id(), 6).is_err());
+    assert!(journal.submit_nonce(&spend, spend.id(), 7).is_err());
     assert_eq!(journal.commitments().unwrap(), parent.commitments(2));
-    let other = (1..128)
+    let other = (0..128)
+        .filter(|nonce| *nonce != suffix[1].header.nonce)
         .find_map(|nonce| {
             let mut block = template.clone();
             block.header.nonce = nonce;
@@ -452,7 +457,7 @@ fn k32_settlement_survives_atomic_reopen() {
     assert_ne!(other.hash, suffix[1].hash);
     let submit = |nonce| journal.submit_nonce(&spend, spend.id(), nonce);
     let (winner, loser, accepted) = thread::scope(|scope| {
-        let a = scope.spawn(|| submit(0));
+        let a = scope.spawn(|| submit(suffix[1].header.nonce));
         let b = scope.spawn(|| submit(other.header.nonce));
         match (a.join().unwrap(), b.join().unwrap()) {
             (Ok(edge), Err(PulseHashNonceError::Stale)) => (&suffix[1], &other, edge),

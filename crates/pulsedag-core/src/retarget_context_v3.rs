@@ -125,7 +125,17 @@ pub fn expected_difficulty_for_pulsehash_d8_selected_parent_v3_ns(
             Ok(())
         },
     )?;
-    Ok(crate::retarget_v3::expected_difficulty_for_pulsehash_d8_window_ns(&window)?)
+    // The same blocks again, with their scores.
+    let mut samples = Vec::with_capacity(window.len());
+    let mut current = Some(selected_tip);
+    while let Some(header) = current.filter(|_| samples.len() < window.len()) {
+        samples.push((&headers[header]).into());
+        current = selected_parents.get(header).and_then(Option::as_ref);
+    }
+    Ok(crate::retarget_v3::expected_difficulty_for_d8_study_ns(
+        profile.chain_id(),
+        &samples,
+    )?)
 }
 
 fn selected_parent_retarget_window_with_pow(
