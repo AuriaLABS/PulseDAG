@@ -1,8 +1,9 @@
-//! PulseHash v1.1 — UNAPPROVED, INACTIVE proof-of-work candidate for PulseDAG.
+//! PulseHash v1.1 — proof of work of native v3 headers (see `pow_v3`).
 //!
-//! Not wired into consensus, templates, the miner or RPC;
-//! `canonical_pow_engine()` is unchanged. Activation needs an explicit
-//! roadmap decision and independent cryptographic review.
+//! No v3 network starts and nothing mines v3 in an ordinary build, so this
+//! proof is INACTIVE. `canonical_pow_engine()` still names the v1/v2 proof.
+//! Activation needs an explicit roadmap decision and independent
+//! cryptographic review.
 //!
 //! Design goals (in priority order):
 //! 1. Very cheap verification, suited to high-cadence DAG validation and to

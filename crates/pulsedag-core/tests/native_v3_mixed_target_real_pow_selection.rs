@@ -45,7 +45,7 @@ fn mine(
             return (evaluation.block_hash, header);
         }
     }
-    panic!("test-only bounded real KHeavyHash search did not find a target");
+    panic!("test-only bounded real PulseHash search did not find a target");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn harder_shorter_branch_wins_over_easy_taller_branch_and_all_k_boundaries_match
             &headers,
             trial_k,
         )
-        .expect("all actual mixed-target KHeavyHash ancestors must authenticate");
+        .expect("all actual mixed-target PulseHash ancestors must authenticate");
         assert_eq!(trial.blocks.len(), 5);
         assert_eq!(trial.blocks[&easy2].blue_work.decimal(), "4");
         assert_eq!(trial.blocks[&hard].blue_work.decimal(), "512");

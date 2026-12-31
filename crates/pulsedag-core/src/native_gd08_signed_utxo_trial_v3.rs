@@ -334,7 +334,7 @@ pub fn inspect_dormant_native_gd08_signed_prefix(
     })
 }
 
-/// A stricter INERT GD-08 diagnostic: reject a KHeavyHash-authenticated native
+/// A stricter INERT GD-08 diagnostic: reject a PulseHash-authenticated native
 /// tip when its *committed* UTXO state_root differs from replay of genuine
 /// Ed25519-signed ordinary transfers, including only fees from winners.
 ///
@@ -522,7 +522,7 @@ mod tests {
         }
         assert!(
             found,
-            "re-commit real tip root under authenticated KHeavyHash"
+            "re-commit real tip root under authenticated PulseHash"
         );
         let fresh = build_block_envelope_v3(CHAIN, header, old.transactions).unwrap();
         let canonical_tip = fresh.hash.clone();
@@ -630,7 +630,7 @@ mod tests {
         .is_err());
     }
 
-    /// A complete genuine nanosecond-v3 block body with real KHeavyHash PoW,
+    /// A complete genuine nanosecond-v3 block body with real PulseHash PoW,
     /// header Merkle commitment and mandatory amountless reward claim.
     fn mined_trial_body(
         mut parents: Vec<BlockId>,

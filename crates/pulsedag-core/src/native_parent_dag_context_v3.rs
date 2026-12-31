@@ -1,6 +1,6 @@
 //! DORMANT native-v3 bounded parent-DAG closure verifier.
 //!
-//! This independently verifies native nanosecond header/hash/KHeavyHash and
+//! This independently verifies native nanosecond header/hash/PulseHash and
 //! complete parent linkage from each supplied direct parent down to the exact
 //! externally frozen, non-mined genesis. It accepts a *small complete* DAG,
 //! never an untrusted/pruned historical boundary. The result is diagnostics,
@@ -104,7 +104,7 @@ pub fn verify_dormant_native_v3_parent_dag(
         }
 
         // A valid chain-bound SHA-256 header hash cannot substitute for
-        // the full-width canonical KHeavyHash proof of work.
+        // the full-width canonical PulseHash proof of work.
         verify_v3_header_pow(header, chain_id)
             .map_err(|error| invalid(format!("ancestor {hash} has invalid PoW: {error}")))?;
         non_genesis += 1;

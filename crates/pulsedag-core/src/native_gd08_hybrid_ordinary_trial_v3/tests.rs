@@ -28,7 +28,7 @@ const BITS: u32 = 0x207f_ffff;
 const K: usize = 1;
 const FIXTURE_VERSION: &str = "gd08-hybrid-ordinary-corpus-v1";
 const POW_IDENTITY: &str =
-    "native-v3 dormant fixture KHeavyHash header PoW (PROVISIONAL, pending #1628)";
+    "native-v3 dormant fixture PulseHash header PoW (PROVISIONAL, pending #1628)";
 const AUTHORIZATION: &str =
     "Ed25519 verify_strict AND ML-DSA-65, PQ-04 D6/D8/D9; no classical fallback";
 const OPENING_PRECONDITION: &str = "Opening rows are caller-asserted mature and spendable at \

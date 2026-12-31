@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent, frozen test-only native-v3 fork/rejoin vectors for Rust parity.
 
-This generator uses the Python-stdlib KHeavyHash oracle and derives the exact
+This generator uses the Python-stdlib PulseHash oracle and derives the exact
 dormant-native-v3 genesis from the empty-UTXO and empty-Merkle commitment
 domains. It is NOT a protocol-approved genesis, full monetary validity,
 GHOSTDAG consensus implementation or permission to activate mining.
@@ -12,14 +12,16 @@ import json
 from pathlib import Path
 
 from native_v3_compact_target_oracle import expand, valid_v3
-from native_v3_kheavyhash_oracle import canonical_header, kheavy_stages
+from native_v3_kheavyhash_oracle import canonical_header
 from native_v3_state_tree import state_root
 from native_v3_work_policy_candidates import work_candidate
+from pulsehash_v1_1_oracle import chain_matrix, digest
 
 CHAIN = "pulsedag-dormant-ghostdag-rust-policy-probe"
 GENESIS_NS = 1_800_000_000_500_000_000
 BITS = 0x207FFFFF
-SCHEMA = "pulsedag.dormant-v3-crosslang-fork-pow-work-v1"
+SCHEMA = "pulsedag.dormant-v3-crosslang-fork-pow-work-v2"
+MATRIX = chain_matrix(CHAIN)
 
 
 def root(domain):
@@ -43,7 +45,7 @@ def header(parents, ns, height, score, merkle, state):
 def evaluate(h):
     full = canonical_header(h, CHAIN, True)
     pre = canonical_header(h, CHAIN, False)
-    pow_hash = kheavy_stages(pre, h["nonce"])["kheavyhash"]
+    pow_hash = digest(MATRIX, pre, h["nonce"]).hex()
     target = expand(h["difficulty"])
     return {
         "id": hashlib.sha256(full).hexdigest(),
@@ -115,7 +117,7 @@ def main():
     if opts.verify:
         frozen = json.loads(opts.verify.read_text(encoding="utf-8"))
         if frozen != data:
-            raise AssertionError("frozen independent KHeavyHash/native header fork differs")
+            raise AssertionError("frozen independent PulseHash/native header fork differs")
         print("PASS: exact frozen native-v3 cross-language fork/PoW/work JSON")
     elif opts.emit:
         print("BEGIN_NATIVE_V3_FORK_JSON")

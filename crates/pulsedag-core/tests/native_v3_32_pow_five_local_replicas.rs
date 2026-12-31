@@ -49,7 +49,7 @@ fn mine_native_header(
         if evaluation.pow.accepted {
             let hash = compute_block_hash_v3(&header, CHAIN).expect("native-v3 canonical hash");
             assert_eq!(evaluation.block_hash, hash);
-            verify_v3_header_pow(&header, CHAIN).expect("real KHeavyHash proof of work");
+            verify_v3_header_pow(&header, CHAIN).expect("real PulseHash proof of work");
             return (hash, header);
         }
     }
