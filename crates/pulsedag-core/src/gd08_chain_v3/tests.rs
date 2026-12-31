@@ -14,7 +14,7 @@ use crate::{
 };
 
 const NS: u64 = 1_800_000_000_000_000_001;
-const K: usize = 3;
+pub(super) const K: usize = 3;
 
 pub(crate) fn setup() -> (BlockEnvelopeV3, ChainBindingV3, CpuProfile) {
     let chain = "ac".repeat(32);
@@ -32,7 +32,7 @@ pub(crate) fn open<'a>(
     Gd08ChainV3::with_parameters(binding, profile, genesis, K, &FAST).unwrap()
 }
 
-fn seal(profile: &CpuProfile, mut block: BlockEnvelopeV3) -> BlockEnvelopeV3 {
+pub(super) fn seal(profile: &CpuProfile, mut block: BlockEnvelopeV3) -> BlockEnvelopeV3 {
     let nonce = {
         let job = profile
             .prepare(&block.header, block.header.difficulty)
@@ -68,7 +68,7 @@ pub(crate) fn solved(
 }
 
 /// Everything observable: tip, order size, monetary totals and root.
-fn view(chain: &mut Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
+pub(super) fn view(chain: &mut Gd08ChainV3<'_>) -> (String, usize, Gd08TotalsV3, String) {
     let (root, totals) = chain.tip_state().unwrap();
     let state = (root.clone(), totals);
     let ledger = chain.ledger().unwrap();

@@ -117,7 +117,9 @@ class DraftIdentityShapeGateTests(unittest.TestCase):
         tree_id = json.loads(tree.read_text(encoding="utf-8"))["effective_id"]
         rules = fixtures / "offline_genesis_1049_rules.json"
         rules_id = json.loads(rules.read_text(encoding="utf-8"))["effective_id"]
-        ids = (rehearsal_id, tree_id, rules_id, settlement_id)
+        depth = fixtures / "offline_genesis_1049_depth.json"
+        depth_id = json.loads(depth.read_text(encoding="utf-8"))["effective_id"]
+        ids = (rehearsal_id, tree_id, rules_id, depth_id, settlement_id)
         self.assertEqual(len(set(ids)), len(ids))
         for chain in ids:
             self.reject("chain_id", chain)
@@ -774,7 +776,7 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
                 self.assertNotEqual(old[key], current[key])
 
     @staticmethod
-    def settlement_rules(revisions=(1, 2, 1, 1, 1, 1), maturity=7200):
+    def settlement_rules(revisions=(1, 2, 1, 1, 1, 1), maturity=7200, merge_depth=None):
         # Offline encoding only. No dependency on document layout or language.
         if (type(revisions) is not tuple or len(revisions) != 6
                 or any(type(v) is not int or not 1 <= v <= 255 for v in revisions)):
@@ -782,7 +784,12 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
         if type(maturity) is not int or not 1 <= maturity < 2**32:
             raise ValueError("invalid maturity")
         pairs = b"".join(struct.pack("<BB", n, v) for n, v in enumerate(revisions, 1))
-        return lp(b"PulseDAG/GD08/offline-rules/v1") + pairs + struct.pack("<I", maturity)
+        if merge_depth is None:
+            return lp(b"PulseDAG/GD08/offline-rules/v1") + pairs + struct.pack("<I", maturity)
+        if type(merge_depth) is not int or not 1 <= merge_depth < 2**64:
+            raise ValueError("invalid merge depth")
+        return (lp(b"PulseDAG/GD08/offline-rules/v2") + pairs
+                + struct.pack("<IQ", maturity, merge_depth))
 
     def test_offline_tree_binds_current_gd08_rules(self):
         raw = self.settlement_rules()
@@ -810,6 +817,32 @@ class CandidatePulseHashIdentityFramingTests(unittest.TestCase):
                          "genesis_sha256", "unsigned_pin_hex"):
                 with self.subTest(field=name):
                     self.assertNotEqual(other[name], rules[name])
+
+    def test_offline_identity_binds_the_merge_depth(self):
+        raw = self.settlement_rules(merge_depth=4800)
+        digest = hashlib.sha256(raw).digest()
+        depth = self.rehearsal(settlement=digest)
+        fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+        path = fixtures / "offline_genesis_1049_depth.json"
+        self.assertEqual(path.read_text(encoding="ascii"),
+                         json.dumps(depth, indent=2, sort_keys=True) + "\n")
+        # Only the rules record differs from the vector before the limit existed.
+        rules = json.loads((fixtures / "offline_genesis_1049_rules.json").read_text("ascii"))
+        self.assertEqual(depth["config_hex"][:-64], rules["config_hex"][:-64])
+        self.assertEqual(depth["recipe_hex"], rules["recipe_hex"])
+        others = [None, 4799, 4801, 28800, 2**64 - 1]
+        for other in [rules] + [
+            self.rehearsal(settlement=hashlib.sha256(
+                self.settlement_rules(merge_depth=value)).digest())
+            for value in others
+        ]:
+            for name in ("config_sha256", "chain_preimage_hex", "effective_id", "header_hex",
+                         "genesis_sha256", "unsigned_pin_hex"):
+                with self.subTest(field=name):
+                    self.assertNotEqual(other[name], depth[name])
+        for bad in (0, -1, True, 2**64, 4800.0, "4800"):
+            with self.subTest(merge_depth=bad), self.assertRaises(ValueError):
+                self.settlement_rules(merge_depth=bad)
 
     def test_offline_rules_reject_ambiguous_values(self):
         for bad in ((), (1,) * 5, (1,) * 7, (True,) * 6, (0,) * 6, (256,) * 6, b"123456"):

@@ -117,6 +117,9 @@ on:
       - "crates/pulsedag-storage/src/native_envelope_v3/pulsehash.rs"
       - "crates/pulsedag-storage/src/root.rs"
       - "crates/pulsedag-storage/src/native_accepted_disk_v3.rs"
+      - "crates/pulsedag-storage/src/gd08_journal_v3/**"
+      - "crates/pulsedag-core/src/gd08_chain_v3/**"
+      - "crates/pulsedag-core/src/ghostdag_index_v3/**"
       - "crates/pulsedag-storage/src/pulsehash_history_disk.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity.rs"
       - "crates/pulsedag-storage/src/pulsehash_history_disk/maturity/tests.rs"
@@ -298,6 +301,9 @@ jobs:
           grep -Fxq "test $disk ... ok" "$log"
           cargo test --locked -p pulsedag-storage --features pulsehash-study --lib gd08_journal_v3::tests:: -- --include-ignored 2>&1 | tee -a "$log"
           grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
+          checkpoints=ci-evidence/pulsehash/gd08-checkpoints.txt
+          cargo test --locked -p pulsedag-storage --features pulsehash-study --lib gd08_journal_v3::checkpoint_tests:: 2>&1 | tee "$checkpoints"
+          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored' "$checkpoints"
 
       - name: CPU mining over the durable GD-08 history
         run: |
