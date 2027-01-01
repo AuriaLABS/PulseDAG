@@ -790,16 +790,15 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             Done::Count(accepted) => {
                 // Counts may arrive out of order.
                 self.ours.spends = self.ours.spends.max(accepted.spends);
-                let before = self.accepted.unwrap_or(accepted.blocks);
-                let now = before.max(accepted.blocks);
-                self.accepted = Some(now);
-                if (1..=PUSH as u64).contains(&(now - before)) {
-                    self.work(move |host| {
-                        let (_, ids) = host.accepted_since(before, (now - before) as usize)?;
+                let (before, now) = (self.accepted, accepted.blocks);
+                self.accepted = self.accepted.max(Some(now));
+                match found(before, now) {
+                    Found::Nothing => {}
+                    Found::Many => self.ours.blocks = self.ours.blocks.max(now),
+                    Found::Few { since, count } => self.work(move |host| {
+                        let (_, ids) = host.accepted_since(since, count)?;
                         Ok(Done::Push(now, outlines(host, &ids)?))
-                    });
-                } else {
-                    self.ours.blocks = self.ours.blocks.max(now);
+                    }),
                 }
             }
             Done::Push(accepted, outlines) => {
@@ -1110,6 +1109,29 @@ fn accept(
         stopped,
         partial: None,
     })
+}
+
+/// What a new count of accepted blocks means.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// The blocks were counted before, and their outlines may still be on the way. The
+    /// peers must not hear of them first, or they ask for whole bodies.
+    Nothing,
+    /// Send outlines, and tell the count after them.
+    Few { since: u64, count: usize },
+    /// Old history, or too much at once. Only tell the count.
+    Many,
+}
+
+fn found(before: Option<u64>, now: u64) -> Found {
+    match before {
+        Some(since) if now <= since => Found::Nothing,
+        Some(since) if now - since <= PUSH as u64 => Found::Few {
+            since,
+            count: (now - since) as usize,
+        },
+        _ => Found::Many,
+    }
 }
 
 fn message(error: impl std::fmt::Display) -> String {

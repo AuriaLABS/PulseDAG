@@ -257,6 +257,21 @@ fn a_known_spend_still_needs_its_state() {
     renamed.txid = "00".repeat(32);
     refused(&renamed, &live);
 
+    // The witness of a known spend does not carry over to another message. Each of these
+    // has its right identity, so only the signatures are wrong.
+    let mut other = good.clone();
+    other.nonce += 1;
+    other.txid = compute_txid_v3(&other, &local).unwrap();
+    refused(&other, &live);
+    for foreign in [
+        ChainBindingV3::new("pulsedag-testnet-v4", [0xab; 32]).unwrap(),
+        ChainBindingV3::new(CHAIN, [0xac; 32]).unwrap(),
+    ] {
+        let mut moved = good.clone();
+        moved.txid = compute_txid_v3(&moved, &foreign).unwrap();
+        assert!(authorize_spend_v3(&moved, &foreign, &live, &checked).is_err());
+    }
+
     // A failure is not remembered, and the memory is really used.
     let bad = tamper(&good, true);
     refused(&bad, &live);

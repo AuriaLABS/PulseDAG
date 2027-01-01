@@ -351,7 +351,10 @@ async def lab(args):
         await asyncio.sleep(2 + 10 * hops * args.delay_ms / 1000)
         states = [await asyncio.to_thread(status, name) for name in names]
         # Spends that wait for a block may differ.
-        if len({state and state["tip"] for state in states}) != 1:
+        for state in states:
+            if state:
+                state.pop("pending_spends")
+        if None in states or any(state != states[0] for state in states):
             print("warning: the nodes do not agree yet", file=sys.stderr)
     finally:
         stopping = True
