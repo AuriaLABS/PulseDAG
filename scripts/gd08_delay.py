@@ -130,7 +130,8 @@ def analyze(records, warmup_s=0, target=2.0):
     everywhere = [max(values) for values in last.values() if len(values) == len(records) - 1]
 
     # The history itself also tells the delay: it slows down the longest chain.
-    begin = max(r.since for r in records.values()) + warmup_s * 1_000 * MS
+    begin = max(r.since - ahead[name][0] for name, r in records.items())
+    begin += warmup_s * 1_000 * MS
     found = sorted((at - ahead[name][0], r.height[block])
                    for name, r in records.items() for block, at in r.mined.items()
                    if at - ahead[name][0] >= begin)
@@ -339,6 +340,8 @@ def self_test():
         assert abs(row["median"] - expected - 3) <= 1.5, (pair, row)
     assert result["everywhere"]["count"] == 300
     assert abs(result["history"]["effective_ms"]) < 1
+    # Wrong clocks must not cost samples.
+    assert abs(result["history"]["seconds"] - 299 * 0.5) < 0.01
     # The usual table: 1 block per second, 5 s and 1% need K = 18.
     assert needed_k(1, 5) == 18 and needed_k(2, 0) == 0
     try:
