@@ -18,10 +18,13 @@ use crate::{
 pub const PRODUCTION_V3_RETARGET_WINDOW: usize = 20;
 pub const PRODUCTION_V3_MAX_FUTURE_DRIFT_NS: u64 = PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3 * 2;
 const BASIS_POINTS: u64 = 10_000;
-const DEADBAND_BPS: u64 = 800;
-const MIN_WORK_MULTIPLIER_BPS: u64 = 8_000;
-const MAX_WORK_MULTIPLIER_BPS: u64 = 12_500;
+pub(crate) const DEADBAND_BPS: u64 = 800;
+pub(crate) const MIN_WORK_MULTIPLIER_BPS: u64 = 8_000;
+pub(crate) const MAX_WORK_MULTIPLIER_BPS: u64 = 12_500;
 const DAMPING_DIVISOR: i128 = 2;
+/// The D=8 of the PulseHash rules.
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub(crate) const PULSEHASH_DAMPING_DIVISOR: i128 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3RetargetSample {
@@ -157,7 +160,7 @@ pub fn expected_difficulty_for_v3_window_ns(
 pub fn expected_difficulty_for_pulsehash_d8_window_ns(
     newest_first: &[V3RetargetSample],
 ) -> Result<V3RetargetDecision, V3SubsecondConsensusError> {
-    expected_difficulty_with_divisor(newest_first, 8, None)
+    expected_difficulty_with_divisor(newest_first, PULSEHASH_DAMPING_DIVISOR, None)
 }
 
 /// The D=8 rule of the GD-08 index and the K=32 settlement study. The mean is the time for each blue
@@ -179,7 +182,7 @@ pub fn expected_difficulty_for_pulsehash_d8_blue_window_ns(
         _ => None,
     };
     let samples: Vec<_> = newest_first.iter().map(|blue| blue.sample).collect();
-    expected_difficulty_with_divisor(&samples, 8, gained)
+    expected_difficulty_with_divisor(&samples, PULSEHASH_DAMPING_DIVISOR, gained)
 }
 
 fn expected_difficulty_with_divisor(

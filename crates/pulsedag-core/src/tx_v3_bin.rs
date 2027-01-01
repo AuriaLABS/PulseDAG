@@ -73,8 +73,8 @@ pub const MAX_OUTPUTS_V3_BIN: u16 = 256;
 const HEADER_BYTES: usize = 4 + 2;
 const TRAILER_BYTES: usize = 8 + 8;
 
-const UNSIGNED_TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:unsigned-tx:v3:bin1";
-const TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:tx:v3:bin1";
+pub(crate) const UNSIGNED_TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:unsigned-tx:v3:bin1";
+pub(crate) const TX_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:tx:v3:bin1";
 
 fn codec_error(reason: impl std::fmt::Display) -> PulseError {
     PulseError::InvalidTransaction(format!("transaction/binary v3: {reason}"))
@@ -335,7 +335,7 @@ pub(crate) fn wtxid_from_wire_v3_bin(wire: &[u8], binding: &ChainBindingV3) -> S
 /// output_count = 1 (2), one output record (41), fee (8), nonce (8).
 pub const REWARD_CLAIM_V3_BIN_BYTES: usize = 4 + 2 + 2 + OUTPUT_RECORD_BYTES + 8 + 8;
 
-const REWARD_CLAIM_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:reward-claim:v3:bin1";
+pub(crate) const REWARD_CLAIM_V3_BIN_DOMAIN: &[u8] = b"PulseDAG:reward-claim:v3:bin1";
 
 fn reward_error(reason: impl std::fmt::Display) -> PulseError {
     PulseError::InvalidTransaction(format!("transaction/reward-claim v3: {reason}"))

@@ -12,9 +12,9 @@ pub type PublicKeyHex = String;
 pub type SignatureHex = String;
 
 const BLOCK_HEADER_DOMAIN: &[u8] = b"PulseDAG:block-header:v1";
-const MERKLE_EMPTY_DOMAIN: &[u8] = b"PulseDAG:merkle-empty:v1";
-const MERKLE_LEAF_DOMAIN: &[u8] = b"PulseDAG:merkle-leaf:v1";
-const MERKLE_NODE_DOMAIN: &[u8] = b"PulseDAG:merkle-node:v1";
+pub(crate) const MERKLE_EMPTY_DOMAIN: &[u8] = b"PulseDAG:merkle-empty:v1";
+pub(crate) const MERKLE_LEAF_DOMAIN: &[u8] = b"PulseDAG:merkle-leaf:v1";
+pub(crate) const MERKLE_NODE_DOMAIN: &[u8] = b"PulseDAG:merkle-node:v1";
 const MINING_PREIMAGE_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
