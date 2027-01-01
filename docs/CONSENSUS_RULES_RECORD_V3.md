@@ -10,7 +10,7 @@ rule, they also believe that they are on the same network. The
 [record](fixtures/native_v3_consensus_rules.txt) names all rules that can have this effect,
 so that an identity can commit to one digest:
 
-`0af3852d3be5b2f9e88f6203b751472f0432bfd6dea5cdca6178356ae5121fba`
+`fde375bb2c6f4342fadaf4df94b80f58246bca96e361d250fc555faf7ab45df6`
 
 ## What was missing
 
@@ -19,13 +19,19 @@ so that an identity can commit to one digest:
 | Header version, proof, work, difficulty, K | yes | yes | yes |
 | Direct parents, merge set | no | yes | yes |
 | Merge depth | no | since the fourth | yes |
+| Finality depth | no | **no** | yes |
 | Monetary policy, cadence, maturity | no | yes | yes |
 | Signature domain, inputs and outputs of a spend | no | yes | yes |
 | Limits of a block body: transactions, bytes, signatures, outputs | no | **no** | yes |
-| Formats of header, transaction, claim, reward outpoint and state tree | no | **only through the genesis, or a tag** | yes |
+| Formats of header, body root, transaction, address, claim, reward outpoint and state tree | no | **only through the genesis, or a tag** | yes |
 
 The body limits matter most. A block with 129 signatures is valid for a node that allows 256
 and invalid for one that allows 128, and no identity told them apart.
+
+The finality point of a node depends on what it saw, but the depth is still a rule for all.
+From the same blocks in the same order, a node with depth 20 takes a branch that a node with
+depth 19 refuses. Its point never goes back, so the two stay apart. Equal depths do not
+exclude a split after a long partition; see [the depth limits](GD08_DEPTH_LIMITS.md).
 
 ## Format
 
@@ -33,9 +39,11 @@ ASCII lines `name=value` under a title, each with a line feed, in a fixed order.
 decimal without leading zeros. The digest is the SHA-256 of these bytes. There is exactly one
 encoding of one set of rules, and the Python parser refuses any other.
 
-`crates/pulsedag-core/src/consensus_rules_v3.rs` writes the record from the constants that the
-code applies. Its test compares it with the file, so a changed constant fails CI until the
-record is changed on purpose. Rules without a constant have a name with a revision, such as
+`crates/pulsedag-core/src/consensus_rules_v3.rs` writes the record from the constants that
+the code applies. That includes the numbers of the retarget, which the referenced document
+also states: a document alone does not notice a changed constant. Its test compares it with
+the file, so a changed constant fails CI until the record is changed on purpose. Rules
+without a constant have a name with a revision, such as
 `gd08_2_repetition=unsettled-may-repeat-v2`. **No test notices if such behavior changes and
 its revision does not**; that remains a matter of review.
 
@@ -45,8 +53,6 @@ takes the formats from the independent oracles, and checks that the limits fit t
 
 ## What is left out on purpose
 
-- **Finality depth, 28,800.** It depends on what a node saw. Nodes with different values
-  follow the same rules.
 - **Largest timestamp ahead of the clock.** It depends on the clock of a node, and a block
   that is refused today is valid later. The offline vectors name it with 1 s and the study
   node uses 2 s. One value is still to be chosen.

@@ -12,9 +12,10 @@ use std::fmt::Write;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    block_envelope_v3::DormantNativeHybridBodyBudgetV3,
+    block_envelope_v3::{DormantNativeHybridBodyBudgetV3, WITNESS_ROOT_V3_DOMAIN},
     ghostdag_index_v3::{
-        GHOSTDAG_K_V3, MAX_DIRECT_PARENTS_V3, MERGE_DEPTH_V3, PROVISIONAL_MAX_MERGE_SET_V3,
+        FINALITY_DEPTH_V3, GHOSTDAG_K_V3, MAX_DIRECT_PARENTS_V3, MERGE_DEPTH_V3,
+        PROVISIONAL_MAX_MERGE_SET_V3,
     },
     header_v3::BLOCK_HEADER_V3_DOMAIN,
     monetary_v3::{
@@ -22,9 +23,13 @@ use crate::{
         PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3, PRODUCTION_CADENCE_V3,
     },
     pow_pulsehash_v1::PULSEHASH_V1_NAME,
+    pqc::{PQ_ADDRESS_DOMAIN_V1, PQ_ADDRESS_HRP_V1, PQ_ADDRESS_VERSION_V1},
     protocol::BLOCK_HEADER_VERSION_V3,
     retarget::{CONSENSUS_MIN_TARGET_BITS, CONSENSUS_POW_LIMIT_BITS},
-    retarget_v3::PRODUCTION_V3_RETARGET_WINDOW,
+    retarget_v3::{
+        DEADBAND_BPS, MAX_WORK_MULTIPLIER_BPS, MIN_WORK_MULTIPLIER_BPS,
+        PRODUCTION_V3_RETARGET_WINDOW, PULSEHASH_DAMPING_DIVISOR,
+    },
     reward_settlement_v3::REWARD_SETTLEMENT_OUTPOINT_DOMAIN_V3,
     state_tree_v3::{KEY_DOMAIN, LEAF_DOMAIN, NODE_DOMAIN, ROOT_DOMAIN},
     tx_v3::TRANSACTION_VERSION_V3,
@@ -33,6 +38,7 @@ use crate::{
         MAX_OUTPUTS_V3_BIN, REWARD_CLAIM_V3_BIN_DOMAIN, TX_SIGNATURE_V3_DOMAIN, TX_V3_BIN_DOMAIN,
         UNSIGNED_TX_V3_BIN_DOMAIN,
     },
+    types::{MERKLE_EMPTY_DOMAIN, MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN},
 };
 
 const PROOF_SPEC: &str = include_str!("../../../docs/fixtures/pulsehash_v1_1_study_spec.txt");
@@ -66,12 +72,18 @@ pub fn consensus_rules_record_v3() -> String {
     let interval = PRODUCTION_CADENCE_TARGET_INTERVAL_NS_V3;
     line("target_interval_ns", &interval);
     line("retarget_window", &PRODUCTION_V3_RETARGET_WINDOW);
+    line("retarget_divisor", &PULSEHASH_DAMPING_DIVISOR);
+    line("retarget_deadband_bps", &DEADBAND_BPS);
+    line("retarget_min_multiplier_bps", &MIN_WORK_MULTIPLIER_BPS);
+    line("retarget_max_multiplier_bps", &MAX_WORK_MULTIPLIER_BPS);
 
     // Graph.
     line("ghostdag_k", &GHOSTDAG_K_V3);
     line("max_direct_parents", &MAX_DIRECT_PARENTS_V3);
     line("max_merge_set", &PROVISIONAL_MAX_MERGE_SET_V3);
     line("merge_depth", &MERGE_DEPTH_V3);
+    line("finality_depth", &FINALITY_DEPTH_V3);
+    line("finality", &"selected-chain-through-own-point-v1");
     line("parents", &"ascending-distinct-antichain-v1");
     line("time", &"after-every-direct-parent-v1");
 
@@ -81,6 +93,11 @@ pub fn consensus_rules_record_v3() -> String {
     line("max_body_bytes", &budget.max_canonical_bytes);
     line("max_body_authorizations", &budget.max_hybrid_authorizations);
     line("max_body_outputs", &budget.max_outputs);
+    line("body_root", &"sha256-merkle-of-witness-ids-with-count-v1");
+    line("body_root_domain", &text(WITNESS_ROOT_V3_DOMAIN));
+    line("merkle_empty_domain", &text(MERKLE_EMPTY_DOMAIN));
+    line("merkle_leaf_domain", &text(MERKLE_LEAF_DOMAIN));
+    line("merkle_node_domain", &text(MERKLE_NODE_DOMAIN));
 
     // Transactions and authorization.
     line("transaction_version", &TRANSACTION_VERSION_V3);
@@ -98,6 +115,10 @@ pub fn consensus_rules_record_v3() -> String {
     line("authorization", &"ed25519-strict-and-ml-dsa-65-v1");
     line("signature_domain", &text(TX_SIGNATURE_V3_DOMAIN));
     line("address_kind", &ADDRESS_KIND_PULSEQ_V0);
+    line("address", &"sha3-256-of-framed-hybrid-key-bech32m-v1");
+    line("address_domain", &text(PQ_ADDRESS_DOMAIN_V1));
+    line("address_prefix", &PQ_ADDRESS_HRP_V1);
+    line("address_version", &PQ_ADDRESS_VERSION_V1);
 
     // Settlement: GD-08 rules 1 to 5, with the approved revision of each. Rule 6 says how a
     // node recovers, which no other node can see.
@@ -141,7 +162,7 @@ mod tests {
         assert_eq!(consensus_rules_record_v3(), published.replace("\r\n", "\n"));
         assert_eq!(
             hex::encode(consensus_rules_digest_v3()),
-            "0af3852d3be5b2f9e88f6203b751472f0432bfd6dea5cdca6178356ae5121fba"
+            "fde375bb2c6f4342fadaf4df94b80f58246bca96e361d250fc555faf7ab45df6"
         );
     }
 }

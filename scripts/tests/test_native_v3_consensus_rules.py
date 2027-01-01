@@ -15,7 +15,7 @@ import native_v3_state_tree as tree  # noqa: E402
 FIXTURES = ROOT / "docs/fixtures"
 TITLE = "PulseDAG:consensus-rules:v3-candidate-1"
 # The same digest is in crates/pulsedag-core/src/consensus_rules_v3.rs.
-DIGEST = "0af3852d3be5b2f9e88f6203b751472f0432bfd6dea5cdca6178356ae5121fba"
+DIGEST = "fde375bb2c6f4342fadaf4df94b80f58246bca96e361d250fc555faf7ab45df6"
 
 
 def text(path: Path) -> str:
@@ -74,6 +74,12 @@ class ConsensusRulesRecord(unittest.TestCase):
         # Two values stand in that document too.
         self.assertIn(f"at most {self.rules['retarget_window']} selected ancestors", work)
         self.assertIn(f"One sample uses {self.rules['target_interval_ns']} ns.", work)
+        # So do the numbers of the retarget.
+        band = self.number("retarget_deadband_bps")
+        self.assertIn(f"Use 10000 in [{10_000 - band},{10_000 + band}], else", work)
+        clamp = [self.rules[f"retarget_{name}"] for name in
+                 ("divisor", "min_multiplier_bps", "max_multiplier_bps")]
+        self.assertIn("clamp(10000+trunc((ratio-10000)/{}),{},{}).".format(*clamp), work)
 
     def test_monetary_commitments(self) -> None:
         source = (ROOT / "crates/pulsedag-core/src/monetary_v3.rs").read_text(encoding="utf-8")
@@ -95,6 +101,12 @@ class ConsensusRulesRecord(unittest.TestCase):
             self.assertEqual(self.rules[f"state_{name}_domain"].encode(), expected)
         golden = (ROOT / "scripts/pq04_d9_signature_message_golden.py").read_text(encoding="utf-8")
         self.assertIn(f'"{self.rules["signature_domain"]}"', golden)
+        root = (ROOT / "scripts/pq04_witness_root_golden.py").read_text(encoding="utf-8")
+        for name in ("body_root", "merkle_empty", "merkle_leaf", "merkle_node"):
+            self.assertIn(f'b"{self.rules[f"{name}_domain"]}"', root)
+        address = (ROOT / "scripts/wallet_hybrid_derivation_oracle.py").read_text(encoding="utf-8")
+        self.assertIn(f'PQ_ADDRESS_DOMAIN = b"{self.rules["address_domain"]}"', address)
+        self.assertIn(f'PQ_ADDRESS_HRP = "{self.rules["address_prefix"]}"', address)
 
     def test_limits_fit_together(self) -> None:
         # Each signed spend has an input, and the claim comes on top.
@@ -106,6 +118,9 @@ class ConsensusRulesRecord(unittest.TestCase):
         self.assertLess(self.number("max_outputs"), outputs)
         self.assertLess(self.number("max_direct_parents"), self.number("max_merge_set"))
         self.assertLess(self.number("max_merge_set"), self.number("merge_depth"))
+        # Otherwise a valid block could merge one that finality refuses.
+        reach = self.number("merge_depth") + self.number("max_merge_set")
+        self.assertLess(reach, self.number("finality_depth"))
         # A larger number is an easier target.
         self.assertLess(self.number("min_target_bits"), self.number("proof_limit_bits"))
 
@@ -114,7 +129,7 @@ class ConsensusRulesRecord(unittest.TestCase):
 
     def test_local_rules_stay_out(self) -> None:
         for name in self.rules:
-            self.assertNotRegex(name, "finality|future|drift|clock|recovery")
+            self.assertNotRegex(name, "future|drift|clock|recovery")
 
 
 if __name__ == "__main__":
