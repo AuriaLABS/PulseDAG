@@ -27,8 +27,8 @@ these requests first waited a round trip for the peer to agree on the protocol. 
 now goes out together with the protocol's name, which leaves 5 trips. The bytes on the wire
 are the same, so old and new nodes understand each other.
 
-Announcing a new block with its body would leave one trip. That changes the protocol and is
-not done.
+These numbers are from that version. A node now sends each new block at once (see below), and
+an empty one takes a single trip.
 
 With 99% of the blocks within these times, the usual GHOSTDAG estimate gives K = 7 at two
 blocks per second for 100 ms one way, and gave 12 before. These blocks are empty.
@@ -41,37 +41,38 @@ it has checked it, so every hop costs the same: 260, 516 and 782 ms for one, two
 ### Full blocks
 
 A block holds at most 128 signatures. With spends of one input that is 0.7 MB, and 1.4 MB as
-the JSON that travels. 256 signed spends per second fill two blocks per second. Two nodes,
-each also with a miner, on two CPU cores; median and 99th percentile in ms. The row for
-50 ms has five runs, the others one each, so expect a spread of a third:
+the JSON that travels. 256 signed spends per second fill two blocks per second. All links
+have 50 ms one way, and every node has a miner that yields the CPU to it. Until every node
+has the block, in ms, with K for the 99%:
 
-| One way | Empty | 99% | Full | 99% | K for the 99% |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 5 | 15 | 323 | 802 | 8 |
-| 50 | 279 | 395 | 919 to 1,446 | 1,751 to 2,746 | 14 to 19 |
-| 50, with 50 Mbit/s | | | 3,162 | 5,642 | 34 |
+| | Before | 99% | K | Signatures once | 99% | K | Outlines too | 99% | K |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two nodes | 785 | 1,273 | 11 | 595 | 1,046 | 10 | 232 | 598 | 7 |
+| Two nodes, 50 Mbit/s | 1,775 | 3,047 | 21 | 1,184 | 2,500 | 18 | 779 | 1,473 | 12 |
+| Three in a row | 1,724 | 3,464 | 23 | 1,292 | 2,708 | 19 | 637 and 978 | 1,308 and 2,754 | 11 and 19 |
+| Three in a row, empty | 496 | 582 | 6 | | | | 102 | 112 | 3 |
 
-**With full blocks the margin of K = 32 is no longer clear.** One hop over a fast link still
-fits, one over 50 Mbit/s does not, and real blocks need more than one hop. Three nodes in a
-row do not keep up on this machine: the median until all have a block is 9.8 s, and it grows
-during the run. Six processes share two cores there, so this says more about the cost of a
-block than about a real network.
+These are runs of a minute with 70 to 130 blocks, one each except where there are two values.
+They vary a lot, above all in the 99%.
 
-Two causes stand out:
+Two changes made the difference:
 
-1. **Signatures are checked again and again.** A node checks a spend when it arrives, in
-   every mining template that holds it, in the accepted block, and each time a block changes
-   its place in the order. Most of this happens while the history is locked, so arriving
-   blocks wait. A throw-away build that remembered checked signatures took 703 to 771 ms
-   in three runs over 50 ms, about a third less, and 182 in place of 323 without a link
-   delay.
-2. **Whole bodies travel**, although the receiver has nearly all of their spends already. A
-   body of 1.4 MB needs several more round trips until the stream's window has grown, and
-   0.23 s at 50 Mbit/s for each peer. Sending the IDs of the spends, and only the missing
-   ones in full, would take a few KB.
+1. **Signatures are checked once.** A node checked a spend when it arrived, in every mining
+   template that held it, in the accepted block, and each time a block changed its place in
+   the order. Now it remembers, by a digest of all that the check reads, which spends passed.
+   Ownership, conservation, identity and provenance are still checked each time. Over 72 s a
+   node needed 25 s of CPU time instead of 36.
+2. **New blocks travel as outlines.** A node sends a block that it has just accepted to its
+   peers without being asked, as the header, the reward claim and the witness identities of
+   the spends. The peer builds the body from spends that it knows and asks only for the
+   others. The identities cover the signatures, so it gets the same body, and checks it like
+   any other. Whole bodies are only used to catch up. This is version 2 of the study
+   protocol: nodes with version 1 and 2 refuse each other.
 
-Neither change is made here. The block budget and K should not be fixed before they
-are made and measured, also on real machines with more cores.
+**K = 32 has room on this machine, but this does not settle it.** Real links, more hops and
+more than three nodes with full blocks are not measured. What is left goes to the check of
+blocks, which one thread does while the history is locked, and to spends that arrive after
+the block that holds them.
 
 ## Repeat it here
 

@@ -71,6 +71,11 @@ impl Gd08MempoolV3 {
         }
     }
 
+    /// Every held spend with its witness identity, pending or not.
+    pub fn held(&self) -> impl Iterator<Item = (&str, &Transaction)> {
+        self.pool.held()
+    }
+
     /// Verify and hold one canonical spend. `state` must identify `ledger`: the same
     /// number may never name two different states.
     pub fn admit(

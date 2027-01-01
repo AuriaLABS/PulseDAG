@@ -13,7 +13,7 @@
 //! path constructs it. [`gd08_work_router`] maps it to HTTP for a caller to mount.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Mutex,
 };
 
@@ -187,6 +187,16 @@ impl<'a> Gd08WorkRpc<'a> {
             .read_ledger(|state, ledger| pool.pending_since(state, ledger, since, limit))?
             .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
         Ok((pool.admitted(), spends))
+    }
+
+    /// The held spends with these witness identities.
+    pub fn held(
+        &self,
+        ids: &BTreeSet<&str>,
+    ) -> Result<BTreeMap<String, Transaction>, Gd08WorkError> {
+        let pool = self.pool()?;
+        let held = pool.held().filter(|(id, _)| ids.contains(id));
+        Ok(held.map(|(id, tx)| (id.to_owned(), tx.clone())).collect())
     }
 
     /// Peer blocks go straight to the writer. Open jobs remain valid.

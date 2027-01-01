@@ -290,8 +290,10 @@ async def lab(args):
     async def mine(name):
         # The study miner ends after each block.
         while not stopping:
+            # The nodes go first when there are fewer cores than programs. Difficulty follows
+            # whatever is left.
             miner = await asyncio.create_subprocess_exec(
-                args.miner, "--gd08-study", pin, signed, f"127.0.0.1:{api[name]}", "0", "1",
+                "nice", "-n", "19", args.miner, "--gd08-study", pin, signed, f"127.0.0.1:{api[name]}", "0", "1",
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             miners.append(miner)
             code = await miner.wait()

@@ -324,7 +324,7 @@ pub fn compute_wtxid_v3_bin(
 
 /// wtxid of wire bytes already produced by [`encode_transaction_v3_bin`], so callers
 /// that also need the wire (size budgets) encode once.
-pub(crate) fn wtxid_from_wire_v3_bin(wire: &[u8], binding: &ChainBindingV3) -> String {
+pub fn wtxid_from_wire_v3_bin(wire: &[u8], binding: &ChainBindingV3) -> String {
     let mut preimage = Vec::with_capacity(64 + GENESIS_HASH_BYTES_V3 + wire.len());
     put_binding(&mut preimage, TX_V3_BIN_DOMAIN, binding);
     preimage.extend_from_slice(wire);

@@ -34,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use crate::spend_authorization_v3::{ProvenanceStoreV3, StoredRowsV3};
 use crate::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
-    checked_signatures_v3::CheckedSignaturesV3,
     errors::PulseError,
     header_v3::BlockHeaderV3,
     monetary_v3::{
@@ -277,7 +276,7 @@ impl<'a> Gd08LedgerV3<'a> {
 
     /// Spends whose signatures this node verified before.
     #[cfg(any(test, feature = "pulsehash-study"))]
-    pub(crate) fn checked(&self) -> &Arc<CheckedSignaturesV3> {
+    pub(crate) fn checked(&self) -> &Arc<crate::checked_signatures_v3::CheckedSignaturesV3> {
         self.provenance.checked()
     }
 

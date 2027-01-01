@@ -286,6 +286,12 @@ impl DormantHybridMempoolV3 {
         self.entries.get(txid).map(|entry| entry.wtxid.as_str())
     }
 
+    /// Held spends with their witness ids, in txid order.
+    pub fn held(&self) -> impl Iterator<Item = (&str, &Transaction)> {
+        let entries = self.entries.values();
+        entries.map(|entry| (entry.wtxid.as_str(), &entry.tx))
+    }
+
     /// Number of verified witness variants remembered for a txid (diagnostic).
     pub fn witness_variants(&self, txid: &str) -> usize {
         self.entries
