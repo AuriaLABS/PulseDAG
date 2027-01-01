@@ -8,8 +8,7 @@ on:
       - scripts/tests/test_v3_compiled_unmaintained_debt.py
       - scripts/tests/test_v3_external_pow_oracle_security.py
       - Cargo.lock
-      - tools/pow-upstream-reference/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
+      - docs/fixtures/kheavyhash_upstream_vectors.txt
       - docs/security/V3_DEPENDENCY_SECURITY.md
       - .github/workflows/v3-compiled-unmaintained-debt-guard.yml
   push:
@@ -19,8 +18,7 @@ on:
       - scripts/tests/test_v3_compiled_unmaintained_debt.py
       - scripts/tests/test_v3_external_pow_oracle_security.py
       - Cargo.lock
-      - tools/pow-upstream-reference/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
+      - docs/fixtures/kheavyhash_upstream_vectors.txt
       - docs/security/V3_DEPENDENCY_SECURITY.md
       - .github/workflows/v3-compiled-unmaintained-debt-guard.yml
   workflow_dispatch:

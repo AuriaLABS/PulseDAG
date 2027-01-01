@@ -24,10 +24,6 @@ sha3 = "0.10"
 keccak = "0.1.6"
 
 [dev-dependencies]
-# The pinned upstream Kaspa KHeavyHash reference moved to the separately
-# locked tools/pow-upstream-reference workspace to prevent dev-only JS crate
-# versions from constraining the public network's libp2p dependency graph.
-# Never remove its 480 parity cases or release-profile benchmark.
 bincode = "1.3"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"

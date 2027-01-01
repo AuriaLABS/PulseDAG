@@ -13,8 +13,7 @@ on:
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
       - scripts/tests/test_v3_external_pow_oracle_security.py
-      - tools/pow-upstream-reference/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
+      - docs/fixtures/kheavyhash_upstream_vectors.txt
       - docs/security/V3_DEPENDENCY_SECURITY.md
       - .github/workflows/dependency-audit.yml
       - SECURITY.md
@@ -30,8 +29,7 @@ on:
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
       - scripts/tests/test_v3_external_pow_oracle_security.py
-      - tools/pow-upstream-reference/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
+      - docs/fixtures/kheavyhash_upstream_vectors.txt
       - docs/security/V3_DEPENDENCY_SECURITY.md
       - .github/workflows/dependency-audit.yml
       - SECURITY.md
@@ -130,8 +128,6 @@ jobs:
           expected_vulnerabilities = set()
 
           expected_advisory_warnings = {
-              # The Kaspa dev-only packages now live in separately locked
-              # tools/pow-upstream-reference, not the public Cargo.lock.
               ('unmaintained', 'RUSTSEC-2025-0141', 'bincode', '1.3.3'),
               ('unmaintained', 'RUSTSEC-2024-0436', 'paste', '1.0.15'),
           }
@@ -180,20 +176,13 @@ jobs:
           if observed_yanked != expected_yanked:
               raise SystemExit(f'unexpected raw yanked set: {sorted(observed_yanked)}')
 
-          # The new main Cargo.lock is separate from the upstream Kaspa
-          # PoW-test oracle lock. Prove both exact inventories rather than
-          # silently treating a missing advisory as compiler-unreachable.
+          # Kaspa is not a dependency of anything here. Prove the exact inventory
+          # rather than treating a missing advisory as compiler-unreachable.
           import tomllib
           root_packages = tomllib.loads(Path('Cargo.lock').read_text(encoding='utf-8'))['package']
-          oracle_packages = tomllib.loads(Path(
-              'tools/pow-upstream-reference/Cargo.lock'
-          ).read_text(encoding='utf-8'))['package']
           by_name = {}
           for p in root_packages:
               by_name.setdefault(p['name'], []).append(p)
-          oracle_by_name = {}
-          for p in oracle_packages:
-              oracle_by_name.setdefault(p['name'], []).append(p)
           archived = {'kaspa-hashes', 'kaspa-pow', 'workflow-core',
                       'workflow-wasm', 'async-std', 'pin-utils',
                       'faster-hex', 'atty'}
@@ -209,24 +198,16 @@ jobs:
               actual = by_name.get(name, [])
               if len(actual) != 1 or actual[0]['version'] != version:
                   raise SystemExit(f'public lock version not source-reviewed: {name} {actual}')
-          for name in ('kaspa-hashes', 'kaspa-pow'):
-              actual = oracle_by_name.get(name, [])
-              if len(actual) != 1 or actual[0]['version'] != '2.0.1':
-                  raise SystemExit(f'upstream oracle missing exact Kaspa {name}: {actual}')
-              if not str(actual[0].get('source','')).startswith(
-                  'git+https://github.com/kaspanet/rusty-kaspa?rev=cfafeb4c093fa37a303f1b9f19c58f986b870ce3#'
-              ):
-                  raise SystemExit(f'upstream oracle Kaspa source drift: {name}')
           security = json.loads(Path(
               'ci-evidence/dependency-audit/v3-validation.json'
           ).read_text(encoding='utf-8'))
           mode = security['kaspa_dependency_mode']
-          if mode != 'native_runtime_external_reference':
-              raise SystemExit(f'public source must use separate PoW oracle: {mode}')
+          if mode != 'native_runtime_recorded_reference':
+              raise SystemExit(f'Kaspa must not be a dependency: {mode}')
           if not security.get('public_root_retired_kaspa_advisory_packages_absent'):
               raise SystemExit('missing positive root-lock removal evidence')
-          if not security.get('upstream_oracle_separate_locked_workspace'):
-              raise SystemExit('missing positive separate PoW oracle proof')
+          if not security.get('upstream_digests_recorded'):
+              raise SystemExit('missing positive proof of the recorded upstream digests')
           for root in ('pulsedag-p2p', 'pulsedagd', 'pulsedag-miner', 'pulsedag-wallet'):
               packages = set(Path(
                   f'ci-evidence/dependency-audit/v3-{root}-compiled-packages.txt'
