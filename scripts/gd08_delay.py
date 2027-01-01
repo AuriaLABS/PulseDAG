@@ -470,6 +470,8 @@ def main():
         files = asyncio.run(lab(args))
     else:
         files = dict(item.split("=", 1) for item in args.records)
+        if len(files) < 2:
+            parser.error("report needs the records of at least two nodes")
     result = analyze(load(files), args.warmup)
     print(json.dumps(result, indent=1)) if args.json else show(result)
 
