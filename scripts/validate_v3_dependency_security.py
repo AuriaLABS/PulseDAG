@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -21,10 +22,11 @@ EXPECTED_LIBP2P_FEATURES = {
 }
 FORBIDDEN_FEATURES = {"dns", "mdns", "quic", "upnp"}
 
-EXPECTED_KASPA_GIT = "https://github.com/kaspanet/rusty-kaspa"
 EXPECTED_KASPA_REV = "cfafeb4c093fa37a303f1b9f19c58f986b870ce3"
 EXPECTED_KASPA_DIRECT = {"kaspa-hashes", "kaspa-pow"}
 EXPECTED_KASPA_VERSION = "2.0.1"
+# Digests that this version made, recorded once.
+EXPECTED_KASPA_VECTORS_SHA256 = "d9b593d95d56572a7ca256b3a67189780444c99a946b4e518a88e9685ecab667"
 
 # Historical v2.4 lock-only exceptions plus reachable #803 blockers already
 # remediated on the active v3 line must never return.
@@ -49,11 +51,6 @@ FORBIDDEN_LOCKED = {
 REQUIRED_REVIEWED_OPTIONAL_QUIC = {
     ("quinn-proto", "0.11.19"),
     ("quinn-udp", "0.5.16"),
-}
-
-REQUIRED_KASPA = {
-    ("kaspa-hashes", EXPECTED_KASPA_VERSION),
-    ("kaspa-pow", EXPECTED_KASPA_VERSION),
 }
 
 REQUIRED_PATCHED = {
@@ -208,102 +205,45 @@ def complete_public_lock_inventory() -> set[tuple[str, str]]:
     return inventory
 
 
+def require_no_kaspa_lock() -> None:
+    """No lock file of the repository has Kaspa, isolated workspaces included."""
+    for folder, folders, files in os.walk(ROOT):
+        folders[:] = [name for name in folders if name not in {"target", ".git"}]
+        if "Cargo.lock" in files:
+            lock = Path(folder) / "Cargo.lock"
+            packages = tomllib.loads(lock.read_text(encoding="utf-8")).get("package", [])
+            if any(p.get("name") in EXPECTED_KASPA_DIRECT for p in packages):
+                fail(f"Kaspa returned to {lock.relative_to(ROOT)}")
+
+
 def validate_kaspa_parent_stack(metadata: dict[str, Any]) -> str:
+    """Kaspa is a dependency of nothing, and its recorded digests are unchanged."""
+    require_no_kaspa_lock()
     manifest = tomllib.loads((ROOT / "crates" / "pulsedag-core" / "Cargo.toml").read_text(encoding="utf-8"))
-    dependencies = manifest.get("dependencies", {})
-    dev_dependencies = manifest.get("dev-dependencies", {})
-    # Both dependencies move together or fail closed. In migration mode the
-    # pinned crates remain only an independent test oracle, NOT a release root.
-    normal = {name for name in EXPECTED_KASPA_DIRECT if name in dependencies}
-    dev = {name for name in EXPECTED_KASPA_DIRECT if name in dev_dependencies}
-    if not normal and not dev:
-        # The upstream Kaspa oracle moved into an independent Cargo workspace.
-        # Prove its complete pinned provenance while requiring absence from
-        # production root metadata/lock; never infer security from missing data.
-        oracle = ROOT / "tools" / "pow-upstream-reference" / "Cargo.toml"
-        oracle_lock = oracle.with_name("Cargo.lock")
-        manifest_ref = tomllib.loads(oracle.read_text(encoding="utf-8"))
-        if manifest_ref.get("workspace", {}).get("resolver") != "2":
-            fail("upstream PoW oracle must have separate Cargo workspace")
-        selected = manifest_ref.get("dependencies", {})
-        oracle_packages = tomllib.loads(oracle_lock.read_text(encoding="utf-8"))["package"]
-        for name in EXPECTED_KASPA_DIRECT:
-            value = selected.get(name)
-            if not isinstance(value, dict) or value.get("git") != EXPECTED_KASPA_GIT:
-                fail(f"separate PoW oracle {name} official upstream Git missing")
-            if value.get("rev") != EXPECTED_KASPA_REV:
-                fail(f"separate PoW oracle {name} pinned revision drift")
-            if any(k in value for k in ("branch", "tag", "path")):
-                fail(f"separate PoW oracle {name} has unapproved source override")
-            found = [p for p in oracle_packages if p.get("name") == name]
-            if len(found) != 1 or found[0].get("version") != EXPECTED_KASPA_VERSION:
-                fail(f"separate PoW oracle {name} resolved version drift")
-            if not str(found[0].get("source", "")).startswith(
-                f"git+{EXPECTED_KASPA_GIT}?rev={EXPECTED_KASPA_REV}#"
-            ):
-                fail(f"separate PoW oracle {name} origin or revision drift")
-        run(["cargo", "metadata", "--locked", "--manifest-path", str(oracle),
-             "--format-version", "1", "--no-deps"])
-        pow_text = (ROOT / "crates/pulsedag-core/src/pow.rs").read_text(encoding="utf-8")
-        lib_text = (ROOT / "crates/pulsedag-core/src/lib.rs").read_text(encoding="utf-8")
-        backend = ROOT / "crates/pulsedag-core/src/pow_native_kheavyhash.rs"
-        if not backend.is_file() or "mod pow_native_kheavyhash;" not in lib_text:
-            fail("native production PoW backend missing")
-        if any(marker in pow_text for marker in (
-            "use kaspa_hashes", "use kaspa_pow", "kaspa_hashes::", "kaspa_pow::"
-        )):
-            fail("production PoW still imports test-only Kaspa")
-        if "native_kheavyhash_digest" not in pow_text or "NativeKHeavyHasher" not in pow_text:
-            fail("production native PoW backend not fully wired")
-        if any(p.get("name") in EXPECTED_KASPA_DIRECT for p in metadata["packages"]):
-            fail("upstream Kaspa oracle leaked into public-root metadata")
-        return "native_runtime_external_reference"
-    if normal == EXPECTED_KASPA_DIRECT and not dev:
-        mode = "pinned_runtime"
-        selected = dependencies
-    elif not normal and dev == EXPECTED_KASPA_DIRECT:
-        mode = "native_runtime_dev_reference"
-        selected = dev_dependencies
-        native_path = ROOT / "crates/pulsedag-core/src/pow_native_kheavyhash.rs"
-        native = native_path.read_text(encoding="utf-8") if native_path.is_file() else ""
-        pow_source = (ROOT / "crates/pulsedag-core/src/pow.rs").read_text(encoding="utf-8")
-        library = (ROOT / "crates/pulsedag-core/src/lib.rs").read_text(encoding="utf-8")
-        if not native or "mod pow_native_kheavyhash;" not in library:
-            fail("native runtime claims missing canonical native backend module")
-        if any(marker in pow_source for marker in (
-            "use kaspa_hashes", "use kaspa_pow", "kaspa_hashes::", "kaspa_pow::"
-        )):
-            fail("native runtime still directly imports Kaspa")
-        if "native_kheavyhash_digest" not in pow_source or "NativeKHeavyHasher" not in pow_source:
-            fail("native runtime digest/prepared backend linkage is incomplete")
-    else:
-        fail("Kaspa runtime/test dependency scope split or missing: review #1387")
-    for dependency in EXPECTED_KASPA_DIRECT:
-        value = selected.get(dependency)
-        if not isinstance(value, dict):
-            fail(f"{dependency} must remain explicitly pinned for the current evidence mode")
-        if value.get("git") != EXPECTED_KASPA_GIT:
-            fail(f"{dependency} must use official rusty-kaspa upstream, found {value.get('git')!r}")
-        if value.get("rev") != EXPECTED_KASPA_REV:
-            fail(f"{dependency} must remain pinned to reviewed Kaspa v2.0.1 SHA {EXPECTED_KASPA_REV}")
-        if any(key in value for key in ("branch", "tag", "path")):
-            fail(f"{dependency} must use the exact reviewed rev without branch/tag/path overrides")
-
-    expected_source_prefix = f"git+{EXPECTED_KASPA_GIT}?rev={EXPECTED_KASPA_REV}#"
-    observed: dict[str, tuple[str, str]] = {}
-    for package in metadata["packages"]:
-        name = str(package["name"])
-        if name not in EXPECTED_KASPA_DIRECT:
-            continue
-        observed[name] = (str(package["version"]), str(package.get("source") or ""))
-
-    for dependency in EXPECTED_KASPA_DIRECT:
-        version, source = observed.get(dependency, ("", ""))
-        if version != EXPECTED_KASPA_VERSION:
-            fail(f"{dependency} must resolve to {EXPECTED_KASPA_VERSION}, found {version or 'nothing'}")
-        if not source.startswith(expected_source_prefix):
-            fail(f"{dependency} resolved from unexpected source {source!r}")
-    return mode
+    for table in ("dependencies", "dev-dependencies", "build-dependencies"):
+        if EXPECTED_KASPA_DIRECT & set(manifest.get(table, {})):
+            fail(f"Kaspa returned to pulsedag-core {table}")
+    if any(p.get("name") in EXPECTED_KASPA_DIRECT for p in metadata["packages"]):
+        fail("upstream Kaspa leaked into public-root metadata")
+    vectors = ROOT / "docs/fixtures/kheavyhash_upstream_vectors.txt"
+    if not vectors.is_file():
+        fail("recorded upstream KHeavyHash digests missing")
+    # A checkout on Windows may have other line endings.
+    recorded = vectors.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(recorded).hexdigest() != EXPECTED_KASPA_VECTORS_SHA256:
+        fail("recorded upstream KHeavyHash digests changed")
+    pow_text = (ROOT / "crates/pulsedag-core/src/pow.rs").read_text(encoding="utf-8")
+    lib_text = (ROOT / "crates/pulsedag-core/src/lib.rs").read_text(encoding="utf-8")
+    backend = ROOT / "crates/pulsedag-core/src/pow_native_kheavyhash.rs"
+    if not backend.is_file() or "mod pow_native_kheavyhash;" not in lib_text:
+        fail("native production PoW backend missing")
+    if any(marker in pow_text for marker in (
+        "use kaspa_hashes", "use kaspa_pow", "kaspa_hashes::", "kaspa_pow::"
+    )):
+        fail("production PoW imports Kaspa")
+    if "native_kheavyhash_digest" not in pow_text or "NativeKHeavyHasher" not in pow_text:
+        fail("production native PoW backend not fully wired")
+    return "native_runtime_recorded_reference"
 
 
 def compile_clean(root: str, evidence_dir: Path, by_id: dict[str, tuple[str, str]]) -> set[tuple[str, str]]:
@@ -465,7 +405,7 @@ def main() -> None:
 
     metadata = cargo_metadata()
     kaspa_mode = validate_kaspa_parent_stack(metadata)
-    native_runtime = kaspa_mode in {"native_runtime_dev_reference", "native_runtime_external_reference"}
+    native_runtime = kaspa_mode in {"native_runtime_recorded_reference"}
     by_id = package_index(metadata)
     # LOCK inventory must include unselected DNS/mDNS optional dependencies.
     # Actual compiled reachability continues to come from compiler-artifact
@@ -483,8 +423,6 @@ def main() -> None:
             f"{missing_reviewed_quic}"
         )
 
-    if kaspa_mode != "native_runtime_external_reference":
-        fail(f"public-root migration requires independent Kaspa oracle: {kaspa_mode}")
     retired = sorted((name, ver) for name, ver in locked
                      if name in RETIRED_PUBLIC_ROOT_NAMES)
     if retired:
@@ -565,7 +503,7 @@ def main() -> None:
         "compiled_counts": {root: len(compiled) for root, compiled in compiled_by_root.items()},
         "patched_rustix_compiled_by_root": patched_rustix_by_root,
         "public_root_retired_kaspa_advisory_packages_absent": True,
-        "upstream_oracle_separate_locked_workspace": True,
+        "upstream_digests_recorded": True,
         "final_v3_launch_security_ready": False,
     }
     (evidence_dir / "validation.json").write_text(
@@ -592,8 +530,8 @@ def main() -> None:
         "historical_v2_4_lock_only_vulnerable_versions_present=false",
         "retired_public_root_advisory_chain=atty,async-std,pin-utils,faster-hex",
         f"pin_utils_0_1_0_compiled_all_four_launch_roots={str(not native_runtime).lower()}",
-        "retired_oracle_pin_utils_advisory=RUSTSEC-2026-0441:unmaintained_external_only",
-        "retired_oracle_async_std_advisory=RUSTSEC-2025-0052:unmaintained_external_only",
+        "retired_oracle_pin_utils_advisory=RUSTSEC-2026-0441:unmaintained_removed",
+        "retired_oracle_async_std_advisory=RUSTSEC-2025-0052:unmaintained_removed",
         "visible_informational_advisories_public_root=none_from_archived_kaspa_chain",
         "rustix_1_1_6_patched_lock_only=false",
         "faster_hex_0306_affected_api_call_sites=0",

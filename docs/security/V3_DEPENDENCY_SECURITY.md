@@ -125,12 +125,13 @@ the audit trail only. The following candidate is not mainnet/testnet approved.
   lock version and positive node and wallet compiler-artifact evidence.
 - The former production-workspace **dev-only** `kaspa-hashes/pow` dependencies,
   transitive `workflow-core`, `async-std`, `pin-utils`, `faster-hex` and
-  `atty` must be **absent from the main `Cargo.lock`**. They are not claimed
-  globally removed from source or developer tools: `tools/pow-upstream-reference`
-  has its **own separately generated, committed lockfile**, pinned to upstream
-  revision `cfafeb4c093fa37a303f1b9f19c58f986b870ce3`, and independently
-  runs all original 96×5=480 Kaspa/native KHeavyHash nonce comparisons plus
-  CPU miner throughput parity on the same release runner.
+  `atty` must be **absent from every `Cargo.lock`**. Until 2027-01-01 a separate
+  tool, `tools/pow-upstream-reference`, still built them to compare the native
+  KHeavyHash with Kaspa. It was removed after `RUSTSEC-2026-0745` in
+  `risc0-circuit-recursion@4.0.4`, which Kaspa pulled in. All 96×5=480 digests of
+  upstream revision `cfafeb4c093fa37a303f1b9f19c58f986b870ce3` are recorded in
+  `docs/fixtures/kheavyhash_upstream_vectors.txt` and still compared. The
+  throughput comparison with Kaspa ended with the tool.
 - The public lock still contains **`quinn-proto@0.11.16`** via unused
   reqwest/libp2p optional paths. Its five known
   `RUSTSEC-2026-0338..0342` advisories remain exact, visible raw
