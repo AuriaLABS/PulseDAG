@@ -6,8 +6,6 @@ on:
     paths:
       - fuzz/Cargo.lock
       - fuzz/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
-      - tools/pow-upstream-reference/Cargo.toml
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
       - .github/workflows/isolated-dependency-audit.yml
@@ -16,8 +14,6 @@ on:
     paths:
       - fuzz/Cargo.lock
       - fuzz/Cargo.toml
-      - tools/pow-upstream-reference/Cargo.lock
-      - tools/pow-upstream-reference/Cargo.toml
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
       - .github/workflows/isolated-dependency-audit.yml
@@ -39,8 +35,6 @@ jobs:
         include:
           - scope: fuzz
             lock: fuzz/Cargo.lock
-          - scope: pow-reference
-            lock: tools/pow-upstream-reference/Cargo.lock
     env:
       CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       AUDIT_LOCK: ${{ matrix.lock }}
