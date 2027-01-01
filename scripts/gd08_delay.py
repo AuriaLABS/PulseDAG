@@ -95,12 +95,13 @@ def needed_k(rate, delay_s, share=0.01):
     """The smallest K with which at most `share` of honest blocks see more blocks beside
     them, if all take `delay_s`. The usual GHOSTDAG estimate: Poisson over 2 * delay."""
     mean = 2 * rate * delay_s
-    term = total = math.exp(-mean)
-    k = 0
+    if mean == 0:
+        return 0
+    k, total = 0, math.exp(-mean)
     while 1 - total > share:
         k += 1
-        term *= mean / k
-        total += term
+        # Each term on its own: the first ones of a long delay are too small for a float.
+        total += math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
     return k
 
 
@@ -120,20 +121,21 @@ def analyze(records, warmup_s=0, target=2.0):
             pairs[a, b] = [value - ahead[b][0] + ahead[a][0] for value in values]
     everything = [value for values in pairs.values() for value in values]
 
+    # The same blocks for all that follows: mined after the last connection of any node.
+    begin = max(r.since - ahead[name][0] for name, r in records.items())
+    begin += warmup_s * 1_000 * MS
+    mined = {block: (name, at - ahead[name][0]) for name, r in records.items()
+             for block, at in r.mined.items() if at - ahead[name][0] >= begin}
     last = {}
-    for (a, b) in pairs:
-        begin = records[b].since + warmup_s * 1_000 * MS
-        for block, at in records[b].heard.items():
-            if block in records[a].mined and at >= begin:
-                last.setdefault(block, []).append(
-                    at - records[a].mined[block] - ahead[b][0] + ahead[a][0])
-    everywhere = [max(values) for values in last.values() if len(values) == len(records) - 1]
+    for block, (miner, at) in mined.items():
+        last[block] = [r.heard[block] - ahead[name][0] - at
+                       for name, r in records.items() if name != miner and block in r.heard]
+    everywhere = {block: max(values) for block, values in last.items()
+                  if len(values) == len(records) - 1}
+    lost = len(mined) - len(everywhere)
 
     # The history itself also tells the delay: it slows down the longest chain.
-    begin = max(r.since for r in records.values()) + warmup_s * 1_000 * MS
-    found = sorted((at - ahead[name][0], r.height[block])
-                   for name, r in records.items() for block, at in r.mined.items()
-                   if at - ahead[name][0] >= begin)
+    found = sorted((at, records[miner].height[block]) for block, (miner, at) in mined.items())
     shape = None
     if len(found) > 1:
         seconds = (found[-1][0] - found[0][0]) / 1e9
@@ -153,11 +155,13 @@ def analyze(records, warmup_s=0, target=2.0):
                 for name, (at, error) in ahead.items()},
         pairs={f"{a}>{b}": summary(values) for (a, b), values in sorted(pairs.items())},
         all=summary(everything),
-        everywhere=summary(everywhere) if everywhere else None,
+        everywhere=summary(everywhere.values()) if everywhere else None,
+        lost=lost,
         history=shape,
     )
-    if everywhere:
-        worst = result["everywhere"]["p99"] / 1000
+    # A block that some node never got took longer than all others.
+    delays = [*everywhere.values(), *[math.inf] * lost]
+    if delays and (worst := percentile(delays, 0.99) / MS / 1000) < math.inf:
         result["needed_k"] = dict(blocks_per_second=target, delay_ms=worst * 1000,
                                   k=needed_k(target, worst))
     return result
@@ -174,6 +178,8 @@ def show(result):
         if row:
             print(f"{name:18} {row['count']:6} {row['median']:8.1f} {row['p90']:8.1f}"
                   f" {row['p99']:8.1f} {row['max']:8.1f}")
+    if result["lost"]:
+        print(f"{result['lost']} blocks did not reach every node before the end")
     if shape := result["history"]:
         print(f"\n{shape['blocks']:.2f} blocks per second over {shape['seconds']:.0f} s,"
               f" longest chain {shape['chain']:.2f}")
@@ -183,6 +189,8 @@ def show(result):
     if need := result.get("needed_k"):
         print(f"K for {need['blocks_per_second']:g} blocks per second and"
               f" {need['delay_ms']:.0f} ms: {need['k']}")
+    else:
+        print("no K: too many blocks did not reach every node")
 
 
 class Links:
@@ -339,8 +347,27 @@ def self_test():
         assert abs(row["median"] - expected - 3) <= 1.5, (pair, row)
     assert result["everywhere"]["count"] == 300
     assert abs(result["history"]["effective_ms"]) < 1
+    # Wrong clocks must not cost samples.
+    assert abs(result["history"]["seconds"] - 299 * 0.5) < 0.01
+    assert result["lost"] == 0 and "needed_k" in result
+    # Two lost blocks of 300 stay beyond the 99%, four do not.
+    for lost in (2, 4):
+        kept = list(lines["c"])
+        for _ in range(lost):
+            kept.remove(next(line for line in reversed(kept) if "PEER_BLOCK" in line))
+        partial = analyze({"a": Record(lines["a"]), "b": Record(lines["b"]), "c": Record(kept)})
+        assert partial["lost"] == lost and ("needed_k" in partial) == (lost == 2), partial
+    # Blocks from before the last connection do not make up for lost ones.
+    late = list(lines["c"])
+    first = next(i for i, line in enumerate(late) if "height=290 " in line)
+    late.insert(first, late[first].split()[0] + " GD08_STUDY_PEER x connected")
+    late.remove(next(line for line in reversed(late) if "PEER_BLOCK" in line))
+    partial = analyze({"a": Record(lines["a"]), "b": Record(lines["b"]), "c": Record(late)})
+    assert partial["lost"] == 1 and partial["everywhere"]["count"] < 12, partial
+    assert "needed_k" not in partial
     # The usual table: 1 block per second, 5 s and 1% need K = 18.
     assert needed_k(1, 5) == 18 and needed_k(2, 0) == 0
+    assert 800 < needed_k(2, 200) < 900
     try:
         analyze({"a": Record(lines["a"]), "z": Record([])})
         raise AssertionError("an unknown clock was accepted")
