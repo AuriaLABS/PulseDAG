@@ -100,12 +100,13 @@ def needed_k(rate, delay_s, share=0.01):
     """The smallest K with which at most `share` of honest blocks see more blocks beside
     them, if all take `delay_s`. The usual GHOSTDAG estimate: Poisson over 2 * delay."""
     mean = 2 * rate * delay_s
-    term = total = math.exp(-mean)
-    k = 0
+    if mean == 0:
+        return 0
+    k, total = 0, math.exp(-mean)
     while 1 - total > share:
         k += 1
-        term *= mean / k
-        total += term
+        # Each term on its own: the first ones of a long delay are too small for a float.
+        total += math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
     return k
 
 
@@ -125,24 +126,22 @@ def analyze(records, warmup_s=0, target=2.0):
             pairs[a, b] = [value - ahead[b][0] + ahead[a][0] for value in values]
     everything = [value for values in pairs.values() for value in values]
 
-    last = {}
-    for (a, b) in pairs:
-        begin = records[b].since + warmup_s * 1_000 * MS
-        for block, at in records[b].heard.items():
-            if block in records[a].mined and at >= begin:
-                last.setdefault(block, []).append(
-                    at - records[a].mined[block] - ahead[b][0] + ahead[a][0])
-    everywhere = {block: max(values) for block, values in last.items()
-                  if len(values) == len(records) - 1}
-
-    # The history itself also tells the delay: it slows down the longest chain.
+    # The same blocks for all that follows: mined after the last connection of any node.
     begin = max(r.since - ahead[name][0] for name, r in records.items())
     begin += warmup_s * 1_000 * MS
-    found = sorted((at - ahead[name][0], r.height[block], r.spends[block])
-                   for name, r in records.items() for block, at in r.mined.items()
-                   if at - ahead[name][0] >= begin)
-    lost = sum(at - ahead[name][0] >= begin and block not in everywhere
-               for name, r in records.items() for block, at in r.mined.items())
+    mined = {block: (name, at - ahead[name][0]) for name, r in records.items()
+             for block, at in r.mined.items() if at - ahead[name][0] >= begin}
+    last = {}
+    for block, (miner, at) in mined.items():
+        last[block] = [r.heard[block] - ahead[name][0] - at
+                       for name, r in records.items() if name != miner and block in r.heard]
+    everywhere = {block: max(values) for block, values in last.items()
+                  if len(values) == len(records) - 1}
+    lost = len(mined) - len(everywhere)
+
+    # The history itself also tells the delay: it slows down the longest chain.
+    found = sorted((at, records[miner].height[block], records[miner].spends[block])
+                   for block, (miner, at) in mined.items())
     shape = None
     if len(found) > 1:
         seconds = (found[-1][0] - found[0][0]) / 1e9
@@ -410,8 +409,17 @@ def self_test():
             kept.remove(next(line for line in reversed(kept) if "PEER_BLOCK" in line))
         partial = analyze({"a": Record(lines["a"]), "b": Record(lines["b"]), "c": Record(kept)})
         assert partial["lost"] == lost and ("needed_k" in partial) == (lost == 2), partial
+    # Blocks from before the last connection do not make up for lost ones.
+    late = list(lines["c"])
+    first = next(i for i, line in enumerate(late) if "height=290 " in line)
+    late.insert(first, late[first].split()[0] + " GD08_STUDY_PEER x connected")
+    late.remove(next(line for line in reversed(late) if "PEER_BLOCK" in line))
+    partial = analyze({"a": Record(lines["a"]), "b": Record(lines["b"]), "c": Record(late)})
+    assert partial["lost"] == 1 and partial["everywhere"]["count"] < 12, partial
+    assert "needed_k" not in partial
     # The usual table: 1 block per second, 5 s and 1% need K = 18.
     assert needed_k(1, 5) == 18 and needed_k(2, 0) == 0
+    assert 800 < needed_k(2, 200) < 900
     try:
         analyze({"a": Record(lines["a"]), "z": Record([])})
         raise AssertionError("an unknown clock was accepted")
