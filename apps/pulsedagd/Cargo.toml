@@ -4,6 +4,8 @@ version.workspace = true
 edition = "2021"
 
 [features]
+# Candidate entry points refuse historical runtime; not a public launch feature.
+pulsehash-only = ["pulsehash-study"]
 default = []
 pulsehash-study = ["dep:hex", "dep:serde", "pulsedag-core/pulsehash-study", "pulsedag-p2p/pulsehash-study", "pulsedag-rpc/pulsehash-study"]
 executable-contracts = ["pulsedag-core/executable-contracts"]

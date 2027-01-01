@@ -5,6 +5,8 @@ edition = "2021"
 default-run = "pulsedag-miner"
 
 [features]
+# Candidate entry points refuse historical runtime; not a public launch feature.
+pulsehash-only = ["pulsehash-study"]
 pulsehash-study = ["dep:hex", "pulsedag-core/pulsehash-study"]
 default = []
 gpu = ["dep:libloading", "dep:sha3"]
