@@ -8,6 +8,7 @@ on:
       - fuzz/Cargo.toml
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
+      - scripts/tests/test_v3_external_pow_oracle_security.py
       - .github/workflows/isolated-dependency-audit.yml
   push:
     branches: [main]
@@ -16,6 +17,7 @@ on:
       - fuzz/Cargo.toml
       - .cargo/audit.toml
       - scripts/validate_v3_dependency_security.py
+      - scripts/tests/test_v3_external_pow_oracle_security.py
       - .github/workflows/isolated-dependency-audit.yml
   schedule:
     - cron: '37 3 * * *'
@@ -44,6 +46,9 @@ jobs:
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
+
+      - name: Require that no lock has Kaspa again
+        run: python3 -m unittest discover -v -s scripts/tests -p 'test_v3_external_pow_oracle_security.py'
 
       - name: Install pinned audit tooling
         shell: bash

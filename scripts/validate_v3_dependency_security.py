@@ -205,8 +205,20 @@ def complete_public_lock_inventory() -> set[tuple[str, str]]:
     return inventory
 
 
+def require_no_kaspa_lock() -> None:
+    """No lock file of the repository has Kaspa, isolated workspaces included."""
+    for folder, folders, files in os.walk(ROOT):
+        folders[:] = [name for name in folders if name not in {"target", ".git"}]
+        if "Cargo.lock" in files:
+            lock = Path(folder) / "Cargo.lock"
+            packages = tomllib.loads(lock.read_text(encoding="utf-8")).get("package", [])
+            if any(p.get("name") in EXPECTED_KASPA_DIRECT for p in packages):
+                fail(f"Kaspa returned to {lock.relative_to(ROOT)}")
+
+
 def validate_kaspa_parent_stack(metadata: dict[str, Any]) -> str:
     """Kaspa is a dependency of nothing, and its recorded digests are unchanged."""
+    require_no_kaspa_lock()
     manifest = tomllib.loads((ROOT / "crates" / "pulsedag-core" / "Cargo.toml").read_text(encoding="utf-8"))
     for table in ("dependencies", "dev-dependencies", "build-dependencies"):
         if EXPECTED_KASPA_DIRECT & set(manifest.get(table, {})):
@@ -216,7 +228,9 @@ def validate_kaspa_parent_stack(metadata: dict[str, Any]) -> str:
     vectors = ROOT / "docs/fixtures/kheavyhash_upstream_vectors.txt"
     if not vectors.is_file():
         fail("recorded upstream KHeavyHash digests missing")
-    if hashlib.sha256(vectors.read_bytes()).hexdigest() != EXPECTED_KASPA_VECTORS_SHA256:
+    # A checkout on Windows may have other line endings.
+    recorded = vectors.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(recorded).hexdigest() != EXPECTED_KASPA_VECTORS_SHA256:
         fail("recorded upstream KHeavyHash digests changed")
     pow_text = (ROOT / "crates/pulsedag-core/src/pow.rs").read_text(encoding="utf-8")
     lib_text = (ROOT / "crates/pulsedag-core/src/lib.rs").read_text(encoding="utf-8")

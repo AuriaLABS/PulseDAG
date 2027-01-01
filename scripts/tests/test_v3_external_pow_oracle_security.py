@@ -122,12 +122,7 @@ class PublicLockMigrationTests(unittest.TestCase):
                     gate.complete_public_lock_inventory()
 
     def test_no_lock_has_kaspa(self) -> None:
-        locks = [p for p in ROOT.rglob("Cargo.lock") if "target" not in p.relative_to(ROOT).parts]
-        self.assertIn(ROOT / "Cargo.lock", locks)
-        for lock in locks:
-            with self.subTest(lock=lock):
-                names = {name for name, _version in packages(lock)}
-                self.assertFalse(names & gate.EXPECTED_KASPA_DIRECT)
+        gate.require_no_kaspa_lock()
         self.assertIn(("js-sys", "0.3.85"), packages(ROOT / "Cargo.lock"))
 
     def test_exact_launch_root_compiler_rustix_proof_and_fail_closed(self) -> None:
@@ -180,6 +175,19 @@ class PublicLockMigrationTests(unittest.TestCase):
                     )
 
                 accepted()
+                # Other line endings are the same record.
+                (root / vectors).write_bytes(recorded.replace("\n", "\r\n").encode())
+                accepted()
+                (root / vectors).write_bytes(recorded.encode())
+                # An isolated workspace counts too.
+                lock = root / "fuzz/Cargo.lock"
+                lock.parent.mkdir()
+                lock.write_text('[[package]]\nname = "serde"\nversion = "1.0.0"\n', encoding="utf-8")
+                accepted()
+                lock.write_text('[[package]]\nname = "kaspa-pow"\nversion = "2.0.1"\n', encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    gate.validate_kaspa_parent_stack(metadata)
+                lock.unlink()
                 for name, text in [
                     (vectors, recorded.replace("0 0 28a2", "0 0 28a3")),
                     (vectors, recorded.rsplit("\n", 2)[0] + "\n"),
