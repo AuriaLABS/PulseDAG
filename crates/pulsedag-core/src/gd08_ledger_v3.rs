@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::spend_authorization_v3::{ProvenanceStoreV3, StoredRowsV3};
 use crate::{
     block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3, HybridBodyMeterV3},
+    checked_signatures_v3::CheckedSignaturesV3,
     errors::PulseError,
     header_v3::BlockHeaderV3,
     monetary_v3::{
@@ -226,7 +227,8 @@ impl<'a> Gd08LedgerV3<'a> {
         store: Arc<dyn ProvenanceStoreV3>,
     ) -> Result<(), PulseError> {
         let digest = self.provenance.digest();
-        self.provenance = SpendProvenanceV3::from_store(self.binding, store, &digest)?;
+        let checked = Arc::clone(self.provenance.checked());
+        self.provenance = SpendProvenanceV3::from_store(self.binding, store, &digest, checked)?;
         Ok(())
     }
 
@@ -250,7 +252,12 @@ impl<'a> Gd08LedgerV3<'a> {
         let ledger = Self {
             binding,
             cadence,
-            provenance: SpendProvenanceV3::from_store(binding, store, &rows.provenance)?,
+            provenance: SpendProvenanceV3::from_store(
+                binding,
+                store,
+                &rows.provenance,
+                Arc::default(),
+            )?,
             tree: rows.live.iter().collect(),
             live: UndoMap::new(
                 rows.live
@@ -266,6 +273,12 @@ impl<'a> Gd08LedgerV3<'a> {
         ledger.audit()?;
         ledger.require_state_root(tip)?;
         Ok(ledger)
+    }
+
+    /// Spends whose signatures this node verified before.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn checked(&self) -> &Arc<CheckedSignaturesV3> {
+        self.provenance.checked()
     }
 
     pub fn totals(&self) -> Gd08TotalsV3 {

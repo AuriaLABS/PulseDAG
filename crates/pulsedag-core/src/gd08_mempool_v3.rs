@@ -81,6 +81,7 @@ impl Gd08MempoolV3 {
         budget: &mut AttemptedAuthorizationBudgetV3,
     ) -> Result<DormantHybridMempoolAdmissionV3, DormantHybridMempoolRejectV3> {
         self.follow(state, ledger);
+        self.pool.share_checked(ledger.checked());
         let admission = self.pool.admit_wire(wire, state, ledger.live(), budget)?;
         self.admitted += 1;
         if let DormantHybridMempoolAdmissionV3::Admitted { txid, .. } = &admission {

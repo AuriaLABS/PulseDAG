@@ -1,4 +1,5 @@
 use crate::{
+    checked_signatures_v3::CheckedSignaturesV3,
     decode_hybrid_public_key_v1, decode_hybrid_signature_v1,
     errors::PulseError,
     hybrid_authorization::{verify_hybrid, HybridAuthSignature},
@@ -155,6 +156,20 @@ pub fn verify_transaction_authorization_v3(
     Ok(())
 }
 
+/// The same, but signatures that `checked` knows are not verified again.
+pub(crate) fn verify_transaction_authorization_once_v3(
+    tx: &Transaction,
+    binding: &ChainBindingV3,
+    checked: &CheckedSignaturesV3,
+) -> Result<(), PulseError> {
+    let key = CheckedSignaturesV3::key(&signing_message_v3(tx, binding)?, tx);
+    if !checked.contains(&key) {
+        verify_transaction_authorization_v3(tx, binding)?;
+        checked.remember(key);
+    }
+    Ok(())
+}
+
 /// Read-only, dormant spend candidate. The caller must supply an authenticated
 /// UTXO view containing only outputs eligible at the candidate's monetary score.
 /// This is not a state writer, maturity oracle, wire decoder or runtime entry.
@@ -163,6 +178,7 @@ pub fn validate_dormant_hybrid_utxo_spend_v3(
     tx: &Transaction,
     binding: &ChainBindingV3,
     eligible_utxos: &std::collections::BTreeMap<crate::types::OutPoint, crate::types::Utxo>,
+    checked: &CheckedSignaturesV3,
 ) -> Result<(), PulseError> {
     if tx.inputs.is_empty() || tx.outputs.is_empty() {
         return Err(authorization_error("empty spend inputs or outputs".into()));
@@ -200,7 +216,7 @@ pub fn validate_dormant_hybrid_utxo_spend_v3(
     if compute_txid_v3(tx, binding)? != tx.txid {
         return Err(authorization_error("stable txid mismatch".into()));
     }
-    verify_transaction_authorization_v3(tx, binding)
+    verify_transaction_authorization_once_v3(tx, binding, checked)
 }
 
 /// In-memory trial transition; not a durable writer or a consensus admission path.
@@ -226,7 +242,7 @@ pub fn apply_dormant_hybrid_utxo_spend_v3(
             .ok_or_else(|| authorization_error("missing input outpoint".into()))?;
         inputs.insert(outpoint.clone(), utxo.clone());
     }
-    validate_dormant_hybrid_utxo_spend_v3(tx, binding, &inputs)?;
+    validate_dormant_hybrid_utxo_spend_v3(tx, binding, &inputs, &CheckedSignaturesV3::default())?;
 
     let mut created = Vec::with_capacity(tx.outputs.len());
     for (index, output) in tx.outputs.iter().enumerate() {
@@ -849,37 +865,74 @@ mod tests {
                 },
             );
         }
-        validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &utxos).unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &utxos, &Default::default())
+            .unwrap();
 
         let mut wrong_owner = utxos.clone();
         wrong_owner
             .get_mut(&tx.inputs[0].previous_output)
             .unwrap()
             .address = tx.outputs[1].address.clone();
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &wrong_owner).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &tx,
+            &testnet(),
+            &wrong_owner,
+            &Default::default()
+        )
+        .is_err());
         let mut missing = utxos.clone();
         missing.remove(&tx.inputs[0].previous_output);
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &missing).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &tx,
+            &testnet(),
+            &missing,
+            &Default::default()
+        )
+        .is_err());
 
         let mut duplicate = tx.clone();
         duplicate.inputs[1] = duplicate.inputs[0].clone();
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&duplicate, &testnet(), &utxos).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &duplicate,
+            &testnet(),
+            &utxos,
+            &Default::default()
+        )
+        .is_err());
         let mut inflation = tx.clone();
         inflation.outputs[0].amount += 1;
         sign_input(&mut inflation, 0, &a, &testnet());
         sign_input(&mut inflation, 1, &b, &testnet());
         inflation.txid = compute_txid_v3(&inflation, &testnet()).unwrap();
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&inflation, &testnet(), &utxos).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &inflation,
+            &testnet(),
+            &utxos,
+            &Default::default()
+        )
+        .is_err());
         let mut overflow = utxos.clone();
         overflow
             .get_mut(&tx.inputs[0].previous_output)
             .unwrap()
             .amount = u64::MAX;
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&tx, &testnet(), &overflow).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &tx,
+            &testnet(),
+            &overflow,
+            &Default::default()
+        )
+        .is_err());
 
         let mut bad_signature = tx.clone();
         bad_signature.inputs[0].signature = tx.inputs[1].signature.clone();
-        assert!(validate_dormant_hybrid_utxo_spend_v3(&bad_signature, &testnet(), &utxos).is_err());
+        assert!(validate_dormant_hybrid_utxo_spend_v3(
+            &bad_signature,
+            &testnet(),
+            &utxos,
+            &Default::default()
+        )
+        .is_err());
         assert_eq!(utxos.len(), 2);
     }
 
@@ -1008,8 +1061,10 @@ mod tests {
         let eligible: BTreeSet<_> = initial.keys().cloned().collect();
         // Both independently signed candidates are valid against the same
         // prestate. Neither is invalid merely because it loses a conflict.
-        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &initial).unwrap();
-        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &initial).unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &initial, &Default::default())
+            .unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &initial, &Default::default())
+            .unwrap();
 
         // The ordering is supplied by the fixture, not derived from arrival
         // or a production DAG policy. Test each possible canonical winner.
@@ -1336,8 +1391,10 @@ mod tests {
             );
         }
         let opening_debug = format!("{opening:?}");
-        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &opening).unwrap();
-        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &opening).unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&first, &binding, &opening, &Default::default())
+            .unwrap();
+        validate_dormant_hybrid_utxo_spend_v3(&second, &binding, &opening, &Default::default())
+            .unwrap();
 
         // Replay each fixture-supplied branch order from the same opening view.
         // This does not derive DAG order, finality or a durable rollback.
