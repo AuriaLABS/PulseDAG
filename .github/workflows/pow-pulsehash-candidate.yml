@@ -48,6 +48,7 @@ on:
       - "crates/pulsedag-wallet/src/gd08_spend.rs"
       - "crates/pulsedag-wallet/src/bin/pulsedag-wallet-gd08.rs"
       - "crates/pulsedag-wallet/src/bin/pulsedag-wallet.rs"
+      - "scripts/gd08_delay.py"
       - "scripts/test_gd08_processes.py"
       - "crates/pulsedag-wallet/tests/gd08_wallet.rs"
       - "crates/pulsedag-wallet/src/lib.rs"
@@ -498,6 +499,7 @@ jobs:
           cargo build --locked -p pulsedagd --features pulsehash-study --bin pulsedagd
           cargo build --locked -p pulsedag-wallet --features pulsehash-study --bin pulsedag-wallet --bin pulsedag-wallet-gd08
           # The preceding process test built the real study miner.
+          python3 -I scripts/gd08_delay.py self-test
           python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
           grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
 
