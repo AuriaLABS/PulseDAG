@@ -1,6 +1,8 @@
 # Record of the native v3 consensus rules
 
-Status: candidate of 1 January 2027. No identity commits to it yet, and it approves no value.
+Status: candidate of 1 January 2027. On that day the protocol owner approved that the identity
+of the public testnet commits to this digest. No identity does so yet, and the approval does
+not cover the values, several of which are provisional.
 TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.
 
 Two nodes that apply different rules split. If their network identity does not name the
@@ -55,7 +57,6 @@ takes the formats from the independent oracles, and checks that the limits fit t
 
 ## Before an identity uses it
 
-1. Approve that the identity commits to this digest instead of a list of its own.
-2. Fix the provisional values after the delays between real machines are measured: K, direct
+1. Fix the provisional values after the delays between real machines are measured: K, direct
    parents, merge set, merge depth and the body limits.
-3. Remove `candidate` from the title, and derive chain ID and genesis from the final digest.
+2. Remove `candidate` from the title, and derive chain ID and genesis from the final digest.
