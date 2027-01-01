@@ -27,12 +27,52 @@ these requests first waited a round trip for the peer to agree on the protocol. 
 now goes out together with the protocol's name, which leaves 5 trips. The bytes on the wire
 are the same, so old and new nodes understand each other.
 
-Announcing a new block with its body would leave one trip. That changes the protocol and is
-not done.
+These numbers are from that version. A node now sends each new block at once (see below), and
+an empty one takes a single trip.
 
 With 99% of the blocks within these times, the usual GHOSTDAG estimate gives K = 7 at two
-blocks per second for 100 ms one way, and gave 12 before. K = 32 has room, but blocks full
-of spends and paths over several nodes have not been measured, and both take longer.
+blocks per second for 100 ms one way, and gave 12 before. These blocks are empty.
+
+### Nodes in a row
+
+Four nodes, each linked only with the next one, 50 ms one way. A node passes a block on once
+it has checked it, so every hop costs the same: 260, 516 and 782 ms for one, two and three.
+
+### Full blocks
+
+A block holds at most 128 signatures. With spends of one input that is 0.7 MB, and 1.4 MB as
+the JSON that travels. 256 signed spends per second fill two blocks per second. All links
+have 50 ms one way, and every node has a miner that yields the CPU to it. Until every node
+has the block, in ms, with K for the 99%:
+
+| | Before | 99% | K | Signatures once | 99% | K | Outlines too | 99% | K |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two nodes | 785 | 1,273 | 11 | 595 | 1,046 | 10 | 232 | 598 | 7 |
+| Two nodes, 50 Mbit/s | 1,775 | 3,047 | 21 | 1,184 | 2,500 | 18 | 779 | 1,473 | 12 |
+| Three in a row | 1,724 | 3,464 | 23 | 1,292 | 2,708 | 19 | 637 and 978 | 1,308 and 2,754 | 11 and 19 |
+| Three in a row, empty | 496 | 582 | 6 | | | | 102 | 112 | 3 |
+
+These are runs of a minute with 70 to 130 blocks, one each except where there are two values.
+They vary a lot, above all in the 99%.
+
+Two changes made the difference:
+
+1. **Signatures are checked once.** A node checked a spend when it arrived, in every mining
+   template that held it, in the accepted block, and each time a block changed its place in
+   the order. Now it remembers, by a digest of all that the check reads, which spends passed.
+   Ownership, conservation, identity and provenance are still checked each time. Over 72 s a
+   node needed 25 s of CPU time instead of 36.
+2. **New blocks travel as outlines.** A node sends a block that it has just accepted to its
+   peers without being asked, as the header, the reward claim and the witness identities of
+   the spends. The peer builds the body from spends that it knows and asks only for the
+   others. The identities cover the signatures, so it gets the same body, and checks it like
+   any other. Whole bodies are only used to catch up. This is version 2 of the study
+   protocol: nodes with version 1 and 2 refuse each other.
+
+**K = 32 has room on this machine, but this does not settle it.** Real links, more hops and
+more than three nodes with full blocks are not measured. What is left goes to the check of
+blocks, which one thread does while the history is locked, and to spends that arrive after
+the block that holds them.
 
 ## Repeat it here
 
@@ -41,6 +81,17 @@ python3 -I scripts/gd08_delay.py self-test
 python3 scripts/gd08_delay.py lab --home NEW_DIR --pin PIN --signed SIGNED \
   --reward ADDRESS --pulsedagd BIN --miner BIN --nodes 3 --seconds 75 --warmup 15 \
   --delay-ms 50 [--mbit 20] [--shift-ms 700]
+```
+
+`--chain` links each node only with the next one. For full blocks, a test first makes a
+history with many small coins and one signed spend of each. It takes about five minutes:
+
+```
+GD08_TEST_HOME=/absolute/NEW_DIR GD08_TEST_SPENDS=24576 cargo test -p pulsedag-rpc \
+  --features pulsehash-study --test gd08_loopback executable::prepare_delay_load \
+  -- --ignored --exact
+python3 scripts/gd08_delay.py lab ... --pin NEW_DIR/pin.json --signed NEW_DIR/signed.json \
+  --history NEW_DIR/history --spends NEW_DIR/spends.bin --spend-rate 256
 ```
 
 `--shift-ms` gives the nodes wrong clocks on purpose. Both programs need the feature

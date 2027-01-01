@@ -71,6 +71,11 @@ impl Gd08MempoolV3 {
         }
     }
 
+    /// Every held spend with its witness identity, pending or not.
+    pub fn held(&self) -> impl Iterator<Item = (&str, &Transaction)> {
+        self.pool.held()
+    }
+
     /// Verify and hold one canonical spend. `state` must identify `ledger`: the same
     /// number may never name two different states.
     pub fn admit(
@@ -81,6 +86,7 @@ impl Gd08MempoolV3 {
         budget: &mut AttemptedAuthorizationBudgetV3,
     ) -> Result<DormantHybridMempoolAdmissionV3, DormantHybridMempoolRejectV3> {
         self.follow(state, ledger);
+        self.pool.share_checked(ledger.checked());
         let admission = self.pool.admit_wire(wire, state, ledger.live(), budget)?;
         self.admitted += 1;
         if let DormantHybridMempoolAdmissionV3::Admitted { txid, .. } = &admission {

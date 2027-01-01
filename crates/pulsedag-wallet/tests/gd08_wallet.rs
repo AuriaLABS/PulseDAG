@@ -227,7 +227,7 @@ fn a_payment_needs_a_backup_and_is_valid_for_the_network() {
     tx.txid = compute_txid_v3(&tx, &binding).unwrap();
     let view = script.lock().unwrap().coins.clone().into_iter();
     let view = view.map(|coin| (coin.outpoint.clone(), coin)).collect();
-    let _ = authorize_spend_v3(&tx, &binding, &view).unwrap();
+    let _ = authorize_spend_v3(&tx, &binding, &view, &Default::default()).unwrap();
     assert_eq!(tx.txid, signed["txid"]);
     let spent: Vec<_> = tx
         .inputs

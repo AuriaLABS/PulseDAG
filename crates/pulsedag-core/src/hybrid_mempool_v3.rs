@@ -40,9 +40,13 @@
 //! In memory and dormant: no runtime, P2P or `ChainState` consumer. Only the
 //! feature-gated GD-08 mining study uses it, through `gd08_mempool_v3`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
+    checked_signatures_v3::CheckedSignaturesV3,
     spend_authorization_v3::{authorize_spend_v3, same_record},
     tx_v3::{compute_txid_v3, ChainBindingV3},
     tx_v3_bin::{decode_transaction_v3_bin, wtxid_from_wire_v3_bin, MAX_INPUTS_V3_BIN},
@@ -185,6 +189,7 @@ pub struct DormantHybridMempoolV3 {
     entries: BTreeMap<String, EntryV3>,
     spent_by: BTreeMap<OutPoint, String>,
     total_bytes: u64,
+    checked: Arc<CheckedSignaturesV3>,
 }
 
 impl DormantHybridMempoolV3 {
@@ -204,7 +209,14 @@ impl DormantHybridMempoolV3 {
             entries: BTreeMap::new(),
             spent_by: BTreeMap::new(),
             total_bytes: 0,
+            checked: Arc::default(),
         })
+    }
+
+    /// Use the memory of verified spends of the ledger whose view this pool follows.
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn share_checked(&mut self, checked: &Arc<CheckedSignaturesV3>) {
+        self.checked = Arc::clone(checked);
     }
 
     pub fn epoch(&self) -> u64 {
@@ -274,6 +286,12 @@ impl DormantHybridMempoolV3 {
         self.entries.get(txid).map(|entry| entry.wtxid.as_str())
     }
 
+    /// Held spends with their witness ids, in txid order.
+    pub fn held(&self) -> impl Iterator<Item = (&str, &Transaction)> {
+        let entries = self.entries.values();
+        entries.map(|entry| (entry.wtxid.as_str(), &entry.tx))
+    }
+
     /// Number of verified witness variants remembered for a txid (diagnostic).
     pub fn witness_variants(&self, txid: &str) -> usize {
         self.entries
@@ -338,7 +356,7 @@ impl DormantHybridMempoolV3 {
                 required: tx.inputs.len(),
             });
         }
-        let inputs = authorize_spend_v3(&tx, &self.binding, eligible_utxos)
+        let inputs = authorize_spend_v3(&tx, &self.binding, eligible_utxos, &self.checked)
             .map_err(|e| DormantHybridMempoolRejectV3::Invalid(e.to_string()))?
             .into_inputs();
 

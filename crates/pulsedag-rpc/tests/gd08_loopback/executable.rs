@@ -208,3 +208,100 @@ fn prepare_wallet_history() {
     assert_eq!(base.totals.issued, base.totals.reserved);
     fs::write(dir.join("tip.txt"), base.tip).unwrap();
 }
+
+/// A history with many small coins, and one signed spend of each, for the load of
+/// scripts/gd08_delay.py. Every spend is written as its length in four bytes, little
+/// endian, and its canonical bytes.
+#[test]
+#[ignore = "scripts/gd08_delay.py explains how to run it"]
+fn prepare_delay_load() {
+    use super::gd08_support::Owner;
+    use pulsedag_core::{tx_v3_bin::decode_transaction_v3_bin, types::Transaction, types::Utxo};
+
+    /// The most outputs of one spend.
+    const PARTS: u64 = 256;
+    /// Spends of that size that fit in one block.
+    const SPLITS: usize = 3;
+    let spends: u64 = std::env::var("GD08_TEST_SPENDS").unwrap().parse().unwrap();
+    let splits = spends.div_ceil(PARTS);
+    let dir = std::path::PathBuf::from(std::env::var_os("GD08_TEST_HOME").unwrap());
+    assert!(dir.is_absolute());
+    fs::create_dir(&dir).unwrap();
+    let fixture = documents(&dir);
+    let startup = authenticate(&fixture.pin);
+    let binding = startup.binding();
+    let journal = Gd08JournalV3::create(
+        &dir.join("history"),
+        &startup,
+        &fixture.profile,
+        &fixture.genesis,
+    )
+    .unwrap();
+    let owner = Owner::new(5);
+    let mut now = START;
+    let mut mine = |spends: &[Transaction]| {
+        now += STEP;
+        let (base, plan) = journal.mining_parents(now).unwrap();
+        let claim = owner.claim(plan.height, binding).unwrap();
+        let mut block = journal
+            .compose(&base, plan.parents, plan.timestamp_ns, claim, spends)
+            .unwrap();
+        assert_eq!(block.transactions.len(), 1 + spends.len());
+        let bits = block.header.difficulty;
+        let job = fixture.profile.prepare(&block.header, bits).unwrap();
+        block.header.nonce = (0..u64::MAX)
+            .find(|nonce| job.meets_target(*nonce))
+            .unwrap();
+        let proof = fixture.profile.evaluate_header(&block.header, bits);
+        block.hash = proof.unwrap().block_hash;
+        journal.accept(&block).unwrap();
+    };
+    let coins = |coinbase| -> Vec<Utxo> {
+        journal
+            .read_ledger(|_, ledger| {
+                let coins = ledger.live().values();
+                coins
+                    .filter(|coin| coin.coinbase == coinbase)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap()
+    };
+    for _ in 0..7_200 + splits {
+        mine(&[]);
+    }
+    let rewards = coins(true);
+    assert_eq!(rewards.len() as u64, splits);
+    for coins in rewards.chunks(SPLITS) {
+        let spends = coins.iter().map(|coin| {
+            let (txid, wire) = owner.split(coin, PARTS, 1_000, 1, binding);
+            let mut spend = decode_transaction_v3_bin(&wire).unwrap();
+            spend.txid = txid;
+            spend
+        });
+        mine(&spends.collect::<Vec<_>>());
+    }
+    let mut small = coins(false);
+    assert_eq!(small.len() as u64, splits * PARTS);
+    small.truncate(spends as usize);
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let signed: Vec<Vec<u8>> = std::thread::scope(|scope| {
+        let parts: Vec<_> = small
+            .chunks(small.len().div_ceil(threads))
+            .map(|part| {
+                let owner = &owner;
+                scope.spawn(move || {
+                    let mut bytes = Vec::new();
+                    for coin in part {
+                        let (_, wire) = owner.pay(coin, 1_000, 1, binding);
+                        bytes.extend((wire.len() as u32).to_le_bytes());
+                        bytes.extend(wire);
+                    }
+                    bytes
+                })
+            })
+            .collect();
+        parts.into_iter().map(|part| part.join().unwrap()).collect()
+    });
+    fs::write(dir.join("spends.bin"), signed.concat()).unwrap();
+}

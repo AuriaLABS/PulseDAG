@@ -79,7 +79,7 @@ jobs:
           cargo test --locked -p pulsedag-core --lib tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants -- --exact --format pretty | tee /tmp/hybrid-descendants.log
           grep -Fxq 'test tx_v3::tests::dormant_hybrid_conflict_replay_rejects_losing_descendants ... ok' /tmp/hybrid-descendants.log
           cargo test --locked -p pulsedag-core --lib spend_authorization_v3::tests:: | tee /tmp/spend-authority.log
-          grep -Fq 'test result: ok. 9 passed; 0 failed' /tmp/spend-authority.log
+          grep -Fq 'test result: ok. 10 passed; 0 failed' /tmp/spend-authority.log
           cargo test --locked -p pulsedag-core --lib gd08_ledger_v3::tests:: | tee /tmp/gd08-ledger.log
           grep -Fq 'test result: ok. 7 passed; 0 failed' /tmp/gd08-ledger.log
           cargo test --locked -p pulsedag-core --lib ghostdag_index_v3::tests:: | tee /tmp/ghostdag-index.log

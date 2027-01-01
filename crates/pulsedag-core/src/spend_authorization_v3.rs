@@ -31,6 +31,7 @@ use crate::{
         validate_dormant_native_hybrid_witness_envelope_v3, BlockEnvelopeV3,
         DormantNativeHybridBodyBudgetV3,
     },
+    checked_signatures_v3::CheckedSignaturesV3,
     errors::PulseError,
     reward_settlement_v3::validate_dormant_hybrid_non_genesis_reward_v3,
     tx_v3::{validate_dormant_hybrid_utxo_spend_v3, ChainBindingV3},
@@ -94,12 +95,15 @@ pub enum SpendApplicationV3 {
 ///
 /// `view` may hold more rows than the spend needs; only its inputs are read. Resource
 /// budgets must be charged before calling: a failure can cost full verification.
+///
+/// Signatures that `checked` knows are not verified again. Everything else is.
 pub fn authorize_spend_v3<'a>(
     tx: &'a Transaction,
     binding: &'a ChainBindingV3,
     view: &BTreeMap<OutPoint, Utxo>,
+    checked: &CheckedSignaturesV3,
 ) -> Result<AuthorizedSpendV3<'a>, PulseError> {
-    validate_dormant_hybrid_utxo_spend_v3(tx, binding, view)?;
+    validate_dormant_hybrid_utxo_spend_v3(tx, binding, view, checked)?;
     let inputs = tx
         .inputs
         .iter()
@@ -270,6 +274,8 @@ pub struct SpendProvenanceV3<'a> {
     unsettled: UndoMap<String, bool>,
     /// Commits to every change of a row so far.
     digest: [u8; 32],
+    /// Shared with every copy and with the pool of the node.
+    checked: Arc<CheckedSignaturesV3>,
 }
 
 /// What a part of an order changed in a provenance.
@@ -353,6 +359,7 @@ impl<'a> SpendProvenanceV3<'a> {
             occurrences: UndoMap::new(BTreeMap::new()),
             unsettled: UndoMap::new(BTreeMap::new()),
             digest: [0; 32],
+            checked: Arc::default(),
         })
     }
 
@@ -363,11 +370,18 @@ impl<'a> SpendProvenanceV3<'a> {
         binding: &'a ChainBindingV3,
         store: Arc<dyn ProvenanceStoreV3>,
         digest: &str,
+        checked: Arc<CheckedSignaturesV3>,
     ) -> Result<Self, PulseError> {
         let mut empty = Self::new(binding, BTreeMap::new())?;
+        empty.checked = checked;
         empty.store = Some(store);
         empty.digest = rows::parse_digest(digest)?;
         Ok(empty)
+    }
+
+    #[cfg(any(test, feature = "pulsehash-study"))]
+    pub(crate) fn checked(&self) -> &Arc<CheckedSignaturesV3> {
+        &self.checked
     }
 
     #[cfg(any(test, feature = "pulsehash-study"))]
@@ -584,8 +598,8 @@ impl<'a> SpendProvenanceV3<'a> {
         } else {
             None
         };
-        let mut authorized =
-            authorize_spend_v3(tx, self.binding, other_view.as_ref().unwrap_or(&known))?;
+        let view = other_view.as_ref().unwrap_or(&known);
+        let mut authorized = authorize_spend_v3(tx, self.binding, view, &self.checked)?;
         authorized.other_view = other_view.is_some();
         // The txid was recomputed above and commits to every output, so a repeated
         // occurrence can only describe the records that are already here.

@@ -9,6 +9,12 @@
 //! node and a live relay, and there are no orphans to hold. Cursors live as long as a
 //! connection.
 //!
+//! A node sends the outline of each new block to its peers at once: the block with its first
+//! transaction, and the identities of the others. The peer takes those from the spends that
+//! it knows, and asks for the rest. The identities cover the signatures, so the result is
+//! the body that the sender has, and it is validated like any other. An outline that comes
+//! too early or gets lost does no harm, because the order of acceptance still has the block.
+//!
 //! Pending spends are asked for in the same way, but their bodies come at once. An answer
 //! says how many blocks its sender had. The spends wait here until that many are
 //! accepted, because they may use coins of those blocks.
@@ -47,7 +53,10 @@ use libp2p::{
     tcp, yamux, StreamProtocol, Swarm, SwarmBuilder,
 };
 pub use libp2p::{identity::Keypair, multiaddr::Protocol, Multiaddr, PeerId};
-use pulsedag_core::{block_envelope_v3::BlockEnvelopeV3, types::BlockId};
+use pulsedag_core::{
+    block_envelope_v3::{BlockEnvelopeV3, DormantNativeHybridBodyBudgetV3},
+    types::{BlockId, Transaction},
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, Notify},
@@ -58,6 +67,15 @@ use tokio::{
 const PAGE: usize = 512;
 /// Bodies asked for at once. The answer may hold fewer.
 const BATCH: usize = 64;
+/// More new blocks than this at once are not sent but asked for.
+const PUSH: usize = 4;
+/// Outlines of one peer that wait for an earlier one.
+const MAX_PUSHED: usize = 8;
+/// Blocks that a peer is known to have, so that they are not sent back.
+const SEEN: usize = 64;
+/// In one outline. A valid block has fewer: each needs a signature check.
+const MAX_SPENDS: usize =
+    DormantNativeHybridBodyBudgetV3::PQ10_PROVISIONAL_T0_500MS.max_hybrid_authorizations;
 /// An answer stops growing here. It always holds at least one block of up to 2 MiB.
 const ANSWER_TARGET_BYTES: usize = 4 << 20;
 const MAX_ANSWER_BYTES: u64 = 8 << 20;
@@ -116,6 +134,14 @@ pub trait Gd08SyncHost: Send + Sync + 'static {
     fn missing(&self, ids: Vec<BlockId>) -> Result<Vec<BlockId>, String>;
     fn body(&self, id: &str) -> Result<Option<BlockEnvelopeV3>, String>;
     fn accept(&self, block: &BlockEnvelopeV3) -> Result<Gd08Verdict, String>;
+    /// Commits to every byte of a spend, with its signatures.
+    fn witness_id(&self, spend: &Transaction) -> Result<String, String>;
+    /// Spends of a peer that were not offered yet. Nothing was checked, but
+    /// [`Self::known_spends`] may find them: the identity commits to all of it.
+    fn note_spends(&self, wires: &[Vec<u8>]);
+    /// The spends with these identities that are at hand, by position. Any may be left out,
+    /// and a repeated one is given once at most.
+    fn known_spends(&self, ids: &[String]) -> Result<Vec<Option<Transaction>>, String>;
     /// Spends admitted so far, pending or not.
     fn admitted(&self) -> Result<u64, String>;
     /// Pending spends after admission `since`, oldest first and up to `max_bytes`, unless
@@ -152,8 +178,12 @@ impl Gd08Relay {
 enum Request {
     /// What the sender has accepted.
     News(Counts),
+    /// The sender has just accepted this block.
+    New(Outline),
     Since(u64),
     Blocks(Vec<BlockId>),
+    /// Spends of a block by their position in its outline, in rising order.
+    Parts(BlockId, Vec<usize>),
     Spends(u64),
 }
 
@@ -173,6 +203,7 @@ enum Answer {
         ids: Vec<BlockId>,
     },
     Blocks(Vec<BlockEnvelopeV3>),
+    Parts(Vec<Transaction>),
     Spends {
         /// Blocks accepted by the sender when these were valid.
         blocks: u64,
@@ -180,6 +211,21 @@ enum Answer {
         /// Lowercase hex of canonical spends.
         wires: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Outline {
+    /// With its first transaction only.
+    block: BlockEnvelopeV3,
+    /// Witness identities of the others.
+    spends: Vec<String>,
+}
+
+/// An outline and the spends that are found so far.
+struct Partial {
+    block: BlockEnvelopeV3,
+    spends: Vec<Option<Transaction>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -297,6 +343,16 @@ struct Link {
     /// Missing here, of the page that ends at `page_end`.
     page: VecDeque<BlockId>,
     page_end: u64,
+    /// The peer has blocks that it did not send. Until they are here, what it sends may lack
+    /// parents, so it is left out.
+    behind: bool,
+    pushed: VecDeque<Outline>,
+    /// A sent block that lacks spends.
+    pushed_partial: Option<Partial>,
+    /// What happens to the first sent block.
+    push: Step,
+    /// The newest blocks that the peer is known to have.
+    seen: VecDeque<BlockId>,
     step: Step,
     not_before: Instant,
     /// A block was left out for its depth. Its descendants then lack a parent here.
@@ -328,12 +384,26 @@ enum Done {
     Page(PeerId, u64, Vec<BlockId>),
     /// How many blocks of a batch are accepted here or left out, whether any was left out
     /// for its depth, and what stopped the rest.
-    Batch(PeerId, u64, usize, bool, Option<Gd08Verdict>),
+    Batch(PeerId, u64, Batch),
+    /// The same for a block that the peer sent.
+    Pushed(PeerId, u64, Batch),
+    /// How many blocks are accepted here, and the outlines of the newest ones.
+    Push(u64, Vec<Outline>),
+    /// Nothing to do.
+    Noted,
     /// The spends of a peer that are left because the host was busy.
     Offered(PeerId, u64, VecDeque<Vec<u8>>),
     /// What is accepted here.
     Count(Counts),
     Failed(String),
+}
+
+struct Batch {
+    done: usize,
+    diverged: bool,
+    stopped: Option<Gd08Verdict>,
+    /// The next block lacks spends.
+    partial: Option<Partial>,
 }
 
 pub struct Gd08Sync<H> {
@@ -342,8 +412,10 @@ pub struct Gd08Sync<H> {
     peers: BTreeMap<PeerId, Peer>,
     links: BTreeMap<PeerId, Link>,
     sessions: u64,
-    /// What is accepted here, as last read.
+    /// What is accepted here, without blocks whose outlines are not sent yet.
     ours: Counts,
+    /// Blocks accepted here, as last read.
+    accepted: Option<u64>,
     relay: Gd08Relay,
     sender: mpsc::UnboundedSender<Done>,
     done: mpsc::UnboundedReceiver<Done>,
@@ -360,7 +432,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
         address: Multiaddr,
         peers: BTreeMap<PeerId, Multiaddr>,
     ) -> Result<(Self, Multiaddr), String> {
-        let protocol = StreamProtocol::try_from_owned(format!("/pulsedag/gd08-study/{genesis}/1"))
+        let protocol = StreamProtocol::try_from_owned(format!("/pulsedag/gd08-study/{genesis}/2"))
             .map_err(message)?;
         let mut allowed = allow_block_list::Behaviour::<AllowedPeers>::default();
         for peer in peers.keys() {
@@ -429,6 +501,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             links: BTreeMap::new(),
             sessions: 0,
             ours: Counts::default(),
+            accepted: None,
             relay,
             sender,
             done,
@@ -537,6 +610,11 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                         link.step = Step::Idle;
                         link.not_before = Instant::now() + RETRY;
                     }
+                    if link.push == Step::Asked(request_id) {
+                        link.push = Step::Idle;
+                        link.pushed_partial = None;
+                        link.behind = true;
+                    }
                     if link.spends.step == Step::Asked(request_id) {
                         link.spends.step = Step::Idle;
                         link.spends.not_before = Instant::now() + RETRY;
@@ -569,14 +647,37 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             }
             return self.advance();
         }
+        if let Request::New(outline) = request {
+            let _ = self
+                .swarm
+                .behaviour_mut()
+                .exchange
+                .send_response(channel, Answer::Done);
+            if outline.spends.len() > MAX_SPENDS {
+                return self.refuse(peer, "malformed outline".into());
+            }
+            if let Some(link) = self.links.get_mut(&peer) {
+                link.saw(&outline.block.hash);
+                if link.pushed.len() == MAX_PUSHED {
+                    link.behind = true;
+                }
+                if link.behind {
+                    link.pushed.clear();
+                } else {
+                    link.pushed.push_back(outline);
+                }
+            }
+            return self.advance();
+        }
         self.work(move |host| {
             let answer = match request {
-                Request::News(_) => None,
+                Request::News(_) | Request::New(_) => None,
                 Request::Since(since) => {
                     let (accepted, ids) = host.accepted_since(since, PAGE)?;
                     Some(Answer::Page { accepted, ids })
                 }
                 Request::Blocks(ids) => bodies(host, &ids)?.map(Answer::Blocks),
+                Request::Parts(id, positions) => parts(host, &id, &positions)?.map(Answer::Parts),
                 Request::Spends(since) => {
                     // Hex takes two characters a byte. The block count is read last, so
                     // that it covers the state on which the spends are valid.
@@ -613,22 +714,41 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             else {
                 return self.refuse(peer, "answer does not match the request".into());
             };
-            let wires: Result<VecDeque<_>, _> = wires.iter().map(hex::decode).collect();
+            let wires: Result<Vec<_>, _> = wires.iter().map(hex::decode).collect();
             let Ok(held) = wires else {
                 return self.refuse(peer, "malformed spend".into());
             };
+            let noted = held.clone();
             let spends = &mut link.spends;
             spends.step = Step::Idle;
             if until <= spends.cursor {
                 // It has less than it said.
                 spends.theirs = spends.cursor;
             } else {
-                spends.held = held;
+                spends.held = held.into();
                 spends.until = until;
                 spends.blocks = blocks;
                 link.theirs = link.theirs.max(blocks);
             }
+            self.work(move |host| {
+                host.note_spends(&noted);
+                Ok(Done::Noted)
+            });
             return self.advance();
+        }
+        if link.push == Step::Asked(id) {
+            let (partial, diverged) = (link.pushed_partial.take(), link.diverged);
+            link.push = Step::Working;
+            match (answer, partial) {
+                (Answer::Parts(parts), Some(partial)) if partial.lacks().len() == parts.len() => {
+                    self.work(move |host| {
+                        let batch = accept(host, [partial.fill(parts)], diverged)?;
+                        Ok(Done::Pushed(peer, session, batch))
+                    });
+                }
+                _ => self.refuse(peer, "answer does not match the request".into()),
+            }
+            return;
         }
         if link.step != Step::Asked(id) {
             return;
@@ -653,20 +773,10 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     && blocks.iter().zip(&link.page).all(|(b, id)| b.hash == *id) =>
             {
                 link.step = Step::Working;
-                let mut diverged = link.diverged;
+                let diverged = link.diverged;
                 self.work(move |host| {
-                    for (index, block) in blocks.iter().enumerate() {
-                        match host.accept(block)? {
-                            Gd08Verdict::New | Gd08Verdict::Known => {}
-                            Gd08Verdict::BelowFinality => diverged = true,
-                            Gd08Verdict::MissingParent if diverged => {}
-                            other => {
-                                let stopped = Some(other);
-                                return Ok(Done::Batch(peer, session, index, diverged, stopped));
-                            }
-                        }
-                    }
-                    Ok(Done::Batch(peer, session, blocks.len(), diverged, None))
+                    let batch = accept(host, blocks.into_iter().map(Partial::from), diverged)?;
+                    Ok(Done::Batch(peer, session, batch))
                 });
             }
             _ => self.refuse(peer, "answer does not match the request".into()),
@@ -676,10 +786,47 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     fn finished(&mut self, done: Done) -> Result<(), String> {
         match done {
             Done::Failed(reason) => return Err(reason),
+            Done::Noted => {}
             Done::Count(accepted) => {
                 // Counts may arrive out of order.
-                self.ours.blocks = self.ours.blocks.max(accepted.blocks);
                 self.ours.spends = self.ours.spends.max(accepted.spends);
+                let (before, now) = (self.accepted, accepted.blocks);
+                self.accepted = self.accepted.max(Some(now));
+                match found(before, now) {
+                    Found::Nothing => {}
+                    Found::Many => self.ours.blocks = self.ours.blocks.max(now),
+                    Found::Few { since, count } => self.work(move |host| {
+                        let (_, ids) = host.accepted_since(since, count)?;
+                        Ok(Done::Push(now, outlines(host, &ids)?))
+                    }),
+                }
+            }
+            Done::Push(accepted, outlines) => {
+                self.ours.blocks = self.ours.blocks.max(accepted);
+                let exchange = &mut self.swarm.behaviour_mut().exchange;
+                for (peer, link) in &mut self.links {
+                    for outline in &outlines {
+                        if link.saw(&outline.block.hash) {
+                            exchange.send_request(peer, Request::New(outline.clone()));
+                        }
+                    }
+                }
+            }
+            Done::Pushed(peer, session, batch) => {
+                if batch.done > 0 {
+                    self.count();
+                }
+                let Some(link) = self.link(peer, session) else {
+                    return Ok(());
+                };
+                link.push = Step::Idle;
+                link.pushed_partial = batch.partial;
+                match batch.stopped {
+                    Some(Gd08Verdict::Invalid(reason)) => self.refuse(peer, reason),
+                    // The order of acceptance brings it again, after its parents.
+                    Some(_) => link.behind = true,
+                    None => {}
+                }
             }
             Done::Offered(peer, session, left) => {
                 self.count();
@@ -703,7 +850,13 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     link.step = Step::Idle;
                 }
             }
-            Done::Batch(peer, session, done, diverged, stopped) => {
+            Done::Batch(peer, session, batch) => {
+                let Batch {
+                    done,
+                    diverged,
+                    stopped,
+                    ..
+                } = batch;
                 if done > 0 {
                     self.count();
                 }
@@ -733,16 +886,34 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
     /// Send whatever each peer needs next.
     fn advance(&mut self) {
         let now = Instant::now();
-        let mut offers = Vec::new();
+        let (mut offers, mut pushed) = (Vec::new(), Vec::new());
         let exchange = &mut self.swarm.behaviour_mut().exchange;
         for (peer, link) in &mut self.links {
             if link.telling.is_none() && link.told != Some(self.ours) && link.not_before <= now {
                 link.told = Some(self.ours);
                 link.telling = Some(exchange.send_request(peer, Request::News(self.ours)));
             }
-            if link.step == Step::Idle && link.not_before <= now {
+            if link.push == Step::Idle {
+                if let Some((id, lacks)) = link
+                    .pushed_partial
+                    .as_ref()
+                    .map(|partial| (partial.block.hash.clone(), partial.lacks()))
+                {
+                    let request = Request::Parts(id, lacks);
+                    link.push = Step::Asked(exchange.send_request(peer, request));
+                } else if let Some(outline) = link.pushed.pop_front() {
+                    link.push = Step::Working;
+                    pushed.push((*peer, link.session, link.diverged, outline));
+                }
+            }
+            // What it sends comes faster than what it lists.
+            let waits = link.push != Step::Idle && !link.behind;
+            if link.step == Step::Idle && link.not_before <= now && !waits {
                 if link.page.is_empty() {
                     link.cursor = link.page_end;
+                    if link.cursor >= link.theirs {
+                        link.behind = false;
+                    }
                 }
                 let request = if !link.page.is_empty() {
                     let ids = link.page.iter().take(BATCH).cloned().collect();
@@ -770,6 +941,12 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 spends.step = Step::Working;
                 offers.push((*peer, link.session, std::mem::take(&mut spends.held)));
             }
+        }
+        for (peer, session, diverged, outline) in pushed {
+            self.work(move |host| {
+                let batch = accept(host, [outline.look_up(host)?], diverged)?;
+                Ok(Done::Pushed(peer, session, batch))
+            });
         }
         for (peer, session, mut wires) in offers {
             self.work(move |host| {
@@ -826,6 +1003,11 @@ impl Link {
             cursor: 0,
             page: VecDeque::new(),
             page_end: 0,
+            behind: true,
+            pushed: VecDeque::new(),
+            pushed_partial: None,
+            push: Step::Idle,
+            seen: VecDeque::new(),
             step: Step::Idle,
             not_before: Instant::now(),
             diverged: false,
@@ -841,6 +1023,114 @@ impl Link {
             told: None,
             telling: None,
         }
+    }
+
+    /// Remember that the peer has a block. Returns whether that is new.
+    fn saw(&mut self, id: &str) -> bool {
+        if self.seen.iter().any(|seen| seen == id) {
+            return false;
+        }
+        if self.seen.len() == SEEN {
+            self.seen.pop_front();
+        }
+        self.seen.push_back(id.to_owned());
+        true
+    }
+}
+
+impl Outline {
+    fn look_up(self, host: &impl Gd08SyncHost) -> Result<Partial, String> {
+        Ok(Partial {
+            spends: host.known_spends(&self.spends)?,
+            block: self.block,
+        })
+    }
+}
+
+impl From<BlockEnvelopeV3> for Partial {
+    /// Nothing is missing.
+    fn from(block: BlockEnvelopeV3) -> Self {
+        Self {
+            block,
+            spends: Vec::new(),
+        }
+    }
+}
+
+impl Partial {
+    /// Positions of the spends that are not found.
+    fn lacks(&self) -> Vec<usize> {
+        let missing = |(at, spend): (usize, &Option<Transaction>)| spend.is_none().then_some(at);
+        self.spends.iter().enumerate().filter_map(missing).collect()
+    }
+
+    /// `parts` are what it lacks, in the same order.
+    fn fill(mut self, parts: Vec<Transaction>) -> Self {
+        let empty = self.spends.iter_mut().filter(|spend| spend.is_none());
+        for (spend, part) in empty.zip(parts) {
+            *spend = Some(part);
+        }
+        self
+    }
+}
+
+/// Accept blocks in order, until one cannot be accepted or lacks spends.
+fn accept(
+    host: &impl Gd08SyncHost,
+    blocks: impl IntoIterator<Item = Partial>,
+    mut diverged: bool,
+) -> Result<Batch, String> {
+    let (mut done, mut stopped) = (0, None);
+    for mut partial in blocks {
+        if !partial.lacks().is_empty() {
+            return Ok(Batch {
+                done,
+                diverged,
+                stopped,
+                partial: Some(partial),
+            });
+        }
+        let spends = std::mem::take(&mut partial.spends).into_iter().flatten();
+        partial.block.transactions.extend(spends);
+        match host.accept(&partial.block)? {
+            Gd08Verdict::New | Gd08Verdict::Known => {}
+            Gd08Verdict::BelowFinality => diverged = true,
+            Gd08Verdict::MissingParent if diverged => {}
+            other => {
+                stopped = Some(other);
+                break;
+            }
+        }
+        done += 1;
+    }
+    Ok(Batch {
+        done,
+        diverged,
+        stopped,
+        partial: None,
+    })
+}
+
+/// What a new count of accepted blocks means.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// The blocks were counted before, and their outlines may still be on the way. The
+    /// peers must not hear of them first, or they ask for whole bodies.
+    Nothing,
+    /// Send outlines, and tell the count after them.
+    Few { since: u64, count: usize },
+    /// Old history, or too much at once. Only tell the count.
+    Many,
+}
+
+fn found(before: Option<u64>, now: u64) -> Found {
+    match before {
+        Some(since) if now <= since => Found::Nothing,
+        Some(since) if now - since <= PUSH as u64 => Found::Few {
+            since,
+            count: (now - since) as usize,
+        },
+        _ => Found::Many,
     }
 }
 
@@ -875,6 +1165,40 @@ fn bodies(
         }
     }
     Ok((!blocks.is_empty()).then_some(blocks))
+}
+
+fn outlines(host: &impl Gd08SyncHost, ids: &[BlockId]) -> Result<Vec<Outline>, String> {
+    let mut outlines = Vec::new();
+    for id in ids {
+        let mut block = host.body(id)?.ok_or("missing accepted body")?;
+        let rest = block
+            .transactions
+            .split_off(block.transactions.len().min(1));
+        let spends = rest.iter().map(|spend| host.witness_id(spend));
+        let spends = spends.collect::<Result<_, _>>()?;
+        outlines.push(Outline { block, spends });
+    }
+    Ok(outlines)
+}
+
+/// Some spends of a block. `None` if the block is unknown or has no such spends.
+fn parts(
+    host: &impl Gd08SyncHost,
+    id: &str,
+    positions: &[usize],
+) -> Result<Option<Vec<Transaction>>, String> {
+    let Some(block) = host.body(id)? else {
+        return Ok(None);
+    };
+    // Rising positions cannot repeat a spend and make the answer longer than the block.
+    if positions.is_empty() || !positions.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Ok(None);
+    }
+    let spends = block.transactions.get(1..).unwrap_or_default();
+    Ok(positions
+        .iter()
+        .map(|at| spends.get(*at).cloned())
+        .collect())
 }
 
 #[cfg(test)]

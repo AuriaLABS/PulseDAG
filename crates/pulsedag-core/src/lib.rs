@@ -9,6 +9,7 @@ pub mod block_envelope_v3;
 pub mod block_size;
 pub mod candidate_context_v3;
 pub mod channel_v1;
+pub mod checked_signatures_v3;
 pub mod colored_utxo_v1;
 pub mod consensus_metadata;
 #[cfg(any(test, feature = "pulsehash-study"))]

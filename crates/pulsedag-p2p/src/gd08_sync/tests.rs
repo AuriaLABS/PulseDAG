@@ -9,7 +9,13 @@ use std::{
     },
 };
 
-use pulsedag_core::header_v3::BlockHeaderV3;
+use pulsedag_core::{
+    encode_hybrid_public_key_v1, encode_hybrid_signature_v1,
+    header_v3::BlockHeaderV3,
+    pq_address_from_commitment_v1,
+    tx_v3::{compute_txid_v3, compute_wtxid_v3, ChainBindingV3},
+    types::{OutPoint, TxInput, TxOutput},
+};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -31,6 +37,8 @@ struct Toy {
     /// Has no signature checks left for the next spend.
     busy: AtomicBool,
     refused: AtomicBool,
+    /// Spends that it can put into outlines.
+    known: Mutex<Vec<Transaction>>,
     relay: Mutex<Option<Gd08Relay>>,
 }
 
@@ -115,6 +123,20 @@ impl Gd08SyncHost for Toy {
         Ok(Gd08Verdict::New)
     }
 
+    /// The real identity, if the spend has the real format.
+    fn witness_id(&self, spend: &Transaction) -> Result<String, String> {
+        Ok(compute_wtxid_v3(spend, &binding()).unwrap_or_else(|_| spend.txid.clone()))
+    }
+
+    fn known_spends(&self, ids: &[String]) -> Result<Vec<Option<Transaction>>, String> {
+        let known = self.known.lock().unwrap();
+        let is = |spend: &Transaction, id: &String| self.witness_id(spend).as_ref() == Ok(id);
+        let find = |id| known.iter().find(|spend| is(spend, id)).cloned();
+        Ok(ids.iter().map(find).collect())
+    }
+
+    fn note_spends(&self, _: &[Vec<u8>]) {}
+
     fn admitted(&self) -> Result<u64, String> {
         Ok(self.spends.lock().unwrap().len() as u64)
     }
@@ -169,6 +191,46 @@ fn block(name: &str, parents: &[&str], nonce: u64) -> BlockEnvelopeV3 {
             height: 0,
         },
         transactions: Vec::new(),
+    }
+}
+
+fn binding() -> ChainBindingV3 {
+    ChainBindingV3::new("gd08-sync-test", [7; 32]).unwrap()
+}
+
+/// A spend in the real format. `witness` changes its signature but not its stable ID.
+fn signed(nonce: u64, witness: u8) -> Transaction {
+    let mut spend = Transaction {
+        txid: String::new(),
+        version: 3,
+        inputs: vec![TxInput {
+            previous_output: OutPoint {
+                txid: "11".repeat(32),
+                index: 0,
+            },
+            public_key: encode_hybrid_public_key_v1(&[3; 32], &[4; 1952]).unwrap(),
+            signature: encode_hybrid_signature_v1(&[witness; 64], &[witness; 3309]).unwrap(),
+        }],
+        outputs: vec![TxOutput {
+            address: pq_address_from_commitment_v1(&[5; 32]),
+            amount: 1,
+        }],
+        fee: 1,
+        nonce,
+    };
+    spend.txid = compute_txid_v3(&spend, &binding()).unwrap();
+    spend
+}
+
+/// `nonce` tells copies of the same spend apart.
+fn spend(name: &str, nonce: u64) -> Transaction {
+    Transaction {
+        txid: name.into(),
+        version: 3,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        fee: 0,
+        nonce,
     }
 }
 
@@ -362,4 +424,120 @@ async fn blocks_below_finality_are_left_out_without_blaming_the_peer() {
     for node in [node_a, node_b, node_c] {
         node.stop().await;
     }
+}
+
+/// The receiver of an outline takes the spends that it knows from its own, asks for the
+/// others, and still validates the whole.
+#[tokio::test]
+async fn a_new_block_comes_as_an_outline() {
+    let [a, b] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 3);
+    let node_a = start(&a, 1, "g", &[(id(2), nowhere())]).await;
+    let node_b = start(&b, 2, "g", &[node_a.peer()]).await;
+    until("B has the history", || a.names() == b.names()).await;
+
+    let full = |name: &str, nonce, spends: &[&str]| {
+        let mut block = block(name, &["a2"], nonce);
+        block.transactions = spends.iter().map(|name| spend(name, 0)).collect();
+        a.blocks.lock().unwrap().push(block);
+        a.relay.lock().unwrap().as_ref().unwrap().changed();
+    };
+    let nonces = |name: &str| -> Vec<(String, u64)> {
+        let block = b.body(name).unwrap().unwrap();
+        let spends = block.transactions.into_iter();
+        spends.map(|spend| (spend.txid, spend.nonce)).collect()
+    };
+    // Its own copies have another nonce.
+    *b.known.lock().unwrap() = ["claim", "s1", "s3"].map(|name| spend(name, 9)).into();
+    full("some", VALID, &["claim", "s0", "s1", "s2", "s3"]);
+    full("all", VALID, &["claim", "s3", "s1"]);
+    full("none", VALID, &["claim", "s5"]);
+    full("empty", VALID, &["claim"]);
+    until("B has the blocks", || a.names() == b.names()).await;
+    let expected = |spends: &[(&str, u64)]| -> Vec<(String, u64)> {
+        let spends = spends.iter();
+        spends
+            .map(|(name, nonce)| (name.to_string(), *nonce))
+            .collect()
+    };
+    let some = [("claim", 0), ("s0", 0), ("s1", 9), ("s2", 0), ("s3", 9)];
+    assert_eq!(nonces("some"), expected(&some));
+    assert_eq!(
+        nonces("all"),
+        expected(&[("claim", 0), ("s3", 9), ("s1", 9)])
+    );
+    assert_eq!(nonces("none"), expected(&[("claim", 0), ("s5", 0)]));
+    assert_eq!(nonces("empty"), expected(&[("claim", 0)]));
+    assert_eq!(b.refusals(), 0);
+
+    full("bad", INVALID, &["claim", "s1", "s6"]);
+    until("B refuses A", || b.refusals() == 1).await;
+    assert!(!b.names().contains("bad"));
+    for node in [node_a, node_b] {
+        node.stop().await;
+    }
+}
+
+/// The same stable ID with another signature is another spend for an outline.
+#[tokio::test]
+async fn an_outline_gives_exactly_the_body_of_its_sender() {
+    let (ours, theirs) = (signed(1, 8), signed(1, 9));
+    assert_eq!(ours.txid, theirs.txid);
+    let id = |spend| compute_wtxid_v3(spend, &binding()).unwrap();
+    assert_ne!(id(&ours), id(&theirs));
+
+    let [a, b] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 1);
+    // B knows the first spend with another signature, the second one, and not the third.
+    *b.known.lock().unwrap() = vec![ours, signed(2, 9)];
+    let mut full = block("full", &["a0"], VALID);
+    full.transactions = vec![spend("claim", 0), theirs, signed(2, 9), signed(3, 9)];
+
+    let node_a = start(&a, 1, "g", &[(self::id(2), nowhere())]).await;
+    let node_b = start(&b, 2, "g", &[node_a.peer()]).await;
+    until("B has the history", || a.names() == b.names()).await;
+    a.blocks.lock().unwrap().push(full);
+    a.relay.lock().unwrap().as_ref().unwrap().changed();
+    until("B has the block", || a.names() == b.names()).await;
+    let body = |toy: &Toy| serde_json::to_vec(&toy.body("full").unwrap().unwrap()).unwrap();
+    assert_eq!(body(&a), body(&b));
+    assert_eq!(b.refusals(), 0);
+    for node in [node_a, node_b] {
+        node.stop().await;
+    }
+}
+
+#[test]
+fn a_block_is_announced_once_and_not_before_its_outline() {
+    let few = |since, count| Found::Few { since, count };
+    assert_eq!(found(None, 9), Found::Many);
+    assert_eq!(found(Some(9), 10), few(9, 1));
+    // Read again while the outline is made, or out of order.
+    assert_eq!(found(Some(10), 10), Found::Nothing);
+    assert_eq!(found(Some(10), 9), Found::Nothing);
+    assert_eq!(found(Some(10), 14), few(10, 4));
+    assert_eq!(found(Some(10), 15), Found::Many);
+}
+
+#[test]
+fn only_sensible_parts_are_served() {
+    let toy = Toy::default();
+    let mut full = block("full", &[], VALID);
+    full.transactions = ["claim", "s0", "s1"].map(|name| spend(name, 0)).into();
+    toy.blocks.lock().unwrap().push(full);
+    let served = |id, at: &[usize]| {
+        let parts = parts(&toy, id, at).unwrap()?;
+        Some(
+            parts
+                .into_iter()
+                .map(|spend| spend.txid)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(served("full", &[1]).unwrap(), ["s1"]);
+    assert_eq!(served("full", &[0, 1]).unwrap(), ["s0", "s1"]);
+    for bad in [&[][..], &[2], &[0, 0], &[1, 0]] {
+        assert_eq!(served("full", bad), None);
+    }
+    assert_eq!(served("other", &[0]), None);
 }
