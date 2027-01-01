@@ -116,7 +116,8 @@ while pulsedag-miner --gd08-study PIN SIGNED 127.0.0.1:21000 0 1; do :; done
 ```
 
 `pulsedagd --gd08-peer-id KEY_FILE` prints the ID that the other side needs. After an hour,
-collect the logs in one place:
+stop the miners, then the nodes a few seconds later, so that the last blocks still arrive.
+Collect the logs in one place:
 
 ```
 python3 scripts/gd08_delay.py report A=A.log B=B.log --warmup 60
@@ -126,6 +127,9 @@ The clocks do not have to agree. The script estimates their difference from bloc
 travel both ways, so all machines have to mine. It assumes that both ways are equally
 fast, and prints the largest error that this can cause. A clock that is corrected or drifts
 during the run spoils the result; keep NTP on. A node refuses blocks from more than 2 s ahead.
+
+Blocks that never reach some node count as slower than all others. If they are more than 1%,
+the report gives no K.
 
 The report also derives a delay from the history itself, from how much slower the longest
 chain grows than all blocks. It contains the time until the miners switch to new work, and
