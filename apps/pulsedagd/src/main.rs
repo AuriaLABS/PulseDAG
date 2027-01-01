@@ -2078,7 +2078,13 @@ fn usage() -> &'static str {
 }
 
 fn print_help_and_exit() {
-    println!("{}", usage());
+    #[cfg(feature = "pulsehash-only")]
+    {
+        println!("PulseHash-only candidate: historical runtime disabled; public network NO-GO");
+    }
+    if !cfg!(feature = "pulsehash-only") {
+        println!("{}", usage());
+    }
     #[cfg(feature = "pulsehash-study")]
     println!("{}\n{}", native_v3_identity_check::USAGE, gd08_node::USAGE);
     #[cfg(feature = "pulsehash-study")]
@@ -2143,6 +2149,12 @@ async fn main() -> Result<()> {
         arg == pulsehash_startup_check::FLAG || arg == pulsehash_startup_check::ROCKSDB_FLAG
     }) {
         return pulsehash_startup_check::run(&cli_args);
+    }
+
+    // Candidate binaries must not reach historical config, storage, snapshots,
+    // P2P or mining RPC. The authenticated loopback study above is unchanged.
+    if cfg!(feature = "pulsehash-only") {
+        anyhow::bail!("PulseHash-only candidate: historical daemon runtime disabled");
     }
 
     let startup_begin = std::time::Instant::now();

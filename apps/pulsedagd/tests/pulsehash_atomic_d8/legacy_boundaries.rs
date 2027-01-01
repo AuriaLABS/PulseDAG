@@ -232,4 +232,25 @@ fn only_pulsehash_work_passes_and_dedicated_d8_identities_never_do() {
         }
     }
     assert_eq!(results, [[false; 9]; 8]);
+
+    // Rebuild a canonical control at START for each reserved ID. Using the
+    // fixture's timestamp or the retired flat root could mask a PoW bypass
+    // behind an unrelated ancestry error.
+    for raw in [
+        include_str!("../../../../docs/fixtures/offline_genesis_1049.json"),
+        include_str!("../../../../docs/fixtures/offline_genesis_1049_tree.json"),
+        include_str!("../../../../docs/fixtures/offline_genesis_1049_rules.json"),
+        include_str!("../../../../docs/fixtures/offline_genesis_1049_depth.json"),
+        include_str!("../../../../docs/fixtures/offline_genesis_1049_blue.json"),
+    ] {
+        let fields: Value = serde_json::from_str(raw).unwrap();
+        let chain = fields["effective_id"].as_str().unwrap();
+        let root = dormant_native_genesis_envelope_v3_ns(chain, START)
+            .unwrap()
+            .hash;
+        for work in [Work::KHeavyHashOnly, Work::PulseHash] {
+            let checks = generic_checks(chain, &root, work, FORBIDDEN);
+            assert_eq!(checks, [false; 9], "offline identity {chain}");
+        }
+    }
 }

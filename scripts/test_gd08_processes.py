@@ -107,20 +107,36 @@ def exercise(root):
     vector = json.loads((ROOT / "docs/fixtures/pulsehash_v1_1_k32_settlement.json").read_text())
     # The independent vector has a different fee and DAG. Compare economic scores.
     supply = {edge["score"]: edge["issued"] for edge in vector["edges"]}
-    password = secrets.token_hex(24) + "\n"
-    recovery = password + WORDS + "\n"
-    store = str(root / "test.json")
-    run(root, "pulsedag-wallet", "restore", "--keystore", store,
-        "--network-profile", "gd08-study", "--chain-id", vector["chain"], stdin=recovery)
 
     def wallet(*args, **kwargs):
         raw = run(root, "pulsedag-wallet-gd08", *args, **kwargs)
         return None if raw is None else json.loads(raw)
 
-    verified = wallet("verify-backup", "--keystore", store, stdin=recovery)
-    check(verified["verified"] is True, "backup verification failed")
-    addresses = [wallet("address", "--keystore", store, "--index", str(i),
-                        stdin=password)["address"] for i in range(3)]
+    def restore(name, passphrase=""):
+        path = root / name
+        secret = secrets.token_hex(24) + "\n"
+        material = secret + WORDS + "\n" + passphrase + "\n"
+        run(root, "pulsedag-wallet", "restore", "--keystore", path,
+            "--network-profile", "gd08-study", "--chain-id", vector["chain"], stdin=material)
+        return path, secret, material
+
+    def receipt_path(path):
+        return path.with_name(path.name + ".backup-verified-hybrid-v2.json")
+
+    def verify_backup(path, material):
+        verified = wallet("verify-backup", "--keystore", path, stdin=material)
+        receipt = receipt_path(path)
+        check(verified["verified"] is True and Path(verified["receipt"]) == receipt,
+              "backup verification failed")
+        return receipt
+
+    def wallet_addresses(path, secret):
+        return [wallet("address", "--keystore", path, "--index", str(i),
+                       stdin=secret)["address"] for i in range(3)]
+
+    store, password, recovery = restore("test.json")
+    verify_backup(store, recovery)
+    addresses = wallet_addresses(store, password)
     check(len(set(addresses)) == 3, "repeated wallet address")
     home = root / "node"
     prepare(home, addresses[0], addresses[2])
@@ -221,14 +237,31 @@ def exercise(root):
         check(coins(0)["total"] == mature["balance"] == 366_296_897, "wrong first reward")
         saved, views, first = pay(0, 1, UNIT, "payment.json", 7202, 0)
 
+    # Same words and chain, but a different BIP-39 passphrase produces a valid
+    # receipt for a different identity. Only copy that public receipt.
+    other, _, other_material = restore("other.json", "gd08-other-identity")
+    foreign = verify_backup(other, other_material)
+    store, password, recovery = restore("restored.json")
+    check(wallet_addresses(store, password) == addresses, "restored wallet addresses differ")
+    misplaced = receipt_path(store)
+    with misplaced.open("xb") as target:
+        target.write(foreign.read_bytes())
+
     # Abrupt stop, new daemon, same disk state, no other node to refill it.
     with daemon(home, addresses[2]) as (get, url, pipe):
         check(get("/status") == saved, "state changed after restart")
         check([coins(i) for i in range(3)] == views, "coins changed after restart")
         send("payment.json", "422 ")
         check(get("/status") == saved, "replayed payment changed the node")
+        # The restored key has funds, but the wrong receipt must block signing.
+        sign(1, 0, UNIT // 2, "return.json", "receipt does not match unlocked wallet identity")
+        check(not (root / "return.json").exists(), "foreign receipt allowed a signed file")
+        check(get("/status") == saved, "rejected signature changed the node")
+        misplaced.unlink()
+        verify_backup(store, recovery)
         _, _, second = pay(1, 0, UNIT // 2, "return.json", 7203, FEE)
         check(first != second, "repeated payment id")
+        print("PASS GD08 wallet: restored addresses, foreign receipt rejected, return payment settled")
 
 
 if __name__ == "__main__":

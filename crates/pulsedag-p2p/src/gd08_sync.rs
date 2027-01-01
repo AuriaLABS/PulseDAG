@@ -31,6 +31,7 @@ use std::{
 use libp2p::{
     allow_block_list::{self, AllowedPeers},
     connection_limits::{self, ConnectionLimits},
+    core::upgrade::{NegotiationError, Version},
     futures::{
         io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
         StreamExt,
@@ -183,6 +184,19 @@ enum Answer {
 
 #[derive(Debug, Clone, Default)]
 struct Codec;
+
+/// The peer does not speak this protocol. A request goes out before the peer agrees, so this
+/// also shows as an error of reading or writing.
+fn other_network(error: &OutboundFailure) -> bool {
+    match error {
+        OutboundFailure::UnsupportedProtocols => true,
+        OutboundFailure::Io(error) => error
+            .get_ref()
+            .and_then(|error| error.downcast_ref())
+            .is_some_and(|error| matches!(error, NegotiationError::Failed)),
+        _ => false,
+    }
+}
 
 async fn read<T: DeserializeOwned>(
     io: &mut (impl AsyncRead + Unpin + Send),
@@ -380,7 +394,11 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             .with_behaviour(|_| behaviour)
             .map_err(message)?
             .with_swarm_config(|config| {
-                config.with_idle_connection_timeout(Duration::from_secs(u64::from(u32::MAX)))
+                config
+                    .with_idle_connection_timeout(Duration::from_secs(u64::from(u32::MAX)))
+                    // All nodes speak one protocol, so a request goes with its name instead of
+                    // waiting a round trip for the agreement on it.
+                    .with_substream_upgrade_protocol_override(Version::V1Lazy)
             })
             .build();
         swarm.listen_on(address).map_err(message)?;
@@ -502,7 +520,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 error,
                 ..
             } => match error {
-                OutboundFailure::UnsupportedProtocols => {
+                error if other_network(&error) => {
                     self.refuse(peer, "serves another network".into());
                 }
                 error => {

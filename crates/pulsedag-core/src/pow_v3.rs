@@ -29,13 +29,21 @@ pub const K32_SETTLEMENT_CHAIN: &str =
 // the bits that a header claims, so it must fail closed for these even when
 // the study feature is absent: their target comes from the D=8 rule only.
 // This list grants no authority to activate a chain.
-pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 4] = [
+pub(crate) const PULSEHASH_ONLY_STUDIES: [&str; 9] = [
     // K=3 zero-issuance writer and first maturity, respectively.
     "b060fc7c2ad4341a6e082c0a1255d4b262b277ab95e47326069b89f77a1e5c83",
     "f7ec60dd0e44806bedbbef2bea2e612894f615c99e26b33572b320a426cb0b97",
     // K=32 header boundary and signed settlement, respectively.
     "57189fcfe11bcbc263b69f27fb2841cbccf1dc5a0effb8565f5e3e8b2a4ac708",
     K32_SETTLEMENT_CHAIN,
+    // Offline genesis #1049: historical flat root, tree root, settlement
+    // rules, merge depth and blue-counting difficulty. Reserve even the
+    // retired identities so an obsolete pin cannot fall back to generic PoW.
+    "9d0044e72d56f94c58c7eb8ae337264f4587818cd4f344f7caa029b3540c6228",
+    "b3c116f0cc51d8887ce5707cafc62be11f914809d8d6ed2b7737a6d73b6f7ce4",
+    "c8469658b66bf8c7ee4255fb633c4f6b9bed0177d621d83b49a517216156b760",
+    "f6bb3363ba16ab47765cfa840b7c53623fd1bc36cc0b45f81d42a30d6f844597",
+    "849885ebcb7bff051d14a8814f0c9d4b0b7b55bb1be48f5453965e9229d96baf",
 ];
 
 /// A single chain-bound v3 PoW evaluation. Block hash (SHA-256 of the header)
@@ -327,11 +335,20 @@ mod tests {
             include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
             include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_d8.json"),
             include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
+            include_str!("../../../docs/fixtures/offline_genesis_1049.json"),
+            include_str!("../../../docs/fixtures/offline_genesis_1049_tree.json"),
+            include_str!("../../../docs/fixtures/offline_genesis_1049_rules.json"),
+            include_str!("../../../docs/fixtures/offline_genesis_1049_depth.json"),
+            include_str!("../../../docs/fixtures/offline_genesis_1049_blue.json"),
         ];
         assert_eq!(PULSEHASH_ONLY_STUDIES.len(), fixtures.len());
         for (index, (chain, raw)) in PULSEHASH_ONLY_STUDIES.into_iter().zip(fixtures).enumerate() {
             let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
-            assert_eq!(fixture["chain"], chain);
+            let id = fixture["chain"]
+                .as_str()
+                .or_else(|| fixture["effective_id"].as_str())
+                .unwrap();
+            assert_eq!(id, chain);
             assert!(!PULSEHASH_ONLY_STUDIES[..index].contains(&chain));
             let mut h = header(BASE_NS);
             let profile = pulsehash_cpu_study::CpuProfile::new(chain).unwrap();
