@@ -6,14 +6,13 @@ edition = "2021"
 [features]
 default = []
 # Study only: offline migration and the GD-08 study node's exchange.
-pulsehash-study = ["dep:hex", "pulsedag-core/pulsehash-study"]
+pulsehash-study = ["pulsedag-core/pulsehash-study"]
 
 [dependencies]
 pulsedag-core = { path = "../pulsedag-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
-hex = { version = "0.4", optional = true }
 libp2p = { version = "=0.57.1", default-features = false, features = ["tokio", "gossipsub", "identify", "kad", "macros", "tcp", "noise", "yamux", "ping", "request-response"] }
 
 [dev-dependencies]

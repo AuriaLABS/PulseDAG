@@ -49,7 +49,6 @@ fn since(
 ) -> Vec<(u64, String)> {
     let state = chain.index().len() as u64;
     pool.pending_since(state, chain.ledger().unwrap(), after, limit)
-        .unwrap()
         .into_iter()
         .map(|(admission, tx)| (admission, tx.txid))
         .collect()

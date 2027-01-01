@@ -184,8 +184,7 @@ impl<'a> Gd08WorkRpc<'a> {
         let mut pool = self.pool()?;
         let spends = self
             .journal
-            .read_ledger(|state, ledger| pool.pending_since(state, ledger, since, limit))?
-            .map_err(|error| Gd08WorkError::Unavailable(format!("{error:?}")))?;
+            .read_ledger(|state, ledger| pool.pending_since(state, ledger, since, limit))?;
         Ok((pool.admitted(), spends))
     }
 

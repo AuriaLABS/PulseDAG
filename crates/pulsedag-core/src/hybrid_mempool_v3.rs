@@ -286,6 +286,11 @@ impl DormantHybridMempoolV3 {
         self.entries.get(txid).map(|entry| entry.wtxid.as_str())
     }
 
+    /// The held spend with a stable txid.
+    pub(crate) fn spend(&self, txid: &str) -> Option<&Transaction> {
+        self.entries.get(txid).map(|entry| &entry.tx)
+    }
+
     /// Held spends with their witness ids, in txid order.
     pub fn held(&self) -> impl Iterator<Item = (&str, &Transaction)> {
         let entries = self.entries.values();
