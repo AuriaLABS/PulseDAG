@@ -1,7 +1,6 @@
-"""Fail-closed negative fixtures for external Kaspa PoW and patched public root.
+"""Fail-closed negative fixtures for recorded Kaspa PoW digests and the patched public root.
 
-The repo keeps original 480 upstream PoW comparisons and benchmark in an
-independently locked tool workspace. The public lock must not inherit the
+The repo keeps the 480 upstream PoW digests as a file. No lock may inherit the
 historical unmaintained/advisory-bearing Kaspa tree.
 """
 from __future__ import annotations
@@ -122,12 +121,9 @@ class PublicLockMigrationTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     gate.complete_public_lock_inventory()
 
-    def test_external_lock_preserves_pinned_kaspa_without_polluting_main(self) -> None:
-        locked = packages(ROOT / "tools/pow-upstream-reference/Cargo.lock")
-        self.assertTrue(gate.REQUIRED_KASPA <= locked)
-        self.assertIn(("js-sys", "0.3.77"), locked)
+    def test_no_lock_has_kaspa(self) -> None:
+        gate.require_no_kaspa_lock()
         self.assertIn(("js-sys", "0.3.85"), packages(ROOT / "Cargo.lock"))
-        self.assertNotIn(("js-sys", "0.3.77"), packages(ROOT / "Cargo.lock"))
 
     def test_exact_launch_root_compiler_rustix_proof_and_fail_closed(self) -> None:
         proof = compiled_patched()
@@ -151,67 +147,65 @@ class PublicLockMigrationTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             gate.require_patched_rustix_compiler_evidence(bad)
 
-    def test_external_oracle_provenance_and_live_pow_linkage_fail_closed(self) -> None:
+    def test_recorded_digests_and_live_pow_linkage_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             core = root / "crates/pulsedag-core"
             (core / "src").mkdir(parents=True)
-            (core / "Cargo.toml").write_text(
-                '[package]\nname = "pulsedag-core"\nversion = "3.0.0"\n',
-                encoding="utf-8",
-            )
-            (core / "src/pow.rs").write_text(
-                "// native_kheavyhash_digest NativeKHeavyHasher\n", encoding="utf-8",
-            )
-            (core / "src/lib.rs").write_text(
-                "mod pow_native_kheavyhash;\n", encoding="utf-8",
-            )
-            (core / "src/pow_native_kheavyhash.rs").write_text(
-                "// native implementation fixture\n", encoding="utf-8",
-            )
-            oracle = root / "tools/pow-upstream-reference"
-            oracle.mkdir(parents=True)
-            original_manifest = (ROOT / "tools/pow-upstream-reference/Cargo.toml").read_text(
-                encoding="utf-8"
-            )
-            original_lock = (ROOT / "tools/pow-upstream-reference/Cargo.lock").read_text(
-                encoding="utf-8"
-            )
-            (oracle / "Cargo.toml").write_text(original_manifest, encoding="utf-8")
-            (oracle / "Cargo.lock").write_text(original_lock, encoding="utf-8")
+            manifest = '[package]\nname = "pulsedag-core"\nversion = "3.0.0"\n'
+            linked = "// native_kheavyhash_digest NativeKHeavyHasher\n"
+            vectors = "docs/fixtures/kheavyhash_upstream_vectors.txt"
+            recorded = (ROOT / vectors).read_text(encoding="utf-8")
+            good = {
+                "crates/pulsedag-core/Cargo.toml": manifest,
+                "crates/pulsedag-core/src/pow.rs": linked,
+                "crates/pulsedag-core/src/lib.rs": "mod pow_native_kheavyhash;\n",
+                "crates/pulsedag-core/src/pow_native_kheavyhash.rs": "// fixture\n",
+                vectors: recorded,
+            }
+            (root / vectors).parent.mkdir(parents=True)
+            for name, text in good.items():
+                (root / name).write_text(text, encoding="utf-8")
             metadata = {"packages": []}
-            with patch.object(gate, "ROOT", root), patch.object(gate, "run"):
-                self.assertEqual(
-                    gate.validate_kaspa_parent_stack(metadata),
-                    "native_runtime_external_reference",
-                )
-                poisoned = original_manifest.replace(
-                    gate.EXPECTED_KASPA_REV, "0" * 40
-                )
-                (oracle / "Cargo.toml").write_text(poisoned, encoding="utf-8")
+            with patch.object(gate, "ROOT", root):
+                def accepted() -> None:
+                    self.assertEqual(
+                        gate.validate_kaspa_parent_stack(metadata),
+                        "native_runtime_recorded_reference",
+                    )
+
+                accepted()
+                # Other line endings are the same record.
+                (root / vectors).write_bytes(recorded.replace("\n", "\r\n").encode())
+                accepted()
+                (root / vectors).write_bytes(recorded.encode())
+                # An isolated workspace counts too.
+                lock = root / "fuzz/Cargo.lock"
+                lock.parent.mkdir()
+                lock.write_text('[[package]]\nname = "serde"\nversion = "1.0.0"\n', encoding="utf-8")
+                accepted()
+                lock.write_text('[[package]]\nname = "kaspa-pow"\nversion = "2.0.1"\n', encoding="utf-8")
                 with self.assertRaises(SystemExit):
                     gate.validate_kaspa_parent_stack(metadata)
-                (oracle / "Cargo.toml").write_text(original_manifest, encoding="utf-8")
-                source = core / "src/pow.rs"
-                source.write_text(
-                    "use kaspa_pow; // native_kheavyhash_digest NativeKHeavyHasher",
-                    encoding="utf-8",
-                )
+                lock.unlink()
+                for name, text in [
+                    (vectors, recorded.replace("0 0 28a2", "0 0 28a3")),
+                    (vectors, recorded.rsplit("\n", 2)[0] + "\n"),
+                    ("crates/pulsedag-core/src/pow.rs", "use kaspa_pow; " + linked),
+                    ("crates/pulsedag-core/src/pow.rs", "// not linked\n"),
+                    ("crates/pulsedag-core/src/lib.rs", "\n"),
+                    *[("crates/pulsedag-core/Cargo.toml",
+                       f'{manifest}[{table}]\nkaspa-pow = "2.0.1"\n')
+                      for table in ("dependencies", "dev-dependencies", "build-dependencies")],
+                ]:
+                    self.assertNotEqual(text, good[name])
+                    (root / name).write_text(text, encoding="utf-8")
+                    with self.subTest(changed=name, text=text[:80]), self.assertRaises(SystemExit):
+                        gate.validate_kaspa_parent_stack(metadata)
+                    (root / name).write_text(good[name], encoding="utf-8")
                 with self.assertRaises(SystemExit):
-                    gate.validate_kaspa_parent_stack(metadata)
-                source.write_text(
-                    "// native_kheavyhash_digest NativeKHeavyHasher", encoding="utf-8"
-                )
-                with self.assertRaises(SystemExit):
-                    gate.validate_kaspa_parent_stack({
-                        "packages": [{"name": "kaspa-pow"}]
-                    })
-                lock_file = oracle / "Cargo.lock"
-                lock_file.write_text(
-                    original_lock.replace('name = "kaspa-pow"\nversion = "2.0.1"',
-                                          'name = "kaspa-pow"\nversion = "2.0.0"'),
-                    encoding="utf-8",
-                )
+                    gate.validate_kaspa_parent_stack({"packages": [{"name": "kaspa-pow"}]})
+                (root / vectors).unlink()
                 with self.assertRaises(SystemExit):
                     gate.validate_kaspa_parent_stack(metadata)
 

@@ -14,10 +14,10 @@ use sha2::{Digest, Sha256};
 
 use crate::types::{OutPoint, StateRoot, Utxo};
 
-const KEY_DOMAIN: &[u8] = b"PulseDAG:state-tree:key:v1";
-const LEAF_DOMAIN: &[u8] = b"PulseDAG:state-tree:leaf:v1";
-const NODE_DOMAIN: &[u8] = b"PulseDAG:state-tree:node:v1";
-const ROOT_DOMAIN: &[u8] = b"PulseDAG:state-tree:root:v1";
+pub(crate) const KEY_DOMAIN: &[u8] = b"PulseDAG:state-tree:key:v1";
+pub(crate) const LEAF_DOMAIN: &[u8] = b"PulseDAG:state-tree:leaf:v1";
+pub(crate) const NODE_DOMAIN: &[u8] = b"PulseDAG:state-tree:node:v1";
+pub(crate) const ROOT_DOMAIN: &[u8] = b"PulseDAG:state-tree:root:v1";
 
 type Digest32 = [u8; 32];
 

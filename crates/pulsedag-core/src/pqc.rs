@@ -14,7 +14,7 @@ pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1_952;
 pub const ML_DSA_65_SIGNATURE_BYTES: usize = 3_309;
 
 /// Domain separation for post-quantum address commitments.
-const PQ_ADDRESS_DOMAIN_V1: &[u8] = b"PulseDAG:pq-address:v1";
+pub(crate) const PQ_ADDRESS_DOMAIN_V1: &[u8] = b"PulseDAG:pq-address:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HybridPublicKeyV1 {

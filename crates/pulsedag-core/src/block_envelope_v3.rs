@@ -20,6 +20,9 @@ use crate::{
     types::{compute_merkle_root, BlockId, Transaction},
 };
 
+pub(crate) const WITNESS_ROOT_V3_DOMAIN: &[u8] =
+    b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1";
+
 /// A candidate nanosecond block, with its chain identity authenticated by
 /// the v3 hash domain. No implicit conversion to or from `types::Block`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,7 +335,7 @@ pub fn inspect_dormant_native_hybrid_witness_root_v3(
     let count =
         u64::try_from(witness_ids.len()).map_err(|_| invalid("hybrid witness count overflow"))?;
     let mut hash = Sha256::new();
-    hash.update(b"PulseDAG:UNAPPROVED:native-hybrid-witness-root:v1");
+    hash.update(WITNESS_ROOT_V3_DOMAIN);
     hash.update(count.to_le_bytes());
     hash.update(inner.as_bytes());
     Ok(hex::encode(hash.finalize()))
