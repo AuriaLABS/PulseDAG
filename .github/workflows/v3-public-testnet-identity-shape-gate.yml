@@ -7,6 +7,11 @@ on:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/native_v3_consensus_rules.txt
+      - docs/CONSENSUS_RULES_RECORD_V3.md
+      - scripts/tests/test_native_v3_consensus_rules.py
+      - scripts/pq04_d9_signature_message_golden.py
+      - crates/pulsedag-core/src/consensus_rules_v3.rs
       - docs/fixtures/offline_genesis_1049.json
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
@@ -63,6 +68,11 @@ on:
       - scripts/v3_public_testnet_identity_shape_gate.py
       - scripts/tests/test_v3_public_testnet_identity_shape_gate.py
       - docs/PUBLIC_TESTNET_IDENTITY_CANDIDATE.md
+      - docs/fixtures/native_v3_consensus_rules.txt
+      - docs/CONSENSUS_RULES_RECORD_V3.md
+      - scripts/tests/test_native_v3_consensus_rules.py
+      - scripts/pq04_d9_signature_message_golden.py
+      - crates/pulsedag-core/src/consensus_rules_v3.rs
       - docs/fixtures/offline_genesis_1049.json
       - docs/fixtures/offline_genesis_1049_tree.json
       - docs/fixtures/offline_genesis_1049_rules.json
@@ -150,6 +160,7 @@ jobs:
           python3 -m unittest discover -v -s scripts/tests -p 'test_native_v3_checkpoint_external_anchor_trial.py'
           python3 -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
           python3 -O -m unittest discover -v -s scripts/tests -p 'test_v3_public_testnet_template_semantic_guard.py'
+          python3 -m unittest discover -v -s scripts/tests -p 'test_native_v3_consensus_rules.py'
           python3 scripts/validate_v1_0_0_public_hardening.py
       - name: Verify launch authority remains absent in the source and templates
         shell: bash
@@ -180,6 +191,13 @@ jobs:
             --test offline_genesis_1049 2>&1 | tee "$RUNNER_TEMP/offline-genesis.log"
           grep -Fq 'test offline_genesis_and_unsigned_d8_pin_match_python ... ok' "$RUNNER_TEMP/offline-genesis.log"
           grep -Fxq 'test authenticated::gd08_settles_only_the_d9_spend_bound_to_the_signed_rehearsal ... ok' "$RUNNER_TEMP/offline-genesis.log"
+      - name: Compare the rules in force with their record
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pulsedag-core --features pulsehash-study --lib \
+            consensus_rules_v3:: 2>&1 | tee "$RUNNER_TEMP/consensus-rules.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/consensus-rules.log"
       - name: Verify the GD-08 repetition and depth rules behind the offline identity
         shell: bash
         run: |

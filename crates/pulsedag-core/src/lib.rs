@@ -11,6 +11,8 @@ pub mod candidate_context_v3;
 pub mod channel_v1;
 pub mod colored_utxo_v1;
 pub mod consensus_metadata;
+#[cfg(any(test, feature = "pulsehash-study"))]
+pub mod consensus_rules_v3;
 pub mod consistency;
 #[allow(clippy::too_many_arguments)]
 pub mod contract_state_v1;

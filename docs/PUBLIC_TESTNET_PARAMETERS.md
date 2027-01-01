@@ -39,6 +39,7 @@ TESTNET NO-GO / MAINNET NO-GO / monetary mining OFF / contracts INACTIVE.
 ## Order
 
 1. Measured delays between real machines; then K, parents, merge set, depths and block budget.
-2. Canonical configuration that names every rule and value, in Rust and Python.
+2. Canonical configuration that names every rule and value, in Rust and Python. A candidate
+   exists: [CONSENSUS_RULES_RECORD_V3.md](CONSENSUS_RULES_RECORD_V3.md).
 3. Genesis, identity, signature.
 4. Launch evidence and the separate decision in #781.

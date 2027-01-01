@@ -30,7 +30,8 @@ pub const REWARD_FINALITY_BINDING_SCHEMA_VERSION_V3: u32 = 1;
 pub const REWARD_FINALITY_POLICY_VERSION_V3: &str =
     "pulsedag-reward-finality-v3.0.0-mature-prefix-v1";
 
-const REWARD_SETTLEMENT_OUTPOINT_DOMAIN_V3: &[u8] = b"PulseDAG:reward-settlement-outpoint:v3";
+pub(crate) const REWARD_SETTLEMENT_OUTPOINT_DOMAIN_V3: &[u8] =
+    b"PulseDAG:reward-settlement-outpoint:v3";
 const REWARD_FINALITY_PREFIX_DOMAIN_V3: &[u8] = b"PulseDAG:reward-finality-prefix:v3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

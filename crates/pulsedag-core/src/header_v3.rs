@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{errors::PulseError, protocol::BLOCK_HEADER_VERSION_V3, types::BlockId};
 
-const BLOCK_HEADER_V3_DOMAIN: &[u8] = b"PulseDAG:block-header:v3:nanoseconds";
+pub(crate) const BLOCK_HEADER_V3_DOMAIN: &[u8] = b"PulseDAG:block-header:v3:nanoseconds";
 // Bound header serialization *before* allocating/copying untrusted strings.
 const V3_MAX_CHAIN_ID_BYTES: usize = 128;
 const V3_HEX_HASH_BYTES: usize = 64;
