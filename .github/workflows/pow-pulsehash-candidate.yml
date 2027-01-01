@@ -317,7 +317,7 @@ jobs:
           grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored' "$log"
           # Separate processes. CI also invokes the ignored real-binary test below.
           cargo test --locked -p pulsedag-rpc --features pulsehash-study --test gd08_loopback 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 3 passed; 0 failed; 3 ignored' "$log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 4 ignored' "$log"
 
       - name: GD-08 real CPU miner with a signed local study pin
         run: |

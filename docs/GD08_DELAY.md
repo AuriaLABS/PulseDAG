@@ -31,8 +31,47 @@ Announcing a new block with its body would leave one trip. That changes the prot
 not done.
 
 With 99% of the blocks within these times, the usual GHOSTDAG estimate gives K = 7 at two
-blocks per second for 100 ms one way, and gave 12 before. K = 32 has room, but blocks full
-of spends and paths over several nodes have not been measured, and both take longer.
+blocks per second for 100 ms one way, and gave 12 before. These blocks are empty.
+
+### Nodes in a row
+
+Four nodes, each linked only with the next one, 50 ms one way. A node passes a block on once
+it has checked it, so every hop costs the same: 260, 516 and 782 ms for one, two and three.
+
+### Full blocks
+
+A block holds at most 128 signatures. With spends of one input that is 0.7 MB, and 1.4 MB as
+the JSON that travels. 256 signed spends per second fill two blocks per second. Two nodes,
+each also with a miner, on two CPU cores; median and 99th percentile in ms. The row for
+50 ms has five runs, the others one each, so expect a spread of a third:
+
+| One way | Empty | 99% | Full | 99% | K for the 99% |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 5 | 15 | 323 | 802 | 8 |
+| 50 | 279 | 395 | 919 to 1,446 | 1,751 to 2,746 | 14 to 19 |
+| 50, with 50 Mbit/s | | | 3,162 | 5,642 | 34 |
+
+**With full blocks the margin of K = 32 is no longer clear.** One hop over a fast link still
+fits, one over 50 Mbit/s does not, and real blocks need more than one hop. Three nodes in a
+row do not keep up on this machine: the median until all have a block is 9.8 s, and it grows
+during the run. Six processes share two cores there, so this says more about the cost of a
+block than about a real network.
+
+Two causes stand out:
+
+1. **Signatures are checked again and again.** A node checks a spend when it arrives, in
+   every mining template that holds it, in the accepted block, and each time a block changes
+   its place in the order. Most of this happens while the history is locked, so arriving
+   blocks wait. A throw-away build that remembered checked signatures took 703 to 771 ms
+   in three runs over 50 ms, about a third less, and 182 in place of 323 without a link
+   delay.
+2. **Whole bodies travel**, although the receiver has nearly all of their spends already. A
+   body of 1.4 MB needs several more round trips until the stream's window has grown, and
+   0.23 s at 50 Mbit/s for each peer. Sending the IDs of the spends, and only the missing
+   ones in full, would take a few KB.
+
+Neither change is made here. The block budget and K should not be fixed before they
+are made and measured, also on real machines with more cores.
 
 ## Repeat it here
 
@@ -41,6 +80,17 @@ python3 -I scripts/gd08_delay.py self-test
 python3 scripts/gd08_delay.py lab --home NEW_DIR --pin PIN --signed SIGNED \
   --reward ADDRESS --pulsedagd BIN --miner BIN --nodes 3 --seconds 75 --warmup 15 \
   --delay-ms 50 [--mbit 20] [--shift-ms 700]
+```
+
+`--chain` links each node only with the next one. For full blocks, a test first makes a
+history with many small coins and one signed spend of each. It takes about five minutes:
+
+```
+GD08_TEST_HOME=/absolute/NEW_DIR GD08_TEST_SPENDS=24576 cargo test -p pulsedag-rpc \
+  --features pulsehash-study --test gd08_loopback executable::prepare_delay_load \
+  -- --ignored --exact
+python3 scripts/gd08_delay.py lab ... --pin NEW_DIR/pin.json --signed NEW_DIR/signed.json \
+  --history NEW_DIR/history --spends NEW_DIR/spends.bin --spend-rate 256
 ```
 
 `--shift-ms` gives the nodes wrong clocks on purpose. Both programs need the feature
