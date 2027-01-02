@@ -287,6 +287,7 @@ impl DormantHybridMempoolV3 {
     }
 
     /// The held spend with a stable txid.
+    #[cfg(any(test, feature = "pulsehash-study"))]
     pub(crate) fn spend(&self, txid: &str) -> Option<&Transaction> {
         self.entries.get(txid).map(|entry| &entry.tx)
     }
