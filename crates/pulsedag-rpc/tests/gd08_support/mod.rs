@@ -126,6 +126,24 @@ impl Owner {
         nonce: u64,
         binding: &ChainBindingV3,
     ) -> (String, Vec<u8>) {
+        self.split(coin, 1, fee, nonce, binding)
+    }
+
+    /// The same, into `parts` equal coins. The fee is a little higher if they do not
+    /// divide the amount.
+    pub fn split(
+        &self,
+        coin: &Utxo,
+        parts: u64,
+        fee: u64,
+        nonce: u64,
+        binding: &ChainBindingV3,
+    ) -> (String, Vec<u8>) {
+        let amount = (coin.amount - fee) / parts;
+        let output = TxOutput {
+            address: self.address.clone(),
+            amount,
+        };
         let mut tx = Transaction {
             txid: String::new(),
             version: TRANSACTION_VERSION_V3,
@@ -134,11 +152,8 @@ impl Owner {
                 public_key: self.public_key.clone(),
                 signature: String::new(),
             }],
-            outputs: vec![TxOutput {
-                address: self.address.clone(),
-                amount: coin.amount - fee,
-            }],
-            fee,
+            outputs: vec![output; parts as usize],
+            fee: coin.amount - amount * parts,
             nonce,
         };
         let message = signing_message_v3(&tx, binding).unwrap();

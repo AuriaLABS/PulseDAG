@@ -334,7 +334,7 @@ fn stage_linear_spends(
     }
     for tx in spends {
         // A linear child spends the live eligible set, never mere provenance.
-        let spend = authorize_spend_v3(tx, binding, live)?;
+        let spend = authorize_spend_v3(tx, binding, live, &Default::default())?;
         if spend.apply(live, block.header.height)? == SpendApplicationV3::UnavailableInput {
             return Err(reject("first maturity spend input is not live"));
         }

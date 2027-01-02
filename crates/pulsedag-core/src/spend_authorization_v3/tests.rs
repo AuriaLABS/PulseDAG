@@ -198,7 +198,9 @@ fn both_components_over_the_local_message_are_required() {
     let funding = coin(1, &alice, 100);
     let live = view(&[&funding]);
     let good = spend(&funding, &alice, 1);
-    let proof = authorize_spend_v3(&good, &local, &live).unwrap();
+    // Shared by all: knowing the good spend must not help any other.
+    let checked = CheckedSignaturesV3::default();
+    let proof = authorize_spend_v3(&good, &local, &live, &checked).unwrap();
     assert_eq!(proof.transaction().txid, good.txid);
     assert_eq!(proof.binding(), &local);
     assert!(same_record(&proof.inputs()[0], &funding));
@@ -207,7 +209,7 @@ fn both_components_over_the_local_message_are_required() {
         let bad = tamper(&good, ed25519);
         assert_eq!(compute_txid_v3(&bad, &local).unwrap(), good.txid);
         rejected(
-            authorize_spend_v3(&bad, &local, &live),
+            authorize_spend_v3(&bad, &local, &live, &checked),
             "hybrid signature does not verify",
         );
     }
@@ -216,18 +218,66 @@ fn both_components_over_the_local_message_are_required() {
     for foreign in [&foreign_chain, &foreign_genesis] {
         let replayed = spend_for(&funding, &alice, 1, &local, foreign);
         rejected(
-            authorize_spend_v3(&replayed, &local, &live),
+            authorize_spend_v3(&replayed, &local, &live, &checked),
             "hybrid signature does not verify",
         );
         // The untouched foreign transaction fails on its identity already.
         let native = spend_for(&funding, &alice, 1, foreign, foreign);
         rejected(
-            authorize_spend_v3(&native, &local, &live),
+            authorize_spend_v3(&native, &local, &live, &checked),
             "stable txid mismatch",
         );
     }
     let thief = spend(&funding, &key(0x42), 1);
-    assert!(authorize_spend_v3(&thief, &local, &live).is_err());
+    assert!(authorize_spend_v3(&thief, &local, &live, &checked).is_err());
+}
+
+/// A verified spend skips nothing but its signatures.
+#[test]
+fn a_known_spend_still_needs_its_state() {
+    let (alice, local) = (key(0x21), binding());
+    let funding = coin(1, &alice, 100);
+    let live = view(&[&funding]);
+    let good = spend(&funding, &alice, 1);
+    let checked = CheckedSignaturesV3::default();
+    let _ = authorize_spend_v3(&good, &local, &live, &checked).unwrap();
+    let digest = |tx| CheckedSignaturesV3::key(&signing_message_v3(tx, &local).unwrap(), tx);
+    assert!(checked.contains(&digest(&good)));
+    let refused = |tx: &Transaction, live: &View| {
+        assert!(authorize_spend_v3(tx, &local, live, &checked).is_err());
+    };
+
+    refused(&good, &View::new());
+    let (mut poorer, mut stolen) = (funding.clone(), funding.clone());
+    poorer.amount -= 1;
+    stolen.address = key(0x42).address;
+    refused(&good, &view(&[&poorer]));
+    refused(&good, &view(&[&stolen]));
+    let mut renamed = good.clone();
+    renamed.txid = "00".repeat(32);
+    refused(&renamed, &live);
+
+    // The witness of a known spend does not carry over to another message. Each of these
+    // has its right identity, so only the signatures are wrong.
+    let mut other = good.clone();
+    other.nonce += 1;
+    other.txid = compute_txid_v3(&other, &local).unwrap();
+    refused(&other, &live);
+    for foreign in [
+        ChainBindingV3::new("pulsedag-testnet-v4", [0xab; 32]).unwrap(),
+        ChainBindingV3::new(CHAIN, [0xac; 32]).unwrap(),
+    ] {
+        let mut moved = good.clone();
+        moved.txid = compute_txid_v3(&moved, &foreign).unwrap();
+        assert!(authorize_spend_v3(&moved, &foreign, &live, &checked).is_err());
+    }
+
+    // A failure is not remembered, and the memory is really used.
+    let bad = tamper(&good, true);
+    refused(&bad, &live);
+    assert!(!checked.contains(&digest(&bad)));
+    checked.remember(digest(&bad));
+    let _ = authorize_spend_v3(&bad, &local, &live, &checked).unwrap();
 }
 
 /// A spend the classical v2 validator accepts has no route to a v3 proof, whether it
@@ -266,10 +316,10 @@ fn a_valid_classical_spend_never_obtains_a_proof() {
     crate::validation_v2::validate_transaction_v2(&tx, &classical, CHAIN).unwrap();
 
     let live = view(&[&funding]);
-    assert!(authorize_spend_v3(&tx, &local, &live).is_err());
+    assert!(authorize_spend_v3(&tx, &local, &live, &Default::default()).is_err());
     let mut relabelled = tx.clone();
     relabelled.version = TRANSACTION_VERSION_V3;
-    assert!(authorize_spend_v3(&relabelled, &local, &live).is_err());
+    assert!(authorize_spend_v3(&relabelled, &local, &live, &Default::default()).is_err());
 }
 
 #[test]
@@ -278,7 +328,7 @@ fn apply_is_atomic_and_bound_to_the_authorized_records() {
     let funding = coin(1, &alice, 100);
     let opening = view(&[&funding]);
     let tx = spend(&funding, &alice, 1);
-    let proof = authorize_spend_v3(&tx, &local, &opening).unwrap();
+    let proof = authorize_spend_v3(&tx, &local, &opening, &Default::default()).unwrap();
 
     // The same outpoint with any changed field is not the authorized record.
     for change in 0..3 {
@@ -412,7 +462,7 @@ fn a_sealed_body_binds_its_exact_witness_and_its_claim() {
         compute_wtxid_v3(&tx, &local).unwrap()
     );
     let opening = view(&[&funding]);
-    let _ = authorize_spend_v3(&variant, &local, &opening).unwrap();
+    let _ = authorize_spend_v3(&variant, &local, &opening, &Default::default()).unwrap();
     sealed.transactions[1] = variant;
     let mut provenance = SpendProvenanceV3::new(&local, opening).unwrap();
     rejected(

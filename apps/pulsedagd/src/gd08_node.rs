@@ -90,6 +90,8 @@ struct Host {
     /// Present if this node has peers.
     relay: Option<Gd08Relay>,
     peer_spends: Mutex<SpendWindow>,
+    settled: Mutex<peers::Settled>,
+    noted: Mutex<peers::Noted>,
     connected: Mutex<BTreeSet<PeerId>>,
 }
 
@@ -242,6 +244,8 @@ pub async fn run(args: &[String]) -> Result<()> {
         rpc: rpc.clone(),
         relay: network.is_some().then(|| relay.clone()),
         peer_spends: Mutex::default(),
+        settled: Mutex::default(),
+        noted: Mutex::default(),
         connected: Mutex::default(),
     });
     let sync = match network {

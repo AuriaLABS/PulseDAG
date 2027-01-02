@@ -13,13 +13,16 @@ Standard library only. See docs/GD08_DELAY.md.
 """
 import argparse
 import asyncio
+import http.client
 import json
 import math
 import re
+import shutil
 import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -48,13 +51,15 @@ def record(out, command, shift_ns=0):
 
 class Record:
     def __init__(self, lines):
-        self.mined, self.heard, self.height, self.since = {}, {}, {}, 0
+        self.mined, self.heard, self.height, self.spends, self.since = {}, {}, {}, {}, 0
         for line in lines:
             line = line.rstrip("\n")
             for pattern, into in ((MINED, self.mined), (HEARD, self.heard)):
                 if found := pattern.match(line):
                     into.setdefault(found[2], int(found[1]))
                     self.height[found[2]] = int(found[3])
+                    # Without the reward claim.
+                    self.spends[found[2]] = int(found[4]) - 1
             if found := LINK.match(line):
                 # What came before belongs to catching up, not to relay.
                 self.since = int(found[1])
@@ -135,15 +140,17 @@ def analyze(records, warmup_s=0, target=2.0):
     lost = len(mined) - len(everywhere)
 
     # The history itself also tells the delay: it slows down the longest chain.
-    found = sorted((at, records[miner].height[block]) for block, (miner, at) in mined.items())
+    found = sorted((at, records[miner].height[block], records[miner].spends[block])
+                   for block, (miner, at) in mined.items())
     shape = None
     if len(found) > 1:
         seconds = (found[-1][0] - found[0][0]) / 1e9
         blocks = (len(found) - 1) / seconds
-        heights = [height for _, height in found]
+        heights = [height for _, height, _ in found]
         chain = (max(heights) - heights[0]) / seconds
         effective = max(0.0, 1 / chain - 1 / blocks) if chain > 0 else None
-        shape = dict(seconds=seconds, blocks=blocks, chain=chain, effective_ms=effective and effective * 1000)
+        shape = dict(seconds=seconds, blocks=blocks, chain=chain, effective_ms=effective and effective * 1000,
+                     spends=statistics.mean(spends for _, _, spends in found))
 
     def summary(values):
         return dict(count=len(values), median=statistics.median(values) / MS,
@@ -182,7 +189,7 @@ def show(result):
         print(f"{result['lost']} blocks did not reach every node before the end")
     if shape := result["history"]:
         print(f"\n{shape['blocks']:.2f} blocks per second over {shape['seconds']:.0f} s,"
-              f" longest chain {shape['chain']:.2f}")
+              f" longest chain {shape['chain']:.2f}, {shape['spends']:.0f} spends in a block")
         if shape["effective_ms"] is not None:
             print(f"delay that the history shows, with the time until miners switch:"
                   f" {shape['effective_ms']:.0f} ms")
@@ -237,8 +244,34 @@ class Links:
         writer.close()
 
 
+def offer(port, wires, rate, stop, counts):
+    """Send spends to one node at an even pace, like a wallet would."""
+    node, start = http.client.HTTPConnection("127.0.0.1", port, timeout=60), time.monotonic()
+    for number, wire in enumerate(wires):
+        if stop.wait(max(0, start + number / rate - time.monotonic())):
+            return
+        for _ in range(10):
+            node.request("POST", "/spends", wire, {"Content-Type": "application/octet-stream"})
+            answer = node.getresponse()
+            answer.read()
+            # Full, or no signature checks left in this second.
+            if answer.status not in (429, 503) or stop.wait(0.2):
+                break
+        counts[answer.status] = counts.get(answer.status, 0) + 1
+
+
+def signed_spends(path):
+    """Each one comes after its length. See `prepare_delay_load` in the tests."""
+    data, at, wires = Path(path).read_bytes(), 0, []
+    while at < len(data):
+        end = at + 4 + int.from_bytes(data[at:at + 4], "little")
+        wires.append(data[at + 4:end])
+        at = end
+    return wires
+
+
 async def lab(args):
-    """Every node mines and is linked with every other one."""
+    """Every node mines. All are linked with each other, or each one with the next."""
     home = Path(args.home)
     home.mkdir()
     pin, signed = Path(args.pin).resolve(), Path(args.signed).resolve()
@@ -252,12 +285,15 @@ async def lab(args):
     p2p = {name: args.port + 100 + i for i, name in enumerate(names)}
     links = Links(args.delay_ms / 1000, args.mbit)
     servers, nodes, miners, stopping = [], [], [], False
+    wallets, done, counts = [], threading.Event(), {}
 
     async def mine(name):
         # The study miner ends after each block.
         while not stopping:
+            # The nodes go first when there are fewer cores than programs. Difficulty follows
+            # whatever is left.
             miner = await asyncio.create_subprocess_exec(
-                args.miner, "--gd08-study", pin, signed, f"127.0.0.1:{api[name]}", "0", "1",
+                "nice", "-n", "19", args.miner, "--gd08-study", pin, signed, f"127.0.0.1:{api[name]}", "0", "1",
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             miners.append(miner)
             code = await miner.wait()
@@ -275,8 +311,10 @@ async def lab(args):
     try:
         for i, name in enumerate(names):
             peers = []
-            for other in names:
-                if other != name:
+            if args.history:
+                shutil.copytree(args.history, home / name)
+            for j, other in enumerate(names):
+                if other != name and (not args.chain or abs(i - j) == 1):
                     server, port = await links.open(p2p[other])
                     servers.append(server)
                     peers.append(f"{ids[other]}@127.0.0.1:{port}")
@@ -294,17 +332,35 @@ async def lab(args):
                 await asyncio.sleep(0.1)
             else:
                 raise SystemExit(f"{name} did not start, see {home}")
+        # They compare their histories first. That takes some round trips.
+        await asyncio.sleep(args.settle)
         mining = [asyncio.create_task(mine(name)) for name in names]
+        if args.spends:
+            wires = signed_spends(args.spends)
+            needed = int(args.spend_rate * args.seconds)
+            if len(wires) < needed:
+                print(f"warning: {len(wires)} spends, but {needed} wanted", file=sys.stderr)
+            for i, name in enumerate(names):
+                wallets.append(threading.Thread(target=offer, daemon=True, args=(
+                    api[name], wires[i::len(names)], args.spend_rate / len(names), done, counts)))
+                wallets[-1].start()
         await asyncio.sleep(args.seconds)
+        done.set()
         stopping = True
         await asyncio.gather(*mining)
         # Let the last blocks arrive.
-        await asyncio.sleep(2 + 10 * args.delay_ms / 1000)
+        hops = len(names) - 1 if args.chain else 1
+        await asyncio.sleep(2 + 10 * hops * args.delay_ms / 1000)
         states = [await asyncio.to_thread(status, name) for name in names]
-        if len({json.dumps(state, sort_keys=True) for state in states}) != 1:
+        # Spends that wait for a block may differ.
+        for state in states:
+            if state:
+                state.pop("pending_spends")
+        if None in states or any(state != states[0] for state in states):
             print("warning: the nodes do not agree yet", file=sys.stderr)
     finally:
         stopping = True
+        done.set()
         for miner in miners:
             miner.kill()
         for node in nodes:
@@ -314,6 +370,9 @@ async def lab(args):
             await node.wait()
         for server in servers:
             server.close()
+    if counts:
+        # 202 is accepted, 409 held already, 422 invalid, 429 and 503 refused for now.
+        print("spends by answer:", dict(sorted(counts.items())), file=sys.stderr)
     return {name: home / f"{name}.log" for name in names}
 
 
@@ -398,7 +457,14 @@ def main():
     three.add_argument("--seconds", type=float, default=120)
     three.add_argument("--delay-ms", type=float, default=50, help="one way")
     three.add_argument("--mbit", type=float, help="of each direction of a link")
+    three.add_argument("--settle", type=float, default=0,
+                       help="seconds between the start of the nodes and of the miners")
     three.add_argument("--shift-ms", type=float, default=0, help="clock error between nodes")
+    three.add_argument("--chain", action="store_true",
+                       help="link each node only with the next one")
+    three.add_argument("--history", help="every node starts with a copy of this one")
+    three.add_argument("--spends", help="signed spends to send while mining")
+    three.add_argument("--spend-rate", type=float, default=256, help="per second, in all")
     three.add_argument("--port", type=int, default=21000)
     args = parser.parse_args()
 
@@ -413,6 +479,8 @@ def main():
         files = asyncio.run(lab(args))
     else:
         files = dict(item.split("=", 1) for item in args.records)
+        if len(files) < 2:
+            parser.error("report needs the records of at least two nodes")
     result = analyze(load(files), args.warmup)
     print(json.dumps(result, indent=1)) if args.json else show(result)
 
