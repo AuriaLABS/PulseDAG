@@ -72,7 +72,9 @@ on:
       - "crates/pulsedag-core/src/protocol.rs"
       - "crates/pulsedag-core/src/header_v3.rs"
       - "crates/pulsedag-core/src/pow.rs"
+      - "crates/pulsedag-core/src/pow_protocol.rs"
       - "crates/pulsedag-core/src/pow_v3.rs"
+      - "docs/fixtures/offline_genesis_1049*.json"
       - "crates/pulsedag-core/src/retarget.rs"
       - "docs/fixtures/pulsehash_v1_1_*.json"
       - "docs/fixtures/pulsehash_v1_1_study_spec.txt"
@@ -294,6 +296,9 @@ jobs:
           reject=pow_v3::tests::dedicated_d8_studies_reject_the_generic_check_even_with_valid_work
           cargo test --locked -p pulsedag-core --lib "$reject" -- --exact 2>&1 | tee "$log"
           grep -Fxq "test $reject ... ok" "$log"
+          seconds=pow_protocol::tests::pulsehash_reservations_cannot_select_seconds_pow
+          cargo test --locked -p pulsedag-core --lib "$seconds" -- --exact 2>&1 | tee -a "$log"
+          grep -Fxq "test $seconds ... ok" "$log"
           python3 -O scripts/pulsehash_k32_settlement.py --exchange "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
           sha256sum "$PULSEDAG_K32_EXCHANGE" | tee -a "$log"
           check=native_gd08_hybrid_ordinary_trial_v3::pulsehash::settlement_tests::k32_zero_issuance_through_signed_spend

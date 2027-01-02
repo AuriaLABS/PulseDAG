@@ -195,15 +195,8 @@ mod tests {
 
     #[test]
     fn pulsehash_reservations_cannot_select_seconds_pow() {
-        let fixtures = [
-            include_str!("../../../docs/fixtures/pulsehash_v1_1_atomic_d8.json"),
-            include_str!("../../../docs/fixtures/pulsehash_v1_1_maturity_d8.json"),
-            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_d8.json"),
-            include_str!("../../../docs/fixtures/pulsehash_v1_1_k32_settlement.json"),
-        ];
-        for raw in fixtures {
-            let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
-            let state = init_chain_state(fixture["chain"].as_str().unwrap().to_owned());
+        for chain in crate::pow_v3::PULSEHASH_ONLY_STUDIES {
+            let state = init_chain_state(chain.to_owned());
             let reserved = resolve_legacy_pow_fallback(&state).unwrap_err().to_string();
             assert!(reserved.contains("PulseHash"));
             let derived = init_chain_state(format!("{}-other", state.chain_id));
