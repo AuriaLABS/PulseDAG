@@ -445,6 +445,29 @@ async fn blocks_below_finality_are_left_out_without_blaming_the_peer() {
     }
 }
 
+/// The same if the first such block is sent and not listed.
+#[tokio::test]
+async fn a_sent_block_below_finality_is_reported_too() {
+    let [a, b] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 2);
+    let node_b = start(&b, 2, "g", &[(id(1), nowhere())]).await;
+    let node_a = start(&a, 1, "g", &[node_b.peer()]).await;
+    until("B has the first blocks", || b.names() == a.names()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for (name, parent, nonce) in [("deep", "a0", DEEP), ("deeper", "a0", DEEP)] {
+        a.mine(name, &[parent], nonce);
+    }
+    a.mine("next", &["a1"], VALID);
+    until("B goes on", || b.names().contains("next")).await;
+    let events = b.events.lock().unwrap().clone();
+    let diverged = |event: &&Gd08SyncEvent| matches!(event, Gd08SyncEvent::Diverged(_));
+    assert_eq!(events.iter().filter(diverged).count(), 1);
+    assert_eq!(b.refusals(), 0);
+    for node in [node_a, node_b] {
+        node.stop().await;
+    }
+}
+
 /// The receiver of an outline takes the spends that it knows from its own, asks for the
 /// others, and still validates the whole.
 #[tokio::test]
@@ -564,7 +587,7 @@ fn only_sensible_parts_are_served() {
 
 #[tokio::test]
 async fn a_message_ends_with_its_spends() {
-    let wires = vec![vec![1, 2, 3], vec![], vec![4]];
+    let wires = vec![vec![1, 2, 3], vec![4]];
     let sent = Request::Spends {
         blocks: 7,
         wires: wires.clone(),
@@ -585,6 +608,72 @@ async fn a_message_ends_with_its_spends() {
     assert!(read::<Request>(&mut &bytes[..], 99).await.is_ok());
     bytes.extend([1, 0, 0, 0, 9]);
     assert!(read::<Request>(&mut &bytes[..], 99).await.is_err());
+}
+
+/// Short spends cost far more memory than bytes.
+#[tokio::test]
+async fn spends_in_a_message_are_counted() {
+    let message = |wires: Vec<Vec<u8>>| async move {
+        let mut bytes = Vec::new();
+        let sent = Request::Spends { blocks: 0, wires };
+        write(&mut bytes, sent).await.unwrap();
+        read::<Request>(&mut &bytes[..], MAX_REQUEST_BYTES).await
+    };
+    assert!(message(vec![vec![1]; MAX_SPENDS]).await.is_ok());
+    for wires in [vec![vec![1]; MAX_SPENDS + 1], vec![vec![1], vec![]]] {
+        let error = message(wires).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+/// A peer chooses the numbers, up to the largest ones.
+#[test]
+fn numbers_of_a_peer_do_not_overflow() {
+    assert!(fits(3, 2, 5) && fits(5, 0, 5));
+    assert!(!fits(3, 3, 5));
+    assert!(!fits(u64::MAX - 1, 2, u64::MAX));
+
+    let mut link = Link::new(1, 0);
+    let outline = Outline {
+        block: block("last", &[], VALID),
+        spends: vec![],
+    };
+    link.queue(u64::MAX - 1, u64::MAX, outline);
+    link.theirs = u64::MAX;
+    link.follow();
+    assert_eq!(link.cursor, u64::MAX);
+    assert!(link.pushed.is_empty() && !link.lists(Instant::now()));
+}
+
+/// The sender gets its answer before the work is done, so that must not pile up.
+#[test]
+fn work_for_one_peer_has_a_limit() {
+    let mut spends = Link::new(1, 0).spends;
+    for _ in 0..MAX_HELD {
+        assert_eq!(spends.take_in(), Some(true));
+    }
+    assert_eq!(spends.take_in(), None);
+    spends.noting -= 1;
+    spends.held.push_back((0, VecDeque::new()));
+    // Noted, but not held.
+    assert_eq!(spends.take_in(), Some(false));
+    assert_eq!(spends.take_in(), None);
+
+    let outline = || Outline {
+        block: block("same", &[], VALID),
+        spends: vec![],
+    };
+    let mut link = Link::new(1, 0);
+    link.queue(4, 5, outline());
+    assert_eq!(link.incomplete().len(), 1);
+    link.queue(4, 5, outline());
+    assert!(link.incomplete().is_empty(), "looked up again");
+    // New ones push out those in hand.
+    for at in 10..10 + 2 * MAX_PUSHED as u64 {
+        link.queue(at - 1, at, outline());
+        link.incomplete();
+    }
+    assert_eq!(link.looking, COMPLETING);
 }
 
 /// What a peer sends is used in the order of its numbers, and its list only if that fails.
@@ -674,6 +763,16 @@ fn missed_spends_are_repeated_from_the_oldest() {
     spends.missed = Some((3, 20));
     spends.repeated(3, 3);
     assert_eq!(spends.missed, None);
+
+    // More failures do not put off the next try, but its own does.
+    let soon = Instant::now();
+    spends.miss(3, 5, false);
+    assert!(spends.repeat_after > soon);
+    spends.repeat_after = soon;
+    spends.miss(7, 9, false);
+    assert_eq!((spends.missed, spends.repeat_after), (Some((3, 9)), soon));
+    spends.miss(3, 5, true);
+    assert!(spends.repeat_after > soon);
 }
 
 /// A spend goes to every peer but the one that it came from, and only once.

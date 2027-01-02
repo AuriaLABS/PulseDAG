@@ -248,10 +248,14 @@ enum Answer {
 
 /// The spends in a message travel after the rest of it, as they are.
 trait Message: Serialize + DeserializeOwned {
+    const MAX_WIRES: usize;
+
     fn wires(&mut self) -> Option<&mut Vec<Vec<u8>>>;
 }
 
 impl Message for Request {
+    const MAX_WIRES: usize = MAX_SPENDS;
+
     fn wires(&mut self) -> Option<&mut Vec<Vec<u8>>> {
         match self {
             Self::Spends { wires, .. } => Some(wires),
@@ -261,6 +265,8 @@ impl Message for Request {
 }
 
 impl Message for Answer {
+    const MAX_WIRES: usize = BATCH * MAX_SPENDS;
+
     fn wires(&mut self) -> Option<&mut Vec<Vec<u8>>> {
         match self {
             Self::Blocks { wires, .. } | Self::Parts { wires } => Some(wires),
@@ -300,16 +306,11 @@ fn other_network(error: &OutboundFailure) -> bool {
     }
 }
 
-/// A message is its JSON and then its spends, each after its length.
-fn split(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut pieces = Vec::new();
-    while !bytes.is_empty() {
-        let (length, rest) = bytes.split_first_chunk()?;
-        let (piece, rest) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
-        pieces.push(piece);
-        bytes = rest;
-    }
-    Some(pieces)
+/// A message is its JSON and then its spends, each after its length. This takes the first
+/// piece off. `None` if it is cut short.
+fn piece(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = bytes.split_first_chunk()?;
+    rest.split_at_checked(u32::from_le_bytes(*length) as usize)
 }
 
 async fn read<T: Message>(io: &mut (impl AsyncRead + Unpin + Send), max: u64) -> io::Result<T> {
@@ -321,11 +322,20 @@ async fn read<T: Message>(io: &mut (impl AsyncRead + Unpin + Send), max: u64) ->
     }
     // Also if the peer closes the connection in the middle, so this is not held against it.
     let cut = || io::Error::from(io::ErrorKind::UnexpectedEof);
-    let pieces = split(&bytes).ok_or_else(cut)?;
-    let (json, spends) = pieces.split_first().ok_or_else(cut)?;
+    let (json, mut rest) = piece(&bytes).ok_or_else(cut)?;
     let mut message: T = serde_json::from_slice(json)?;
+    let mut spends = Vec::new();
+    while !rest.is_empty() {
+        let (spend, after) = piece(rest).ok_or_else(cut)?;
+        // Each one takes memory of its own, however short it is.
+        if spend.is_empty() || spends.len() == T::MAX_WIRES {
+            return Err(invalid("empty spend or too many"));
+        }
+        spends.push(spend.to_vec());
+        rest = after;
+    }
     match message.wires() {
-        Some(wires) => *wires = spends.iter().map(|wire| wire.to_vec()).collect(),
+        Some(wires) => *wires = spends,
         None if spends.is_empty() => {}
         None => return Err(invalid("spends where none belong")),
     }
@@ -446,6 +456,8 @@ struct Link {
     waiting: Option<Instant>,
     /// By the number of each among the peer's blocks, with the number that it needs.
     pushed: BTreeMap<u64, (u64, Sent)>,
+    /// How many of them are being looked up.
+    looking: usize,
     /// The number of the sent block that is being accepted.
     accepting: Option<u64>,
     /// The newest blocks that the peer is known to have.
@@ -476,7 +488,7 @@ type Held = (u64, VecDeque<Vec<u8>>);
 struct SpendLink {
     /// Received and not offered yet.
     held: VecDeque<Held>,
-    /// Parts that are being noted, before they are held.
+    /// Parts that are being noted. Most of them are held afterwards.
     noting: usize,
     offering: bool,
     not_before: Instant,
@@ -774,6 +786,9 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 .behaviour_mut()
                 .exchange
                 .send_response(channel, Answer::Done);
+            if after > blocks {
+                return self.refuse(peer, "impossible count".into());
+            }
             if let Some(link) = self.links.get_mut(&peer) {
                 if blocks > link.theirs {
                     link.theirs = blocks;
@@ -801,8 +816,8 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
             let Some(link) = self.links.get_mut(&peer) else {
                 return;
             };
-            let room = link.spends.held.len() + link.spends.noting < MAX_HELD;
-            link.spends.noting += usize::from(room);
+            let taken = link.spends.take_in();
+            let room = taken == Some(true);
             let session = link.session;
             let answer = if room { Answer::Done } else { Answer::Later };
             let _ = self
@@ -810,6 +825,9 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                 .behaviour_mut()
                 .exchange
                 .send_response(channel, answer);
+            if taken.is_none() {
+                return;
+            }
             // Blocks may hold them, also if there is no room to offer them.
             self.work(move |host| {
                 let ids = host.note_spends(&wires);
@@ -869,8 +887,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
         }
         match answer {
             Answer::Page { accepted, mut ids } if link.page.is_empty() && ids.len() <= PAGE => {
-                let end = link.page_start + ids.len() as u64;
-                if end > accepted {
+                if !fits(link.page_start, ids.len(), accepted) {
                     return self.refuse(peer, "impossible page".into());
                 }
                 // Outlines of blocks that the peer has not counted yet are on their way.
@@ -920,10 +937,8 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     for id in ids {
                         link.spends.saw(id);
                     }
-                    if let Some(held) = held {
-                        link.spends.noting -= 1;
-                        link.spends.held.push_back(held);
-                    }
+                    link.spends.noting -= 1;
+                    link.spends.held.extend(held);
                 }
             }
             Done::Send {
@@ -995,6 +1010,7 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     return Ok(());
                 };
                 let at = link.accepting.take().unwrap_or(0);
+                let diverges = batch.diverged && !link.diverged;
                 link.diverged |= batch.diverged;
                 match batch.stopped {
                     Some(Gd08Verdict::Invalid(reason)) => self.refuse(peer, reason),
@@ -1002,12 +1018,19 @@ impl<H: Gd08SyncHost> Gd08Sync<H> {
                     Some(_) => link.behind = true,
                     None => link.cursor = link.cursor.max(at),
                 }
+                if diverges {
+                    self.host.event(Gd08SyncEvent::Diverged(peer));
+                }
             }
             Done::Looked(peer, session, at, partial) => {
                 let Some(link) = self.links.get_mut(&peer) else {
                     return Ok(());
                 };
-                if link.session == session && link.pushed.contains_key(&at) {
+                if link.session != session {
+                    return Ok(());
+                }
+                link.looking -= 1;
+                if link.pushed.contains_key(&at) {
                     let lacking = partial.as_ref().map(Partial::lacks);
                     let sent = match (partial, lacking.filter(|lacks| !lacks.is_empty())) {
                         (Some(partial), Some(lacks)) => {
@@ -1251,6 +1274,7 @@ impl Link {
             behind: true,
             waiting: None,
             pushed: BTreeMap::new(),
+            looking: 0,
             accepting: None,
             seen: VecDeque::new(),
             last: counted,
@@ -1289,7 +1313,8 @@ impl Link {
     }
 
     fn queue(&mut self, after: u64, at: u64, outline: Outline) {
-        self.pushed.insert(at, (after, Sent::New(outline)));
+        let sent = (after, Sent::New(outline));
+        self.pushed.entry(at).or_insert(sent);
         if self.pushed.len() > MAX_PUSHED {
             self.pushed.pop_first();
             self.behind = true;
@@ -1307,7 +1332,12 @@ impl Link {
         if self.step == Step::Idle && self.cursor >= self.page_end {
             self.page.clear();
         }
-        self.pushed = self.pushed.split_off(&(self.cursor + 1));
+        while let Some(first) = self.pushed.first_entry() {
+            if *first.key() > self.cursor {
+                break;
+            }
+            first.remove();
+        }
     }
 
     /// Change the state of a sent block that is still wanted.
@@ -1331,7 +1361,9 @@ impl Link {
     fn incomplete(&mut self) -> Vec<(u64, Outline)> {
         let mut found = Vec::new();
         for (at, (_, sent)) in self.pushed.iter_mut().take(COMPLETING) {
-            if matches!(sent, Sent::New(_)) {
+            // Also those that are dropped in the meantime count.
+            if self.looking < COMPLETING && matches!(sent, Sent::New(_)) {
+                self.looking += 1;
                 if let Sent::New(outline) = std::mem::replace(sent, Sent::Working) {
                     found.push((*at, outline));
                 }
@@ -1385,6 +1417,17 @@ impl Link {
 }
 
 impl SpendLink {
+    /// What to do with a part that has arrived: note and hold it, only note it, or nothing.
+    /// The peer does not wait for this, so the work for it needs a limit as well.
+    fn take_in(&mut self) -> Option<bool> {
+        if self.noting == MAX_HELD {
+            return None;
+        }
+        let room = self.held.len() + self.noting < MAX_HELD;
+        self.noting += 1;
+        Some(room)
+    }
+
     /// Remember that the peer has a spend.
     fn saw(&mut self, id: String) {
         if self.seen.insert(id.clone()) {
@@ -1407,12 +1450,19 @@ impl SpendLink {
             self.repeating = None;
         }
         if !arrived {
-            let (first, last) = self.missed.unwrap_or((since, until));
-            self.missed = Some((first.min(since), last.max(until)));
-            self.repeat_after = Instant::now() + RETRY;
+            self.miss(since, until, repeat);
         } else if repeat {
             self.repeated(since, until);
         }
+    }
+
+    /// More that is missed does not put off what is due already.
+    fn miss(&mut self, since: u64, until: u64, repeat: bool) {
+        if repeat || self.missed.is_none() {
+            self.repeat_after = Instant::now() + RETRY;
+        }
+        let (first, last) = self.missed.unwrap_or((since, until));
+        self.missed = Some((first.min(since), last.max(until)));
     }
 
     /// The peer has got again what it missed from `since` to `until`. It may have missed
@@ -1520,6 +1570,13 @@ fn count(host: &impl Gd08SyncHost) -> Result<Done, String> {
         blocks: host.accepted_since(u64::MAX, 0)?.0,
         spends: host.admitted()?,
     }))
+}
+
+/// Whether `count` blocks after the first `start` are among the first `accepted`. A peer
+/// chooses all three.
+fn fits(start: u64, count: usize, accepted: u64) -> bool {
+    let end = start.checked_add(count as u64);
+    end.is_some_and(|end| end <= accepted)
 }
 
 /// The block with its first transaction only, and the others.
