@@ -2,7 +2,8 @@
 """TEST-ONLY native-v3 trace/header cryptographic binding (offline, fail closed).
 
 Cross-check first-seen block IDs against canonical *complete* genesis-rooted
-BlockHeaderV3 SHA256 identifiers and independent Python KHeavyHash PoW.
+BlockHeaderV3 SHA256 identifiers and independent Python PulseHash v1.1 PoW.
+Checks claimed targets only. Dedicated D=8 studies require a derived target.
 Does NOT authenticate actual peer observations, clock calibration, physical
 hosts, transaction payloads, blue-score/K/GHOSTDAG, UTXO or mainnet readiness.
 This deliberately requires complete ancestry: never trust a pruned shortcut.
@@ -17,9 +18,25 @@ import re
 from pathlib import Path
 
 from native_v3_compact_target_oracle import expand, valid_v3
-from native_v3_kheavyhash_oracle import canonical_header, kheavy_stages
+from native_v3_header_hash_oracle import canonical_material as canonical_header
 from native_v3_propagation_evidence import (
     analyze, parse_bounded_events, parse_bounded_manifest, require,
+)
+from pulsehash_v1_1_oracle import chain_matrix, digest, meets_target, study_id
+
+# Generic headers cannot establish the history-derived targets of the four
+# D=8 studies or the five offline genesis identities from #1049. Keep the
+# exclusion independent of the trace files and check it against the fixtures.
+D8_STUDIES = (
+    "b060fc7c2ad4341a6e082c0a1255d4b262b277ab95e47326069b89f77a1e5c83",
+    "f7ec60dd0e44806bedbbef2bea2e612894f615c99e26b33572b320a426cb0b97",
+    "57189fcfe11bcbc263b69f27fb2841cbccf1dc5a0effb8565f5e3e8b2a4ac708",
+    "cf99e35ee6e13da3e053efe9f0e97601d615f126940f7faf7074dc0d2745d6ef",
+    "9d0044e72d56f94c58c7eb8ae337264f4587818cd4f344f7caa029b3540c6228",
+    "b3c116f0cc51d8887ce5707cafc62be11f914809d8d6ed2b7737a6d73b6f7ce4",
+    "c8469658b66bf8c7ee4255fb633c4f6b9bed0177d621d83b49a517216156b760",
+    "f6bb3363ba16ab47765cfa840b7c53623fd1bc36cc0b45f81d42a30d6f844597",
+    "849885ebcb7bff051d14a8814f0c9d4b0b7b55bb1be48f5453965e9229d96baf",
 )
 
 MAX_HEADERS = 256
@@ -33,9 +50,9 @@ def verify_full_native_pow_ancestry(
     expected_genesis_ns: int,
 ) -> dict:
     """Return only verified *header* IDs; no claims about source provenance."""
-    require(type(expected_chain_id) is str and
-            re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", expected_chain_id) is not None,
-            "independently frozen chain ID required")
+    study_id(expected_chain_id)
+    require(expected_chain_id not in D8_STUDIES,
+            "D=8 trace requires independently derived targets")
     require(type(expected_genesis_hash) is str and
             re.fullmatch(r"[0-9a-f]{64}", expected_genesis_hash) is not None,
             "independently frozen genesis hash required")
@@ -89,6 +106,7 @@ def verify_full_native_pow_ancestry(
             "observed blocks are not rooted in pinned complete genesis")
     require(ancestor_closure == set(by_id),
             "unrelated header supplied outside observed-block ancestor closure")
+    matrix = chain_matrix(expected_chain_id)
     checked = 0
     for block, h in by_id.items():
         if block == expected_genesis_hash:
@@ -106,12 +124,14 @@ def verify_full_native_pow_ancestry(
         require(valid_v3(h["difficulty"]), "invalid canonical compact target")
         # SHA256 header hash alone is NOT proof of work.
         preimage = canonical_header(h, expected_chain_id, False)
-        digest = kheavy_stages(preimage, h["nonce"])["kheavyhash"]
-        require(int(digest, 16) <= expand(h["difficulty"]),
-                "native KHeavyHash digest fails full 256-bit compact target")
+        target = expand(h["difficulty"]).to_bytes(32, "big")
+        require(meets_target(digest(matrix, preimage, h["nonce"]), target),
+                "native PulseHash digest fails full 256-bit compact target")
         checked += 1
     return {
         "status": "TEST_ONLY_CRYPTOGRAPHIC_HEADERS_NOT_NETWORK_EVIDENCE",
+        "pow_algorithm": "PulseHash v1.1",
+        "difficulty_derived_from_history": False,
         "genesis_hash_externally_pinned": expected_genesis_hash,
         "chain_id_externally_pinned": expected_chain_id,
         "total_complete_headers": len(by_id),
@@ -128,14 +148,61 @@ def verify_full_native_pow_ancestry(
     }
 
 
+def check_fixtures() -> None:
+    fixtures = Path(__file__).resolve().parents[1] / "docs" / "fixtures"
+
+    def read(name):
+        return json.loads((fixtures / name).read_text(encoding="utf-8"))
+
+    studies = [read(f"pulsehash_v1_1_{name}.json")["chain"]
+               for name in ("atomic_d8", "maturity_d8", "k32_d8", "k32_settlement")]
+    offline = [read(path.name)["effective_id"]
+               for path in fixtures.glob("offline_genesis_1049*.json")]
+    require(len(set(studies + offline)) == len(D8_STUDIES) == 9
+            and set(studies + offline) == set(D8_STUDIES),
+            "reserved identities differ from the D=8 and offline genesis fixtures")
+
+    # Replay the same multiparent fork as the Rust tests. Both tips share
+    # the two historical parents, which must each be checked exactly once.
+    fork = read("native_v3_ghostdag_fork_crosslang.json")
+    blocks = fork["blocks"]
+    for tips in (("X0",), ("X1",), ("X0", "X1")):
+        rows = [{"block_hash": blocks[key]["id"], "header": blocks[key]["header"]}
+                for key in (*tips, "B", "G", "A")]
+        report = verify_full_native_pow_ancestry(
+            rows, {blocks[key]["id"] for key in tips},
+            expected_chain_id=fork["chain_id"], expected_genesis_hash=blocks["G"]["id"],
+            expected_genesis_ns=fork["genesis_ns"])
+        require(report["historical_ancestor_headers_checked"] == 2
+                and report["observed_mined_headers_checked"] == len(tips),
+                "wrong coverage for shared native-v3 ancestry")
+
+
 def self_test() -> None:
-    from native_v3_ghostdag_kheavyhash_bridge import CHAIN, EASY_BITS, header, mine
+    # Only the test controls use the former proof. The nonces below are
+    # fixed so a verifier change cannot silently choose different fixtures.
+    from native_v3_ghostdag_kheavyhash_bridge import CHAIN, header
+    from native_v3_kheavyhash_oracle import kheavy_stages
+
+    check_fixtures()
+
+    def block_id(h):
+        return hashlib.sha256(canonical_header(h, CHAIN, True)).hexdigest()
+
+    def legacy_passes(h):
+        pre = canonical_header(h, CHAIN, False)
+        proof = kheavy_stages(pre, h["nonce"])["kheavyhash"]
+        return int(proof, 16) <= expand(h["difficulty"])
+
     genesis = header([], 1_800_000_000_000_000_000, 0, 0, "0")
-    g_id = hashlib.sha256(canonical_header(genesis, CHAIN, True)).hexdigest()
-    first, a_id, _ = mine(header([g_id], genesis["timestamp_ns"] + 500_000_000,
-                                 1, 1, "1"))
-    second, b_id, _ = mine(header([a_id], genesis["timestamp_ns"] + 1_000_000_000,
-                                  2, 2, "2"))
+    g_id = block_id(genesis)
+    first = header([g_id], genesis["timestamp_ns"] + 500_000_000, 1, 1, "1")
+    a_id = block_id(first)
+    second = header([a_id], genesis["timestamp_ns"] + 1_000_000_000, 2, 2, "2")
+    second["nonce"] = 2
+    b_id = block_id(second)
+    require(not legacy_passes(first) and not legacy_passes(second),
+            "positive trace must require PulseHash at both heights")
     corpus = [{"block_hash": block, "header": h} for block, h in
               [(b_id, second), (g_id, genesis), (a_id, first)]]
     pins = {"expected_chain_id": CHAIN, "expected_genesis_hash": g_id,
@@ -155,44 +222,48 @@ def self_test() -> None:
             "historical native header ancestry was rejected or left unauthenticated")
     # But a valid PoW header unrelated to ALL observed ancestors is NEVER
     # allowed to inflate or dilute the committed header capture.
-    detached, detached_id, _ = mine(
-        header([g_id], genesis["timestamp_ns"] + 500_000_005, 1, 1, "3"))
+    detached = header([g_id], genesis["timestamp_ns"] + 500_000_005, 1, 1, "3")
+    detached_id = block_id(detached)
+    detached_row = {"block_hash": detached_id, "header": detached}
+    verify_full_native_pow_ancestry([corpus[1], detached_row], {detached_id}, **pins)
     try:
         verify_full_native_pow_ancestry(
-            corpus + [{"block_hash": detached_id, "header": detached}],
+            corpus + [detached_row],
             {b_id}, **pins)
     except ValueError as error:
         require("unrelated header" in str(error),
                 "unexpected failure mode for detached valid-PoW header")
     else:
         raise AssertionError("unrelated actual-PoW header accepted")
-    # A nonce can have a perfectly consistent SHA256 native header ID yet
-    # INVALID KHeavyHash PoW. Ensure the verifier checks the actual digest,
-    # not just structural identity or compact-target canonicality.
-    invalid_tip = None
-    invalid_tip_id = None
-    for nonce in range(256):
-        bad = {**second, "nonce": nonce}
-        preimage = canonical_header(bad, CHAIN, False)
-        if int(kheavy_stages(preimage, nonce)["kheavyhash"], 16) > expand(EASY_BITS):
-            invalid_tip = bad
-            invalid_tip_id = hashlib.sha256(
-                canonical_header(bad, CHAIN, True)).hexdigest()
-            break
-    require(invalid_tip is not None and invalid_tip_id != b_id,
-            "failed to construct a genuinely invalid full-PoW header")
-    invalid_pow_corpus = [
-        {"block_hash": invalid_tip_id, "header": invalid_tip},
-        corpus[1], corpus[2],
-    ]
-    try:
-        verify_full_native_pow_ancestry(
-            invalid_pow_corpus, {a_id, invalid_tip_id}, **pins)
-    except ValueError as error:
-        require("KHeavyHash digest fails" in str(error),
-                "invalid PoW must fail for actual full-target digest, not metadata")
-    else:
-        raise AssertionError("forged SHA-valid but PoW-invalid tip accepted")
+    # SHA-valid and KHeavyHash-valid, but invalid under PulseHash. Rebuild
+    # the child on the bad ancestor so the link and the tip proof both pass.
+    bad_tip = dict(second, nonce=8)
+    bad_parent = dict(first, nonce=1)
+    child = dict(second, parents=[block_id(bad_parent)], nonce=1)
+    require(legacy_passes(bad_tip) and legacy_passes(bad_parent),
+            "negative controls must qualify under KHeavyHash")
+    child_pre = canonical_header(child, CHAIN, False)
+    child_proof = digest(chain_matrix(CHAIN), child_pre, child["nonce"])
+    require(meets_target(child_proof, expand(child["difficulty"]).to_bytes(32, "big")),
+            "relinked child must have valid PulseHash work")
+    for tip, ancestor in ((bad_tip, first), (child, bad_parent)):
+        records = [{"block_hash": block_id(h), "header": h}
+                   for h in (tip, genesis, ancestor)]
+        try:
+            verify_full_native_pow_ancestry(records, {block_id(tip)}, **pins)
+        except ValueError as error:
+            require("PulseHash digest fails" in str(error),
+                    "old work must fail for its full-target digest, not metadata")
+        else:
+            raise AssertionError("KHeavyHash-only tip or historical ancestor accepted")
+    for chain in D8_STUDIES:
+        try:
+            verify_full_native_pow_ancestry(
+                corpus, {b_id}, **dict(pins, expected_chain_id=chain))
+        except ValueError as error:
+            require("D=8 trace" in str(error), "dedicated identity reached generic checks")
+        else:
+            raise AssertionError("dedicated D=8 identity accepted")
     malformed = [
         ([corpus[0], corpus[1]], {a_id, b_id}, pins),
         (corpus + [corpus[0]], {a_id, b_id}, pins),
@@ -224,7 +295,9 @@ def self_test() -> None:
             "header corpus lost canonical identity during bounded parsing")
     require(verify_full_native_pow_ancestry(decoded, {a_id, b_id}, **pins) == good,
             "header JSONL decoding changes authentication result")
-    print("PASS: 2 genuine Python KHeavyHash observed/historical headers, "
+    print("PASS: PulseHash v1.1 observed and historical headers, "
+          "multiparent fork, nine reserved identities, "
+          "KHeavyHash-only tip and ancestor rejected, "
           "pinned genesis, detached-PoW rejection and strict negative fixtures "
           "(TEST ONLY, not network evidence)")
 

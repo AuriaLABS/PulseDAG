@@ -6,9 +6,17 @@ on:
     paths:
       - scripts/native_v3_ghostdag_kheavyhash_bridge.py
       - scripts/native_v3_trace_header_binding.py
+      - docs/fixtures/native_v3_ghostdag_fork_crosslang.json
+      - docs/fixtures/offline_genesis_1049*.json
+      - docs/fixtures/pulsehash_v1_1_atomic_d8.json
+      - docs/fixtures/pulsehash_v1_1_maturity_d8.json
+      - docs/fixtures/pulsehash_v1_1_k32_d8.json
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
       - scripts/native_v3_propagation_evidence.py
       - scripts/native_v3_compact_target_oracle.py
       - scripts/native_v3_kheavyhash_oracle.py
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_v1_1_oracle.py
       - scripts/native_v3_ghostdag_policy_candidate.py
       - scripts/native_v3_work_policy_candidates.py
       - .github/workflows/v3-native-trace-header-pow-binding.yml
@@ -17,9 +25,17 @@ on:
     paths:
       - scripts/native_v3_ghostdag_kheavyhash_bridge.py
       - scripts/native_v3_trace_header_binding.py
+      - docs/fixtures/native_v3_ghostdag_fork_crosslang.json
+      - docs/fixtures/offline_genesis_1049*.json
+      - docs/fixtures/pulsehash_v1_1_atomic_d8.json
+      - docs/fixtures/pulsehash_v1_1_maturity_d8.json
+      - docs/fixtures/pulsehash_v1_1_k32_d8.json
+      - docs/fixtures/pulsehash_v1_1_k32_settlement.json
       - scripts/native_v3_propagation_evidence.py
       - scripts/native_v3_compact_target_oracle.py
       - scripts/native_v3_kheavyhash_oracle.py
+      - scripts/native_v3_header_hash_oracle.py
+      - scripts/pulsehash_v1_1_oracle.py
       - scripts/native_v3_ghostdag_policy_candidate.py
       - scripts/native_v3_work_policy_candidates.py
       - .github/workflows/v3-native-trace-header-pow-binding.yml
@@ -42,9 +58,9 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - name: Check standalone independent Python bridge
+      - name: Check historical KHeavyHash bridge for negative controls
         run: python3 scripts/native_v3_ghostdag_kheavyhash_bridge.py
-      - name: Verify full-PoW observed/historical trace header negatives
+      - name: Verify PulseHash v1.1 observed and historical trace headers
         run: python3 scripts/native_v3_trace_header_binding.py --self-test
       - name: Verify Python optimized mode retains negative checks
         run: python3 -O scripts/native_v3_trace_header_binding.py --self-test
