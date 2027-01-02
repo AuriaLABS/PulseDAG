@@ -496,6 +496,7 @@ jobs:
           # The preceding process test built the real study miner.
           python3 -I scripts/gd08_delay.py self-test
           python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
+          grep -Fxq 'PASS GD08 wallet: restored addresses, foreign receipt rejected, return payment settled' "$log"
           grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
 
       - name: Native-v3 identity preflight (no runtime)
