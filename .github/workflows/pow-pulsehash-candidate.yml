@@ -465,7 +465,7 @@ jobs:
           cargo test --locked -p pulsedagd --features pulsehash-study --test gd08_node 2>&1 | tee "$log"
           grep -Fq 'test result: ok. 4 passed; 0 failed; 1 ignored' "$log"
           cargo test --locked -p pulsedag-p2p --features pulsehash-study --lib gd08_sync 2>&1 | tee -a "$log"
-          grep -Fq 'test result: ok. 7 passed; 0 failed; 0 ignored' "$log"
+          grep -Fq 'test result: ok. 16 passed; 0 failed; 0 ignored' "$log"
           cargo test --locked -p pulsedagd --features pulsehash-study --bin pulsedagd gd08_node:: 2>&1 | tee -a "$log"
           grep -Fq 'test result: ok. 4 passed; 0 failed; 0 ignored' "$log"
           # An ordinary build refuses the whole flag namespace before its configuration.

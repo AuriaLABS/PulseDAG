@@ -332,6 +332,8 @@ async def lab(args):
                 await asyncio.sleep(0.1)
             else:
                 raise SystemExit(f"{name} did not start, see {home}")
+        # They compare their histories first. That takes some round trips.
+        await asyncio.sleep(args.settle)
         mining = [asyncio.create_task(mine(name)) for name in names]
         if args.spends:
             wires = signed_spends(args.spends)
@@ -455,6 +457,8 @@ def main():
     three.add_argument("--seconds", type=float, default=120)
     three.add_argument("--delay-ms", type=float, default=50, help="one way")
     three.add_argument("--mbit", type=float, help="of each direction of a link")
+    three.add_argument("--settle", type=float, default=0,
+                       help="seconds between the start of the nodes and of the miners")
     three.add_argument("--shift-ms", type=float, default=0, help="clock error between nodes")
     three.add_argument("--chain", action="store_true",
                        help="link each node only with the next one")

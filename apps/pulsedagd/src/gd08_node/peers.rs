@@ -182,8 +182,7 @@ impl Host {
         let mut found = BTreeMap::new();
         for (id, wire) in wires {
             // Nothing says that it is a spend at all.
-            if let Ok(mut spend) = decode_transaction_v3_bin(&wire) {
-                spend.txid = compute_txid_v3(&spend, self.binding).map_err(text)?;
+            if let Some(spend) = self.decode(&wire)? {
                 found.insert(id, spend);
             }
         }
@@ -240,15 +239,15 @@ fn offer(refusal: &Refusal) -> Gd08Offer {
 }
 
 /// The first of `spends`, which are all until `until`, as many as fit and at least one.
-fn first(until: u64, spends: Vec<(u64, Vec<u8>)>, max_bytes: usize) -> Gd08Spends {
+fn first(until: u64, spends: Vec<(u64, String, Vec<u8>)>, max_bytes: usize) -> Gd08Spends {
     let (mut wires, mut bytes, mut last) = (Vec::new(), 0, 0);
-    for (admission, wire) in spends {
+    for (admission, id, wire) in spends {
         bytes += wire.len();
         if bytes > max_bytes && !wires.is_empty() {
             return Gd08Spends { until: last, wires };
         }
         last = admission;
-        wires.push(wire);
+        wires.push((id, wire));
     }
     Gd08Spends { until, wires }
 }
@@ -303,21 +302,34 @@ impl Gd08SyncHost for Host {
         }
     }
 
+    fn encode(&self, spend: &Transaction) -> Result<Vec<u8>, String> {
+        encode_transaction_v3_bin(spend).map_err(text)
+    }
+
+    fn decode(&self, wire: &[u8]) -> Result<Option<Transaction>, String> {
+        let Ok(mut spend) = decode_transaction_v3_bin(wire) else {
+            return Ok(None);
+        };
+        spend.txid = compute_txid_v3(&spend, self.binding).map_err(text)?;
+        Ok(Some(spend))
+    }
+
     fn witness_id(&self, spend: &Transaction) -> Result<String, String> {
         compute_wtxid_v3(spend, self.binding).map_err(text)
     }
 
-    fn note_spends(&self, wires: &[Vec<u8>]) {
+    fn note_spends(&self, wires: &[Vec<u8>]) -> Vec<String> {
         let ids = wires
             .iter()
             .map(|wire| wtxid_from_wire_v3_bin(wire, self.binding));
         let ids: Vec<_> = ids.collect();
         // Without it, spends are only asked for more often.
         if let Ok(mut noted) = self.noted.lock() {
-            for (id, wire) in ids.into_iter().zip(wires) {
-                noted.add(id, wire);
+            for (id, wire) in ids.iter().zip(wires) {
+                noted.add(id.clone(), wire);
             }
         }
+        ids
     }
 
     fn known_spends(&self, ids: &[String]) -> Result<Vec<Option<Transaction>>, String> {
@@ -349,7 +361,14 @@ impl Gd08SyncHost for Host {
         };
         let wires = spends
             .iter()
-            .map(|(admission, spend)| Ok((*admission, encode_transaction_v3_bin(spend)?)))
+            .map(|(admission, spend)| {
+                let wire = encode_transaction_v3_bin(spend)?;
+                Ok((
+                    *admission,
+                    wtxid_from_wire_v3_bin(&wire, self.binding),
+                    wire,
+                ))
+            })
             .collect::<Result<_, PulseError>>()
             .map_err(text)?;
         Ok(first(until, wires, max_bytes))
@@ -444,7 +463,13 @@ mod tests {
 
     #[test]
     fn a_long_answer_ends_where_the_next_one_starts() {
-        let spends = || vec![(3, vec![1; 40]), (7, vec![2; 40]), (8, vec![3; 90])];
+        let spends = || {
+            vec![
+                (3, "a".into(), vec![1; 40]),
+                (7, "b".into(), vec![2; 40]),
+                (8, "c".into(), vec![3; 90]),
+            ]
+        };
         let answer = |max| {
             let spends = first(9, spends(), max);
             (spends.until, spends.wires.len())

@@ -103,19 +103,13 @@ impl Gd08MempoolV3 {
         ledger: &Gd08LedgerV3<'_>,
         since: u64,
         limit: usize,
-    ) -> Result<Vec<(u64, Transaction)>, DormantHybridMempoolRejectV3> {
+    ) -> Vec<(u64, Transaction)> {
         self.follow(state, ledger);
-        let pool: BTreeMap<_, _> = self
-            .pool
-            .by_fee_rate(state)?
-            .into_iter()
-            .map(|spend| (&spend.txid, spend))
-            .collect();
         let after = self.order.range(since.saturating_add(1)..);
-        Ok(after
+        after
             .take(limit)
-            .filter_map(|(admission, txid)| Some((*admission, (*pool.get(txid)?).clone())))
-            .collect())
+            .filter_map(|(admission, txid)| Some((*admission, self.pool.spend(txid)?.clone())))
+            .collect()
     }
 
     /// Spends to offer to the next block, best fee rate first.

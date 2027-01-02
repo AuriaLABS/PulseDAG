@@ -39,6 +39,8 @@ struct Toy {
     refused: AtomicBool,
     /// Spends that it can put into outlines.
     known: Mutex<Vec<Transaction>>,
+    /// Everything that peers have sent as pending.
+    received: Mutex<Vec<Vec<u8>>>,
     relay: Mutex<Option<Gd08Relay>>,
 }
 
@@ -135,7 +137,19 @@ impl Gd08SyncHost for Toy {
         Ok(ids.iter().map(find).collect())
     }
 
-    fn note_spends(&self, _: &[Vec<u8>]) {}
+    fn encode(&self, spend: &Transaction) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(spend).map_err(message)
+    }
+
+    fn decode(&self, wire: &[u8]) -> Result<Option<Transaction>, String> {
+        Ok(serde_json::from_slice(wire).ok())
+    }
+
+    fn note_spends(&self, wires: &[Vec<u8>]) -> Vec<String> {
+        let mut received = self.received.lock().unwrap();
+        received.extend(wires.iter().cloned());
+        wires.iter().map(|wire| toy_id(wire)).collect()
+    }
 
     fn admitted(&self) -> Result<u64, String> {
         Ok(self.spends.lock().unwrap().len() as u64)
@@ -145,7 +159,8 @@ impl Gd08SyncHost for Toy {
     fn pending_since(&self, since: u64, _: usize) -> Result<Gd08Spends, String> {
         let spends = self.spends.lock().unwrap();
         let after = spends.iter().skip(since.try_into().unwrap());
-        let wires: Vec<_> = after.take(3).cloned().collect();
+        let wires = after.take(3).map(|wire| (toy_id(wire), wire.clone()));
+        let wires: Vec<_> = wires.collect();
         Ok(Gd08Spends {
             until: since + wires.len() as u64,
             wires,
@@ -173,6 +188,10 @@ impl Gd08SyncHost for Toy {
     fn event(&self, event: Gd08SyncEvent) {
         self.events.lock().unwrap().push(event);
     }
+}
+
+fn toy_id(wire: &[u8]) -> String {
+    String::from_utf8_lossy(wire).into_owned()
 }
 
 fn block(name: &str, parents: &[&str], nonce: u64) -> BlockEnvelopeV3 {
@@ -426,6 +445,29 @@ async fn blocks_below_finality_are_left_out_without_blaming_the_peer() {
     }
 }
 
+/// The same if the first such block is sent and not listed.
+#[tokio::test]
+async fn a_sent_block_below_finality_is_reported_too() {
+    let [a, b] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 2);
+    let node_b = start(&b, 2, "g", &[(id(1), nowhere())]).await;
+    let node_a = start(&a, 1, "g", &[node_b.peer()]).await;
+    until("B has the first blocks", || b.names() == a.names()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for (name, parent, nonce) in [("deep", "a0", DEEP), ("deeper", "a0", DEEP)] {
+        a.mine(name, &[parent], nonce);
+    }
+    a.mine("next", &["a1"], VALID);
+    until("B goes on", || b.names().contains("next")).await;
+    let events = b.events.lock().unwrap().clone();
+    let diverged = |event: &&Gd08SyncEvent| matches!(event, Gd08SyncEvent::Diverged(_));
+    assert_eq!(events.iter().filter(diverged).count(), 1);
+    assert_eq!(b.refusals(), 0);
+    for node in [node_a, node_b] {
+        node.stop().await;
+    }
+}
+
 /// The receiver of an outline takes the spends that it knows from its own, asks for the
 /// others, and still validates the whole.
 #[tokio::test]
@@ -515,8 +557,9 @@ fn a_block_is_announced_once_and_not_before_its_outline() {
     // Read again while the outline is made, or out of order.
     assert_eq!(found(Some(10), 10), Found::Nothing);
     assert_eq!(found(Some(10), 9), Found::Nothing);
-    assert_eq!(found(Some(10), 14), few(10, 4));
-    assert_eq!(found(Some(10), 15), Found::Many);
+    let last = 10 + PUSH as u64;
+    assert_eq!(found(Some(10), last), few(10, PUSH));
+    assert_eq!(found(Some(10), last + 1), Found::Many);
 }
 
 #[test]
@@ -530,7 +573,7 @@ fn only_sensible_parts_are_served() {
         Some(
             parts
                 .into_iter()
-                .map(|spend| spend.txid)
+                .map(|wire| toy.decode(&wire).unwrap().unwrap().txid)
                 .collect::<Vec<_>>(),
         )
     };
@@ -540,4 +583,245 @@ fn only_sensible_parts_are_served() {
         assert_eq!(served("full", bad), None);
     }
     assert_eq!(served("other", &[0]), None);
+}
+
+#[tokio::test]
+async fn a_message_ends_with_its_spends() {
+    let wires = vec![vec![1, 2, 3], vec![4]];
+    let sent = Request::Spends {
+        blocks: 7,
+        wires: wires.clone(),
+    };
+    let mut bytes = Vec::new();
+    write(&mut bytes, sent).await.unwrap();
+    let back: Request = read(&mut &bytes[..], 99).await.unwrap();
+    assert!(matches!(back, Request::Spends { blocks: 7, wires: back } if back == wires));
+    let max = bytes.len() as u64 - 1;
+    assert!(read::<Request>(&mut &bytes[..], max).await.is_err());
+    // Cut anywhere, but not between two spends.
+    for end in [0, 3, 5, bytes.len() - 1, bytes.len() - 2] {
+        assert!(read::<Request>(&mut &bytes[..end], 99).await.is_err());
+    }
+
+    bytes.clear();
+    write(&mut bytes, Request::Since(1)).await.unwrap();
+    assert!(read::<Request>(&mut &bytes[..], 99).await.is_ok());
+    bytes.extend([1, 0, 0, 0, 9]);
+    assert!(read::<Request>(&mut &bytes[..], 99).await.is_err());
+}
+
+/// Short spends cost far more memory than bytes.
+#[tokio::test]
+async fn spends_in_a_message_are_counted() {
+    let message = |wires: Vec<Vec<u8>>| async move {
+        let mut bytes = Vec::new();
+        let sent = Request::Spends { blocks: 0, wires };
+        write(&mut bytes, sent).await.unwrap();
+        read::<Request>(&mut &bytes[..], MAX_REQUEST_BYTES).await
+    };
+    assert!(message(vec![vec![1]; MAX_SPENDS]).await.is_ok());
+    for wires in [vec![vec![1]; MAX_SPENDS + 1], vec![vec![1], vec![]]] {
+        let error = message(wires).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+/// A peer chooses the numbers, up to the largest ones.
+#[test]
+fn numbers_of_a_peer_do_not_overflow() {
+    assert!(fits(3, 2, 5) && fits(5, 0, 5));
+    assert!(!fits(3, 3, 5));
+    assert!(!fits(u64::MAX - 1, 2, u64::MAX));
+
+    let mut link = Link::new(1, 0);
+    let outline = Outline {
+        block: block("last", &[], VALID),
+        spends: vec![],
+    };
+    link.queue(u64::MAX - 1, u64::MAX, outline);
+    link.theirs = u64::MAX;
+    link.follow();
+    assert_eq!(link.cursor, u64::MAX);
+    assert!(link.pushed.is_empty() && !link.lists(Instant::now()));
+}
+
+/// The sender gets its answer before the work is done, so that must not pile up.
+#[test]
+fn work_for_one_peer_has_a_limit() {
+    let mut spends = Link::new(1, 0).spends;
+    for _ in 0..MAX_HELD {
+        assert_eq!(spends.take_in(), Some(true));
+    }
+    assert_eq!(spends.take_in(), None);
+    spends.noting -= 1;
+    spends.held.push_back((0, VecDeque::new()));
+    // Noted, but not held.
+    assert_eq!(spends.take_in(), Some(false));
+    assert_eq!(spends.take_in(), None);
+
+    let outline = || Outline {
+        block: block("same", &[], VALID),
+        spends: vec![],
+    };
+    let mut link = Link::new(1, 0);
+    link.queue(4, 5, outline());
+    assert_eq!(link.incomplete().len(), 1);
+    link.queue(4, 5, outline());
+    assert!(link.incomplete().is_empty(), "looked up again");
+    // New ones push out those in hand.
+    for at in 10..10 + 2 * MAX_PUSHED as u64 {
+        link.queue(at - 1, at, outline());
+        link.incomplete();
+    }
+    assert_eq!(link.looking, COMPLETING);
+}
+
+/// What a peer sends is used in the order of its numbers, and its list only if that fails.
+#[test]
+fn sent_blocks_wait_for_the_ones_before_them() {
+    let outline = |name: &str| Outline {
+        block: block(name, &[], VALID),
+        spends: vec![],
+    };
+    let now = Instant::now();
+    // Everything that it holds is complete at once.
+    let next = |link: &mut Link| {
+        for (at, outline) in link.incomplete() {
+            let (block, spends) = (outline.block, vec![]);
+            link.put(at, Sent::Ready(Some(Partial { block, spends })));
+        }
+        link.next_pushed().flatten().map(|next| next.block.hash)
+    };
+    let accepted = |link: &mut Link| link.cursor = link.accepting.take().unwrap();
+    let mut link = Link::new(1, 0);
+    // A new connection. There is nothing to wait for.
+    assert!(!link.lists(now));
+    link.theirs = 7;
+    link.known_after = 7;
+    assert!(link.lists(now));
+    link.queue(7, 8, outline("8"));
+    assert_eq!(next(&mut link), None);
+    assert!(link.lists(now));
+    link.page_end = 7;
+    link.follow();
+    // Number 11 overtakes number 9. This node has number 10 from elsewhere.
+    link.queue(9, 11, outline("11"));
+    assert_eq!(next(&mut link).unwrap(), "8");
+    // One after the other.
+    assert_eq!(next(&mut link), None);
+    assert!(!link.lists(now));
+    accepted(&mut link);
+    assert_eq!(next(&mut link), None);
+    link.theirs = 11;
+    link.known_after = 11;
+    assert!(!link.lists(now));
+    link.queue(8, 9, outline("9"));
+    for expected in ["9", "11"] {
+        assert_eq!(next(&mut link).unwrap(), expected);
+        accepted(&mut link);
+    }
+    assert!(!link.lists(now + RETRY));
+
+    // The peer counts one more that this node has.
+    link.theirs = 12;
+    link.follow();
+    assert_eq!(link.cursor, 12);
+
+    // Number 13 never comes.
+    link.queue(13, 14, outline("14"));
+    link.theirs = 14;
+    link.known_after = 14;
+    link.follow();
+    assert_eq!(next(&mut link), None);
+    assert!(!link.lists(now));
+    assert!(link.lists(now + RETRY));
+    link.page_end = 14;
+    link.follow();
+    assert!(link.pushed.is_empty());
+    assert!(!link.lists(now) && !link.behind);
+
+    for at in 20..=20 + MAX_PUSHED as u64 {
+        link.queue(at - 1, at, outline("more"));
+    }
+    assert_eq!(link.pushed.len(), MAX_PUSHED);
+    assert!(link.behind);
+}
+
+#[test]
+fn missed_spends_are_repeated_from_the_oldest() {
+    let mut spends = Link::new(1, 0).spends;
+    spends.missed = Some((3, 20));
+    spends.repeated(3, 9);
+    assert_eq!(spends.missed, Some((9, 20)));
+    // An older one failed while the next part was on its way.
+    spends.missed = Some((1, 20));
+    spends.repeated(9, 15);
+    assert_eq!(spends.missed, Some((1, 20)));
+    spends.repeated(1, 20);
+    assert_eq!(spends.missed, None);
+    // Nothing is left to read, even if that is less than what was missed.
+    spends.missed = Some((3, 20));
+    spends.repeated(3, 3);
+    assert_eq!(spends.missed, None);
+
+    // More failures do not put off the next try, but its own does.
+    let soon = Instant::now();
+    spends.miss(3, 5, false);
+    assert!(spends.repeat_after > soon);
+    spends.repeat_after = soon;
+    spends.miss(7, 9, false);
+    assert_eq!((spends.missed, spends.repeat_after), (Some((3, 9)), soon));
+    spends.miss(3, 5, true);
+    assert!(spends.repeat_after > soon);
+}
+
+/// A spend goes to every peer but the one that it came from, and only once.
+#[tokio::test]
+async fn a_spend_is_sent_once_and_not_back() {
+    let [a, b, c] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 1);
+    a.spend("a0");
+    let node_a = start(&a, 1, "g", &[(id(2), nowhere())]).await;
+    let node_b = start(&b, 2, "g", &[node_a.peer(), (id(3), nowhere())]).await;
+    let node_c = start(&c, 3, "g", &[node_b.peer()]).await;
+    let received = |toy: &Toy| toy.received.lock().unwrap().len();
+    until("C has the block", || c.names() == a.names()).await;
+    until("C has the spend", || received(&c) == 1).await;
+    a.extend("b", 1);
+    a.spend("b0");
+    until("C has the next one", || received(&c) == 2).await;
+    tokio::time::sleep(RETRY * 2).await;
+    assert_eq!([&a, &b, &c].map(|toy| received(toy)), [0, 2, 2]);
+    for node in [node_a, node_b, node_c] {
+        node.stop().await;
+    }
+}
+
+/// More than a peer has room for while it lacks the blocks. Nothing gets lost.
+#[tokio::test]
+async fn spends_without_room_come_again() {
+    let [a, b] = std::array::from_fn(|_| Arc::new(Toy::default()));
+    a.extend("a", 3);
+    a.mine("early", &["a2"], EARLY);
+    // Three in a message, and all need the early block.
+    let many = 3 * (MAX_HELD + MAX_ON_WAY);
+    for n in 0..many {
+        a.mine(&format!("b{n}"), &["early"], VALID);
+        a.spend(&format!("b{n}"));
+    }
+    let node_a = start(&a, 1, "g", &[(id(2), nowhere())]).await;
+    let node_b = start(&b, 2, "g", &[node_a.peer()]).await;
+    until("B has the first blocks", || b.names().len() == 3).await;
+    tokio::time::sleep(RETRY * 2).await;
+    assert!(b.spends.lock().unwrap().is_empty());
+    b.late.store(true, Ordering::Relaxed);
+    until("B has all spends", || {
+        b.spends.lock().unwrap().len() == many
+    })
+    .await;
+    assert!(!b.refused.load(Ordering::Relaxed), "offered too early");
+    assert_eq!(a.refusals() + b.refusals(), 0);
+    for node in [node_a, node_b] {
+        node.stop().await;
+    }
 }
