@@ -641,6 +641,23 @@ async fn main() -> Result<()> {
         anyhow::bail!("GD-08 study requires the pulsehash-study feature");
     }
 
+    // Refuse the historical CPU/GPU dispatcher before parsing a template,
+    // connecting to RPC or initializing a backend in candidate binaries.
+    if cfg!(feature = "pulsehash-only") {
+        let cli_args = std::env::args().skip(1).collect::<Vec<_>>();
+        match cli_args.as_slice() {
+            [flag] if matches!(flag.as_str(), "--version" | "-V") => {
+                println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            [flag] if matches!(flag.as_str(), "--help" | "-h") => {
+                println!("PulseHash-only candidate: --gd08-study LOCAL_PIN_JSON SIGNED_PROFILE_JSON LOOPBACK_IP:PORT LANE STRIDE");
+                return Ok(());
+            }
+            _ => anyhow::bail!("PulseHash-only candidate: historical miner runtime disabled"),
+        }
+    }
+
     let cfg = parse_args()?;
     let client = Client::builder().build()?;
     let selection = mining_backend(&cfg)?;

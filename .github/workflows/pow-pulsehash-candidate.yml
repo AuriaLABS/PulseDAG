@@ -491,9 +491,39 @@ jobs:
         run: |
           set -euo pipefail
           log=ci-evidence/pulsehash/gd08-wallet-processes.txt
-          cargo build --locked -p pulsedagd --features pulsehash-study --bin pulsedagd
+          cargo build --locked -p pulsedagd --features pulsehash-only --bin pulsedagd
+          cargo build --locked -p pulsedag-miner --features pulsehash-only --bin pulsedag-miner
           cargo build --locked -p pulsedag-wallet --features pulsehash-study --bin pulsedag-wallet --bin pulsedag-wallet-gd08
-          # The preceding process test built the real study miner.
+          bin="$(realpath "${CARGO_TARGET_DIR:-target}/debug")"
+          refusal_dir="$(mktemp -d "$RUNNER_TEMP/pulsehash-refusal.XXXXXXXX")"
+          reject() {
+            local expected="$1" status=0
+            shift
+            mkdir "$refusal_dir/home"
+            # A timeout, a crash or a log line before startup is not a clean refusal.
+            (cd "$refusal_dir/home" && HOME="$PWD" RUST_LIB_BACKTRACE=0 timeout -k 2 10 "$@") \
+              >"$refusal_dir/stdout" 2>"$refusal_dir/stderr" || status=$?
+            if [[ "$status" != 1 || -s "$refusal_dir/stdout" ]] ||
+               ! printf 'Error: %s\n' "$expected" | cmp -s - "$refusal_dir/stderr"; then
+              echo "expected a clean historical runtime refusal (exit $status): $*" >&2
+              return 1
+            fi
+            if ! rmdir "$refusal_dir/home"; then
+              echo 'candidate created files before rejecting a historical invocation' >&2
+              return 1
+            fi
+          }
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' "$bin/pulsedagd"
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' env PULSEDAG_PROTOCOL_CONSENSUS_MODE=invalid "$bin/pulsedagd" --network testnet
+          reject 'PulseHash-only candidate: historical daemon runtime disabled' "$bin/pulsedagd" --snapshot-export ignored
+          reject 'PulseHash-only candidate: historical miner runtime disabled' "$bin/pulsedag-miner"
+          for backend in cpu gpu cuda mixed auto; do
+            reject 'PulseHash-only candidate: historical miner runtime disabled' "$bin/pulsedag-miner" --miner-address invalid --backend "$backend" --node http://127.0.0.1:1
+          done
+          "$bin/pulsedagd" --version
+          "$bin/pulsedag-miner" --version
+          echo 'PASS PulseHash-only candidate refuses historical daemon and miner entry points'
+          # Repeat real signed local study processes with the historical entry points closed.
           python3 -I scripts/gd08_delay.py self-test
           python3 -I scripts/test_gd08_processes.py 2>&1 | tee "$log"
           grep -Fxq 'PASS GD08 daemon miner wallet: 3 receipts, 2 payments, restart, replay rejected' "$log"
